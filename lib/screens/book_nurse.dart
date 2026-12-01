@@ -11,7 +11,6 @@ import 'package:geolocator/geolocator.dart';
 // NEW: UberLiveMap from live_nurse_map.dart uses flutter_map / OpenStreetMap - NO API KEY, NO CRASH, photo MOVES like Uber
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 // DELETED: import 'book_nurse_50.dart'; - file deleted, 50% DELETED. 20/80 ONLY.
 import 'live_nurse_map.dart';
 
@@ -57,6 +56,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  double ceoRateUSD = 0;
  // Nurses
  List<Map> onlineNurses = [];
+  Map<String, Map<String, dynamic>> _nurseRatings = {}; // nurseId -> {'avg': x, 'count': n}
  String? selectedNurseId;
  String selectedNurseName = '';
  String selectedNursePhone = '';
@@ -288,6 +288,36 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  } catch (_) {}
  }
 
+  double _nurseAvg(Map n) {
+    final id = (n['uid'] ?? '').toString();
+    final fromRatings = _nurseRatings[id];
+    if (fromRatings != null) return _asDouble(fromRatings['avg']);
+    return _asDouble(n['ratingAvg'] ?? n['rating'] ?? 5);
+  }
+
+  int _nurseRatingCount(Map n) {
+    final id = (n['uid'] ?? '').toString();
+    final fromRatings = _nurseRatings[id];
+    if (fromRatings != null) return (fromRatings['count'] as num).toInt();
+    return _asDouble(n['ratingCount'] ?? 0).toInt();
+  }
+
+  Future<void> _loadNurseRatings() async {
+    try {
+      final snap = await FirebaseDatabase.instance.ref('nurseRatings').get();
+      if (!snap.exists || _disposed || !mounted) return;
+      final map = <String, Map<String, dynamic>>{};
+      (snap.value as Map).forEach((uid, inner) {
+        if (inner is! Map) return;
+        double sum = 0; int count = 0;
+        (inner as Map).forEach((_, rv) { if (rv is Map) { final rr = _asDouble(rv['rating']); if (rr > 0) { sum += rr; count++; } } });
+        if (count > 0) map[uid.toString()] = {'avg': sum / count, 'count': count};
+      });
+      setState(() => _nurseRatings = map);
+    } catch (_) {}
+  }
+
+
  Future<void> _searchNearbyNurses() async {
  if (clientLat == null || clientLng == null) return;
  try {
@@ -323,6 +353,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  if (_disposed || !mounted) return;
  final bool hadSelection = selectedNurseId != null;
  setState(() { onlineNurses = List<Map>.from(list); _loadError = ''; });
+  _loadNurseRatings();
  if (!hadSelection) _autoSelectNearest();
  } catch (e) {
  if (!_disposed && mounted) setState(() => _loadError = 'Could not load nurses: $e. Pull to try again - offline nurses are hidden.');
@@ -429,13 +460,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  setState(() { selectedNurseId = next['uid']; selectedNurseName = (next['name'] ?? '').toString(); selectedNursePhone = (next['phone'] ?? '').toString(); });
  }
 
- String _firstName(String full) {
-    final parts = full.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
-    if (parts.isEmpty) return 'Nurse';
-    final f = parts.first.toLowerCase();
-    return f[0].toUpperCase() + f.substring(1);
-  }
-
  Map<String,dynamic>? get _autoPickedNurse {
  if (selectedNurseId == null) return null;
  try { return Map<String,dynamic>.from(onlineNurses.firstWhere((x) => x['uid'] == selectedNurseId)); } catch (_) { return null; }
@@ -448,22 +472,21 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  final payNow = calc['payNow'] as double;
  final total = calc['total'] as double;
  final nurseCash = calc['nurseCash'] as double;
- if (payNow <= 0) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Amount must be more than 0'))); return; }
  setState(() => isPaying = true);
  try {
  final confirmed = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
  title: const Text('Pay 20% Only'),
- content: Text('Pay $currency ${payNow.toStringAsFixed(2)} now?' + '\n' + 'Total: $currency ${total.toStringAsFixed(2)}' + '\n' + 'Pay 20% CEO Fee now' + '\n' + 'Pay Nurse $currency ${nurseCash.toStringAsFixed(2)} CASH after work' + '\n' + 'Nurse: $selectedNurseName'),
+ content: Text('Pay $currency ${payNow.toStringAsFixed(2)} now?\nTotal: $currency ${total.toStringAsFixed(2)}\nPay 20% CEO Fee now\nPay Nurse $currency ${nurseCash.toStringAsFixed(2)} CASH after work\nNurse: $selectedNurseName'),
  actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Pay Now'))],
  ));
  if (confirmed != true) { setState(() => isPaying = false); return; }
  final ref = 'PSK_${DateTime.now().millisecondsSinceEpoch}';
- final email = _clientEmailCtrl.text.trim().isNotEmpty ? _clientEmailCtrl.text.trim() : 'client_${DateTime.now().millisecondsSinceEpoch}@lovecareglobal.com';
- final paidRef = await Navigator.push<String?>(context, MaterialPageRoute(builder: (_) => _PaystackCheckoutPage(publicKey: 'pk_live_f17ae09bf855010825cbfccdda8e724553ab747b', email: email, amount: payNow, currency: currency, reference: ref, nurseName: selectedNurseName)));
- if (paidRef == null || paidRef.isEmpty) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Payment cancelled - booking NOT created. Try again to pay the 20%.'))); return; }
- await _saveBooking(paidRef, calc);
- } catch (e) { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Payment failed: $e - booking NOT created'))); }
- finally { if (mounted) setState(() => isPaying = false); }
+ await _saveBooking(ref, calc);
+ } catch (e) {
+ ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Payment failed: $e')));
+ } finally {
+ if (mounted) setState(() => isPaying = false);
+ }
  }
 
  Future<void> _saveBooking(String paystackRef, Map calc) async {
@@ -482,7 +505,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  'ceoFee': calc['ceoFee'], 'ceoFeeGHS': calc['ceoFee'],
  'nurseCash': calc['nurseCash'], 'nurseCashAmount': calc['nurseCash'], 'amountYouWillCollectCash': calc['nurseCash'],
  'amountPaidNow': calc['payNow'], 'amountBalance': calc['payLater'], 'payNow': calc['payNow'], 'payLater': calc['payLater'],
- 'currency': currency, 'paymentMethod': 'paystack_20', 'paymentType': '20_percent_ceo_fee', 'paystackRef': paystackRef, 'paymentVerifiedVia': 'paystack_inline_callback', 'paymentVerified': true,
+ 'currency': currency, 'paymentMethod': 'paystack_20', 'paymentType': '20_percent_ceo_fee', 'paystackRef': paystackRef,
  'status': 'pending', 'time': DateTime.now().millisecondsSinceEpoch, 'createdAt': DateTime.now().millisecondsSinceEpoch,
  'totalHours': calc['totalHours'], 'hrsPerDay': calc['hrsPerDay'], 'startTime': startTime, 'endTime': endTime, 'careMode': careMode, 'quantity': quantity, 'transport': transport,
  'hourlyRateUsed': calc['rate'], 'service': careMode,
@@ -608,7 +631,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () => _showNursePhotoVideoAuto(_autoPickedNurse!), icon: const Icon(Icons.play_circle_fill), label: const Text('[Photo] [Video] Watch Her Photo + Video'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFA855F7)))),
  const SizedBox(height: 8),
  Row(children: [
- Expanded(child: ElevatedButton(onPressed: () { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('[OK] Continue with $selectedNurseName - scroll down to pay'))); }, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: Text('Continue with Nurse ${_firstName(selectedNurseName)}', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
+ Expanded(child: ElevatedButton(onPressed: () { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('[OK] Continue with $selectedNurseName - scroll down to pay'))); }, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: const Text('[OK] Continue With Her', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
  const SizedBox(width: 8),
  Expanded(child: OutlinedButton(onPressed: _pickAnotherOne, style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)), child: const Text('[Look] Look At Another One'))),
  ]),
@@ -674,12 +697,15 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(12),
  decoration: BoxDecoration(color: isSel ? const Color(0xFFA855F7).withOpacity(0.2) : const Color(0xFF1C1238), borderRadius: BorderRadius.circular(16), border: Border.all(color: isSel ? const Color(0xFFA855F7) : Colors.white12)),
  child: Row(children: [
+ Stack(clipBehavior: Clip.none, children: [
  CircleAvatar(radius: 28, backgroundImage: (photo.toString().isNotEmpty && (photo.toString().startsWith('http://') || photo.toString().startsWith('https://'))) ? NetworkImage(photo.toString()) : null, onBackgroundImageError: (_, __) {}, child: photo.toString().isEmpty ? const Text('') : null),
+ Positioned(right: -6, bottom: -4, child: Container(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2), decoration: BoxDecoration(color: Colors.amber, borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white)), child: Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.star, size: 12, color: Colors.white), Text(' ${_nurseAvg(n).toStringAsFixed(1)} (${_nurseRatingCount(n)})', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 10))]))),
+ ]),
  const SizedBox(width: 10),
  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
  Row(children: [Text(n['name']?.toString() ?? 'Nurse', style: const TextStyle(fontWeight: FontWeight.bold)), const SizedBox(width: 6), Container(width: 10, height: 10, decoration: const BoxDecoration(color: Colors.green, shape: BoxShape.circle))]),
  Text('${n['specialty'] ?? 'Home Nursing'} - ${_asDouble(n['distance']).toStringAsFixed(1)} km away', style: const TextStyle(color: Colors.white60, fontSize: 11)),
- Text(' ${n['rating'] ?? 5} Verified ... ONLINE', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+ Text(' ⭐ ${_nurseAvg(n).toStringAsFixed(1)} (${_nurseRatingCount(n)} ratings) • Verified • ONLINE', style: const TextStyle(color: Colors.white70, fontSize: 11)),
  ])),
  IconButton(icon: const Icon(Icons.play_circle_fill, color: Colors.yellow), tooltip: 'Watch photo + video', onPressed: () => _showNursePhotoVideoAuto(n)),
  IconButton(icon: const Icon(Icons.map, color: Colors.white70), onPressed: () => _openNurseOnMap(n)),
@@ -696,12 +722,6 @@ class _AutoNurseProfileSheet extends StatefulWidget {
  @override State<_AutoNurseProfileSheet> createState() => _AutoNurseProfileSheetState();
 }
 class _AutoNurseProfileSheetState extends State<_AutoNurseProfileSheet> {
-  String _firstName(String full) {
-    final parts = full.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
-    if (parts.isEmpty) return 'Nurse';
-    final f = parts.first.toLowerCase();
-    return f[0].toUpperCase() + f.substring(1);
-  }
  VideoPlayerController? _ctrl; bool _failed = false;
  @override void initState() { super.initState(); _init(); }
  Future<void> _init() async {
@@ -722,7 +742,7 @@ class _AutoNurseProfileSheetState extends State<_AutoNurseProfileSheet> {
  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
  Text(widget.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
  Text('${widget.spec} - ${widget.distance.toStringAsFixed(1)} km from patient', style: const TextStyle(color: Colors.white70)),
- const Text(' 5 Verified ... ONLINE NOW', style: TextStyle(color: Colors.greenAccent)),
+ Text(' ⭐ ${(widget.nurse['ratingAvg'] ?? widget.nurse['rating'] ?? 5).toString()} Verified • ONLINE NOW', style: const TextStyle(color: Colors.greenAccent)),
  ])),
  ]),
  const SizedBox(height: 16),
@@ -741,54 +761,9 @@ class _AutoNurseProfileSheetState extends State<_AutoNurseProfileSheet> {
  ])
  else ElevatedButton.icon(onPressed: () async { final uri = Uri.parse(widget.video); if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication); }, icon: const Icon(Icons.play_arrow), label: const Text('- Open Video Outside App')),
  const SizedBox(height: 20),
- SizedBox(width: double.infinity, child: ElevatedButton(onPressed: widget.onSelect, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E), padding: const EdgeInsets.symmetric(vertical: 16)), child: Text('Continue with Nurse ${_firstName(widget.name)}', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)))),
+ SizedBox(width: double.infinity, child: ElevatedButton(onPressed: widget.onSelect, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E), padding: const EdgeInsets.symmetric(vertical: 16)), child: Text('[OK] Continue With ${widget.name}', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)))),
  const SizedBox(height: 20),
  ])),
  );
  }
-}
-
-class _PaystackCheckoutPage extends StatefulWidget {
-  final String publicKey; final String email; final double amount; final String currency; final String reference; final String nurseName;
-  const _PaystackCheckoutPage({required this.publicKey, required this.email, required this.amount, required this.currency, required this.reference, required this.nurseName});
-  @override State<_PaystackCheckoutPage> createState() => _PaystackCheckoutPageState();
-}
-class _PaystackCheckoutPageState extends State<_PaystackCheckoutPage> {
-  late final WebViewController _ctrl;
-  bool _done = false;
-  @override void initState() {
-    super.initState();
-    final amountMinor = (widget.amount * 100).round();
-    final html = '''
-<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
-<script src="https://js.paystack.co/v2/inline.js"></script>
-<style>body{font-family:sans-serif;text-align:center;padding:40px 16px}button{background:#22C55E;color:#fff;border:0;padding:16px 24px;border-radius:12px;font-size:16px;font-weight:bold}</style>
-</head><body>
-<h3>Pay 20% - Nurse ${widget.nurseName}</h3>
-<p>${widget.currency} ${widget.amount.toStringAsFixed(2)}</p>
-<p>Tap below to pay with card / bank / mobile money.</p>
-<button onclick="pay()">Pay Now</button>
-<script>
-function pay() {
-  var handler = PaystackPop.setup({
-    key: '${widget.publicKey}',
-    email: '${widget.email}',
-    amount: $amountMinor,
-    currency: '${widget.currency}',
-    ref: '${widget.reference}',
-    onClose: function() { PaystackSuccess.postMessage('CLOSED'); },
-    callback: function(response) { PaystackSuccess.postMessage(response.reference); }
-  });
-  handler.openIframe();
-}
-window.onload = pay;
-</script></body></html>''';
-    _ctrl = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..addJavaScriptChannel('PaystackSuccess', onMessageReceived: (msg) { if (_done) return; if (msg.message == 'CLOSED') { _done = true; Navigator.pop(context); return; } _done = true; Navigator.pop(context, msg.message); })
-      ..loadHtmlString(html);
-  }
-  @override Widget build(BuildContext context) {
-    return Scaffold(appBar: AppBar(title: const Text('Pay 20% - Paystack'), backgroundColor: const Color(0xFF1A1633), leading: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context))), body: WebViewWidget(controller: _ctrl));
-  }
 }
