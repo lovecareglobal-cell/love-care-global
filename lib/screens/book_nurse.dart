@@ -11,6 +11,7 @@ import 'package:geolocator/geolocator.dart';
 // NEW: UberLiveMap from live_nurse_map.dart uses flutter_map / OpenStreetMap - NO API KEY, NO CRASH, photo MOVES like Uber
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 // DELETED: import 'book_nurse_50.dart'; - file deleted, 50% DELETED. 20/80 ONLY.
 import 'live_nurse_map.dart';
 
@@ -447,18 +448,38 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  final payNow = calc['payNow'] as double;
  final total = calc['total'] as double;
  final nurseCash = calc['nurseCash'] as double;
+ if (payNow <= 0) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Amount must be more than 0'))); return; }
  setState(() => isPaying = true);
  try {
  final confirmed = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
  title: const Text('Pay 20% Only'),
- content: Text('Pay $currency ${payNow.toStringAsFixed(2)} now?\nTotal: $currency ${total.toStringAsFixed(2)}\nPay 20% CEO Fee now\nPay Nurse $currency ${nurseCash.toStringAsFixed(2)} CASH after work\nNurse: $selectedNurseName'),
+ content: Text('Pay $currency ${payNow.toStringAsFixed(2)} now?
+Total: $currency ${total.toStringAsFixed(2)}
+Pay 20% CEO Fee now
+Pay Nurse $currency ${nurseCash.toStringAsFixed(2)} CASH after work
+Nurse: $selectedNurseName'),
  actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Pay Now'))],
  ));
  if (confirmed != true) { setState(() => isPaying = false); return; }
+ // REAL PAYSTACK CHECKOUT - booking is NOT created until this succeeds.
  final ref = 'PSK_${DateTime.now().millisecondsSinceEpoch}';
- await _saveBooking(ref, calc);
+ final email = _clientEmailCtrl.text.trim().isNotEmpty ? _clientEmailCtrl.text.trim() : 'client_${DateTime.now().millisecondsSinceEpoch}@lovecareglobal.com';
+ final paidRef = await Navigator.push<String?>(context, MaterialPageRoute(builder: (_) => _PaystackCheckoutPage(
+   publicKey: 'pk_live_f17ae09bf855010825cbfccdda8e724553ab747b',
+   email: email,
+   amount: payNow,
+   currency: currency,
+   reference: ref,
+   nurseName: selectedNurseName,
+ )));
+ if (paidRef == null || paidRef.isEmpty) {
+   if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Payment cancelled - booking NOT created. Try again to pay the 20%.')));
+   return;
+ }
+ // ONLY HERE, after Paystack success, is the booking created.
+ await _saveBooking(paidRef, calc);
  } catch (e) {
- ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Payment failed: $e')));
+ ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Payment failed: $e - booking NOT created')));
  } finally {
  if (mounted) setState(() => isPaying = false);
  }
@@ -481,6 +502,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  'nurseCash': calc['nurseCash'], 'nurseCashAmount': calc['nurseCash'], 'amountYouWillCollectCash': calc['nurseCash'],
  'amountPaidNow': calc['payNow'], 'amountBalance': calc['payLater'], 'payNow': calc['payNow'], 'payLater': calc['payLater'],
  'currency': currency, 'paymentMethod': 'paystack_20', 'paymentType': '20_percent_ceo_fee', 'paystackRef': paystackRef,
+ 'paymentVerifiedVia': 'paystack_inline_callback', 'paymentVerified': true,
  'status': 'pending', 'time': DateTime.now().millisecondsSinceEpoch, 'createdAt': DateTime.now().millisecondsSinceEpoch,
  'totalHours': calc['totalHours'], 'hrsPerDay': calc['hrsPerDay'], 'startTime': startTime, 'endTime': endTime, 'careMode': careMode, 'quantity': quantity, 'transport': transport,
  'hourlyRateUsed': calc['rate'], 'service': careMode,
@@ -744,4 +766,60 @@ class _AutoNurseProfileSheetState extends State<_AutoNurseProfileSheet> {
  ])),
  );
  }
+}
+
+/// Real Paystack Inline checkout (WebView). No secret key is used in the app.
+/// Returns the Paystack reference ONLY when payment succeeds.
+/// Returns null when the client closes / cancels - so no booking is created.
+class _PaystackCheckoutPage extends StatefulWidget {
+  final String publicKey; final String email; final double amount; final String currency; final String reference; final String nurseName;
+  const _PaystackCheckoutPage({required this.publicKey, required this.email, required this.amount, required this.currency, required this.reference, required this.nurseName});
+  @override State<_PaystackCheckoutPage> createState() => _PaystackCheckoutPageState();
+}
+class _PaystackCheckoutPageState extends State<_PaystackCheckoutPage> {
+  late final WebViewController _ctrl;
+  bool _done = false;
+  @override void initState() {
+    super.initState();
+    final amountMinor = (widget.amount * 100).round(); // pesewas (GHS) / cents (USD)
+    final html = '''
+<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://js.paystack.co/v2/inline.js"></script>
+<style>body{font-family:sans-serif;text-align:center;padding:40px 16px}button{background:#22C55E;color:#fff;border:0;padding:16px 24px;border-radius:12px;font-size:16px;font-weight:bold}</style>
+</head><body>
+<h3>Pay 20% - Nurse ${widget.nurseName}</h3>
+<p>${widget.currency} ${widget.amount.toStringAsFixed(2)}</p>
+<p>Tap below to pay with card / bank / mobile money.</p>
+<button onclick="pay()">Pay Now</button>
+<script>
+function pay() {
+  var handler = PaystackPop.setup({
+    key: '${widget.publicKey}',
+    email: '${widget.email}',
+    amount: $amountMinor,
+    currency: '${widget.currency}',
+    ref: '${widget.reference}',
+    onClose: function() { PaystackSuccess.postMessage('CLOSED'); },
+    callback: function(response) { PaystackSuccess.postMessage(response.reference); }
+  });
+  handler.openIframe();
+}
+window.onload = pay;
+</script></body></html>''';
+    _ctrl = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..addJavaScriptChannel('PaystackSuccess', onMessageReceived: (msg) {
+        if (_done) return;
+        if (msg.message == 'CLOSED') { _done = true; Navigator.pop(context); return; }
+        _done = true;
+        Navigator.pop(context, msg.message); // Paystack reference = payment succeeded
+      })
+      ..loadHtmlString(html);
+  }
+  @override Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pay 20% - Paystack'), backgroundColor: const Color(0xFF1A1633), leading: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context))),
+      body: WebViewWidget(controller: _ctrl),
+    );
+  }
 }
