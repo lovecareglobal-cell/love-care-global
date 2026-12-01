@@ -22,10 +22,28 @@ class _RatingScreenState extends State<RatingScreen> {
 
   String get _email => FirebaseAuth.instance.currentUser?.email ?? '';
 
+  bool _argsRead = false;
+
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_argsRead) return;
+    _argsRead = true;
+    // Route arguments are only available here, NOT in initState.
+    final args = ModalRoute.of(context)?.settings.arguments;
+    if (args is Map && (args['bookingId'] ?? '').toString().isNotEmpty) {
+      _targetBookingId = (args['bookingId'] ?? '').toString();
+      _load();
+    } else if (args is String && args.isNotEmpty) {
+      _targetBookingId = args;
+      _load();
+    }
   }
 
   bool _isCompleted(Map b) {
@@ -36,9 +54,7 @@ class _RatingScreenState extends State<RatingScreen> {
   Future<void> _load() async {
     try {
       // A specific completed booking can be passed in: Navigator.pushNamed(context, '/rating', arguments: {'bookingId': id})
-      final args = ModalRoute.of(context)?.settings.arguments;
-      if (args is Map && (args['bookingId'] ?? '').toString().isNotEmpty) _targetBookingId = (args['bookingId'] ?? '').toString();
-      if (args is String && args.isNotEmpty) _targetBookingId = args;
+      // _targetBookingId is set in didChangeDependencies (arguments are not available in initState).
       final prefs = await SharedPreferences.getInstance();
       final myPhone = (prefs.getString('clientPhone') ?? prefs.getString('phone') ?? '').replaceAll(RegExp(r'[^0-9]'), '');
       final myUid = FirebaseAuth.instance.currentUser?.uid ?? prefs.getString('lcg_client_uid') ?? prefs.getString('uid') ?? '';
