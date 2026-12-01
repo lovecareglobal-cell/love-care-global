@@ -1333,10 +1333,6 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
               ),
 
-              Container(
-
-                width: double.infinity,
-
               const SizedBox(height: 20),
 
               Padding(
