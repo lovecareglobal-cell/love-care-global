@@ -182,6 +182,11 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   }
   String _money(Map b, double v) => '${b['currency'] ?? 'GHS'} ${v.toStringAsFixed(2)}';
 
+  double _asDouble(dynamic v) { if (v == null) return 0; if (v is num) return v.toDouble(); return double.tryParse(v.toString()) ?? 0; }
+  double _workHours(Map b) { double h = _asDouble(b['totalHours']); if (h > 0) return h; double hrsPerDay = _asDouble(b['hrsPerDay']); if (hrsPerDay <= 0) hrsPerDay = 9; String mode = (b['careMode'] ?? 'Daily').toString().toLowerCase(); double mult = mode.contains('week') ? 7 : mode.contains('month') ? 30 : 1; double q = _asDouble(b['quantity']); if (q <= 0) q = 1; return hrsPerDay * mult * q; }
+  int _workEndAt(Map b) { int stored = _asDouble(b['workEndAt']).toInt(); if (stored > 0) return stored; int base = _asDouble(b['acceptedAt'] ?? b['time'] ?? b['createdAt']).toInt(); if (base <= 0) base = DateTime.now().millisecondsSinceEpoch; return base + (_workHours(b) * 3600000).toInt(); }
+  bool _isWorkPeriodComplete(Map b) => DateTime.now().millisecondsSinceEpoch >= _workEndAt(b);
+  String _workPeriodLabel(Map b) { int left = _workEndAt(b) - DateTime.now().millisecondsSinceEpoch; if (left <= 0) return 'Work period completed - you can now confirm cash payment to the nurse'; int mins = (left / 60000).ceil(); if (mins < 60) return 'Work period ends in $mins min - cash payment still locked'; int hrs = (mins / 60).ceil(); if (hrs < 48) return 'Work period ends in $hrs hr - cash payment still locked'; return 'Work period ends in ${(hrs / 24).ceil()} day(s) - cash payment still locked'; }
   bool _isAfterStart(Map b) {
     final s = '${b['status'] ?? ''}'.toLowerCase();
     return s == 'accepted' || s == 'on_the_way' || s == 'close' || s == 'completed' || s == 'on_the_way_to_client' || s.contains('started') || s.contains('in_progress');
@@ -240,30 +245,14 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   Future<void> _confirmCashPaid(Map b) async {
     final id = (b['key'] ?? b['bookingId'] ?? b['id'] ?? '').toString();
     if (id.isEmpty) return;
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Confirm Cash Paid to Nurse?'),
-        content: Text('Confirm you paid nurse CASH: ${_money(b, _nurseCash(b))}\nCEO does NOT pay nurse. After this, job is closed and nurse becomes Available again.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')),
-          ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Paid')),
-        ],
-      ),
-    );
+    if (!_isWorkPeriodComplete(b)) { _toast(_workPeriodLabel(b)); return; }
+    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Paid to Nurse?'), content: Text('Work period is completed.' + '\n' + 'Confirm you paid nurse CASH: ${_money(b, _nurseCash(b))}' + '\n' + 'CEO does NOT pay nurse. The nurse will now be asked to confirm work done + money received.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Paid'))]));
     if (confirm != true) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    await FirebaseDatabase.instance.ref('bookings/$id').update({
-      'status': 'cash_confirmed_by_client',
-      'lastChangedBy': 'client',
-      'lastChangedAt': now,
-      'cashPaidToNurse': true,
-      'nurseCashPaid': true,
-      'cashConfirmedByClient': true,
-      'cashConfirmedAt': now,
-    });
-    await _unlockNurse(b);
-    _toast('Cash confirmed - Nurse is Available again');
+    await FirebaseDatabase.instance.ref('bookings/$id').update({'status': 'client_paid_cash_pending_nurse_confirm', 'lastChangedBy': 'client', 'lastChangedAt': now, 'workPeriodCompleted': true, 'clientCanPayCash': true, 'clientPaidCash': true, 'cashPaidToNurse': true, 'cashConfirmedByClient': true, 'cashConfirmedAt': now});
+    final nid = (b['nurseId'] ?? '').toString();
+    if (nid.isNotEmpty) { try { await FirebaseDatabase.instance.ref('soundTriggers/nurse').push().set({'fromRole': 'client', 'bookingId': id, 'status': 'client_paid_cash_pending_nurse_confirm', 'title': 'Client paid cash - confirm work done + money received', 'toUid': nid, 'time': now}); } catch (_) {} try { await FirebaseDatabase.instance.ref('nurseNotifications/$nid').push().set({'title': 'Client paid cash - confirm work done', 'message': 'Client confirmed cash payment ${_money(b, _nurseCash(b))} for booking $id. Please confirm work done + money received.', 'bookingId': id, 'type': 'client_paid_cash', 'createdAt': now}); } catch (_) {} }
+    _toast('Cash payment confirmed - nurse asked to confirm work done + money received. Nurse stays locked until she confirms.');
     _listenLive();
   }
 
@@ -407,6 +396,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                                       const SizedBox(height: 8),
                                       Text('Total: ${_money(b, _total(b))}  •  Paid 20%: ${_money(b, _ceoFee(b))}', style: const TextStyle(fontSize: 12)),
                                       Text('Pay Nurse CASH After Work: ${_money(b, _nurseCash(b))}', style: const TextStyle(fontSize: 12, color: Colors.orange, fontWeight: FontWeight.bold)),
+                                      Text(_workPeriodLabel(b), style: TextStyle(fontSize: 11, color: _isWorkPeriodComplete(b) ? Colors.green : Colors.orange, fontWeight: FontWeight.bold)),
                                       if (isRejected) Text('Nurse rejected - Full 20% refund due: ${_money(b, _ceoFee(b))}', style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold)),
                                       const SizedBox(height: 8),
                                       if (!isTerminal(b))
