@@ -1285,6 +1285,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
           child: Column(
 
             children: [
+              const _CeoAnnouncementBanner(),
 
               Container(
 
@@ -1306,15 +1307,12 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
                     const SizedBox(height: 8),
 
-                    const Text('Trusted Care, With Love', style: TextStyle(color: Colors.white70, fontSize: 16)),
 
                     const SizedBox(height: 8),
 
-                    const Text('Tap Menu top-left to see all Policies', style: TextStyle(color: Colors.white70, fontSize: 12)),
 
                     const SizedBox(height: 20),
 
-                    const Text('CEO-verified Nurses. Safe Clients. No Fake Accounts.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 13)),
 
                     const SizedBox(height: 24),
 
@@ -1339,50 +1337,6 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
                 width: double.infinity,
 
-                margin: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-
-                padding: const EdgeInsets.all(12),
-
-                decoration: BoxDecoration(
-
-                  color: const Color(0xFFFFF3E0),
-
-                  borderRadius: BorderRadius.circular(12),
-
-                  border: Border.all(color: const Color(0xFFFF9800)),
-
-                ),
-
-                child: const Row(
-
-                  crossAxisAlignment: CrossAxisAlignment.start,
-
-                  children: [
-
-                    Text('WARNING: ', style: TextStyle(fontSize: 18)),
-
-                    SizedBox(width: 8),
-
-                    Expanded(
-
-                      child: Text(
-
-                        'EMERGENCY DISCLAIMER: This app does NOT provide emergency medical services. For emergencies, call Ambulance / 112 or go to the nearest hospital immediately.\nLove Care Global connects you to verified nurses for non-emergency home care only.',
-
-                        style: TextStyle(color: Color(0xFF4E342E), fontSize: 12, fontWeight: FontWeight.w600, height: 1.4),
-
-                      ),
-
-                    ),
-
-                  ],
-
-                ),
-
-              ),
-
-              const _CeoAnnouncementBanner(),
-
               const SizedBox(height: 20),
 
               Padding(
@@ -1393,11 +1347,9 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
                   children: [
 
-                    _actionCard('[Nurse] ', 'I am a NURSE', 'Register / Login - CEO Approval Required', () => Navigator.pushNamed(context, '/nurse-registration')),
 
                     const SizedBox(height: 12),
 
-                    _actionCard('[Client] ', 'I am a CLIENT', 'Register / Login - Verify Email, Login Immediately', () => Navigator.pushNamed(context, '/client-registration')),
 
                     const SizedBox(height: 20),
 
