@@ -22,6 +22,8 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   Map<String, Map> _liveBookings = {};
   StreamSubscription<DatabaseEvent>? _bookingsLiveSub;
   StreamSubscription<User?>? _authSub;
+  bool _loadingAll = false;
+  bool _pendingReload = false;
   String showMode = 'mine';
   bool showHistory = false;
   final AudioPlayer _player = AudioPlayer();
@@ -66,8 +68,10 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     if (uid.isNotEmpty) {
       ownerUid = uid;
       try { await prefs.setString('lcg_nurse_uid', uid); } catch (_) {}
-      for (final coll in ['nurses', 'nurse_registrations']) { try { final doc = await FirebaseFirestore.instance.collection(coll).doc(uid).get(); if (doc.exists && doc.data() != null) { final d = doc.data()!; addPhone(d['phone']?.toString()); addEmail(d['email']?.toString()); if (ownerName.isEmpty && d['fullName'] != null) ownerName = d['fullName'].toString(); if (ownerName.isEmpty && d['name'] != null) ownerName = d['name'].toString(); if (ownerPhoto.isEmpty && d['photoUrl'] != null) ownerPhoto = d['photoUrl'].toString(); if (ownerPhoto.isEmpty && d['photo'] != null) ownerPhoto = d['photo'].toString(); if (ownerPhoto.isEmpty && d['photoURL'] != null) ownerPhoto = d['photoURL'].toString(); } } catch (_) {} }
-      try { final snap = await FirebaseDatabase.instance.ref('nurses/$uid').get(); if (snap.exists) { final d = Map<String, dynamic>.from(snap.value as Map); addPhone(d['phone']?.toString()); addEmail(d['email']?.toString()); if (ownerName.isEmpty && d['fullName'] != null) ownerName = d['fullName'].toString(); if (ownerName.isEmpty && d['name'] != null) ownerName = d['name'].toString(); if (ownerPhoto.isEmpty && d['photoUrl'] != null) ownerPhoto = d['photoUrl'].toString(); if (ownerPhoto.isEmpty && d['photo'] != null) ownerPhoto = d['photo'].toString(); if (ownerPhoto.isEmpty && d['photoURL'] != null) ownerPhoto = d['photoURL'].toString(); } } catch (_) {}
+      await Future.wait([
+        () async { for (final coll in ['nurses', 'nurse_registrations']) { try { final doc = await FirebaseFirestore.instance.collection(coll).doc(uid).get().timeout(const Duration(seconds: 8)); if (doc.exists && doc.data() != null) { final d = doc.data()!; addPhone(d['phone']?.toString()); addEmail(d['email']?.toString()); if (ownerName.isEmpty && d['fullName'] != null) ownerName = d['fullName'].toString(); if (ownerPhoto.isEmpty && d['photoUrl'] != null) ownerPhoto = d['photoUrl'].toString(); } } catch (_) {} } }(),
+        () async { try { final snap = await FirebaseDatabase.instance.ref('nurses/$uid').get().timeout(const Duration(seconds: 8)); if (snap.exists) { final d = Map<String, dynamic>.from(snap.value as Map); addPhone(d['phone']?.toString()); addEmail(d['email']?.toString()); if (ownerName.isEmpty && d['fullName'] != null) ownerName = d['fullName'].toString(); if (ownerPhoto.isEmpty && d['photoUrl'] != null) ownerPhoto = d['photoUrl'].toString(); } } catch (_) {} }(),
+      ]);
     }
     if (ownerName.isEmpty) ownerName = prefs.getString('nurseName') ?? prefs.getString('fullName') ?? prefs.getString('displayName') ?? '';
     if (ownerPhoto.isEmpty) ownerPhoto = prefs.getString('nursePhotoURL') ?? prefs.getString('nursePhoto') ?? prefs.getString('photoUrl') ?? prefs.getString('photoURL') ?? prefs.getString('photo') ?? '';
@@ -173,40 +177,63 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     return f;
   }
 
+  Future<Map<String, Map>?> _readBookingPath(String path, {bool grouped = false}) async {
+    try {
+      final s = await FirebaseDatabase.instance.ref(path).get().timeout(const Duration(seconds: 8));
+      if (!s.exists || s.value is! Map) return null;
+      final Map<String, Map> out = {};
+      if (!grouped) {
+        (s.value as Map).forEach((k, v) {
+          if (v is Map) { final val = Map<String, dynamic>.from(v); final bid = val['bookingId'] ?? k; out[bid.toString()] = {...val, 'id': k, 'bookingId': bid}; }
+        });
+      } else {
+        (s.value as Map).forEach((uidNode, inner) {
+          if (inner is Map) (inner as Map).forEach((k, v) {
+            if (v is Map) { final val = Map<String, dynamic>.from(v); final bid = val['bookingId'] ?? k; out[bid.toString()] = {...val, 'id': k, 'bookingId': bid}; }
+          });
+        });
+      }
+      return out;
+    } catch (_) { return null; }
+  }
+
   Future<void> _loadAll() async {
-    await _getAllIdentities();
-    final db = FirebaseDatabase.instance;
-    Map<String, Map> map = {};
-    map.addAll(_liveBookings);
-    for (final p in ['allBookings', 'ceoBookings', 'bookingsByFull']) {
-      try { final s = await db.ref(p).get(); if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); } catch (_) {}
-    }
-    if (myUids.isEmpty && myPhones.isEmpty && myEmails.isEmpty) {
-      for (final base in ['bookingsByNurse', 'nurseBookings']) {
-        try { final s = await db.ref(base).get(); if (s.exists) (s.value as Map).forEach((uidNode, inner) { if (inner is Map) (inner as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); }); } catch (_) {}
+    if (_loadingAll) { _pendingReload = true; return; }
+    _loadingAll = true;
+    try {
+      await _getAllIdentities();
+      final db = FirebaseDatabase.instance;
+      Map<String, Map> map = {};
+      map.addAll(_liveBookings);
+      final List<String> paths = ['allBookings', 'ceoBookings', 'bookingsByFull'];
+      if (myUids.isEmpty && myPhones.isEmpty && myEmails.isEmpty) {
+        paths.addAll(['bookingsByNurse', 'nurseBookings']);
       }
-    }
-    for (final uk in [...myUids, ...myEmails.map((e) => e.replaceAll(RegExp(r'[.@]'), '_'))]) {
-      for (final base in ['bookingsByNurse', 'nurseBookings', 'clientBookings', 'myBookings', 'bookingsByClient']) {
-        try { final s = await db.ref('$base/$uk').get(); if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); } catch (_) {}
+      for (final uk in [...myUids, ...myEmails.map((e) => e.replaceAll(RegExp(r'[.@]'), '_'))]) {
+        for (final base in ['bookingsByNurse', 'nurseBookings', 'clientBookings', 'myBookings', 'bookingsByClient']) {
+          paths.add('$base/$uk');
+        }
       }
-    }
-    for (final ph in myPhones) {
-      try { final s = await db.ref('bookingsByPhone/$ph').get(); if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); } catch (_) {}
-    }
-    if (map.isNotEmpty) {
-      final first = map.values.first;
-      final bNurseId = (first['nurseId'] ?? first['nurseUid'] ?? '').toString();
-      if (ownerName.isEmpty && first['nurseName'] != null) ownerName = first['nurseName'].toString();
-      if (ownerUid.isEmpty && bNurseId.isNotEmpty) { ownerUid = bNurseId; if (bNurseId.isNotEmpty) myUids.add(bNurseId); }
-      if (first['nursePhone'] != null) { final pp = _normPhone(first['nursePhone'].toString()); if (pp.isNotEmpty && !myPhones.contains(pp)) myPhones.add(pp); }
-      if (first['nurseEmail'] != null) { final ee = _normEmail(first['nurseEmail'].toString()); if (ee.isNotEmpty && !myEmails.contains(ee)) myEmails.add(ee); }
-      if (ownerPhoto.isEmpty && bNurseId.isNotEmpty) {
-        try { final snap = await db.ref('nurses/$bNurseId').get(); if (snap.exists) { final d = Map<String, dynamic>.from(snap.value as Map); for (final k in ['photoUrl', 'photoURL', 'photo', 'profilePhoto', 'imageUrl']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerPhoto = d[k].toString(); break; } } if (ownerName.isEmpty) { for (final k in ['fullName', 'name', 'displayName']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerName = d[k].toString(); break; } } } } } catch (_) {}
-        if (ownerPhoto.isEmpty) { try { final doc = await FirebaseFirestore.instance.collection('nurses').doc(bNurseId).get(); if (doc.exists && doc.data() != null) { final d = doc.data()!; for (final k in ['photoUrl', 'photoURL', 'photo', 'profilePhoto', 'imageUrl']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerPhoto = d[k].toString(); break; } } if (ownerName.isEmpty) { for (final k in ['fullName', 'name', 'displayName']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerName = d[k].toString(); break; } } } } } catch (_) {} }
+      for (final ph in myPhones) { paths.add('bookingsByPhone/$ph'); }
+      final results = await Future.wait(paths.map((path) => _readBookingPath(path, grouped: path == 'bookingsByNurse' || path == 'nurseBookings')));
+      for (final r in results) { if (r != null) { for (final e in r.entries) { map.putIfAbsent(e.key, () => e.value); } } }
+      if (map.isNotEmpty) {
+        final first = map.values.first;
+        final bNurseId = (first['nurseId'] ?? first['nurseUid'] ?? '').toString();
+        if (ownerName.isEmpty && first['nurseName'] != null) ownerName = first['nurseName'].toString();
+        if (ownerUid.isEmpty && bNurseId.isNotEmpty) { ownerUid = bNurseId; myUids.add(bNurseId); }
+        if (first['nursePhone'] != null) { final pp = _normPhone(first['nursePhone'].toString()); if (pp.isNotEmpty && !myPhones.contains(pp)) myPhones.add(pp); }
+        if (first['nurseEmail'] != null) { final ee = _normEmail(first['nurseEmail'].toString()); if (ee.isNotEmpty && !myEmails.contains(ee)) myEmails.add(ee); }
+        if (ownerPhoto.isEmpty && bNurseId.isNotEmpty) {
+          try { final snap = await db.ref('nurses/$bNurseId').get().timeout(const Duration(seconds: 8)); if (snap.exists) { final d = Map<String, dynamic>.from(snap.value as Map); for (final k in ['photoUrl', 'photoURL', 'photo', 'profilePhoto', 'imageUrl']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerPhoto = d[k].toString(); break; } } if (ownerName.isEmpty) { for (final k in ['fullName', 'name', 'displayName']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerName = d[k].toString(); break; } } } } } catch (_) {}
+          if (ownerPhoto.isEmpty) { try { final doc = await FirebaseFirestore.instance.collection('nurses').doc(bNurseId).get().timeout(const Duration(seconds: 8)); if (doc.exists && doc.data() != null) { final d = doc.data()!; for (final k in ['photoUrl', 'photoURL', 'photo', 'profilePhoto', 'imageUrl']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerPhoto = d[k].toString(); break; } } if (ownerName.isEmpty) { for (final k in ['fullName', 'name', 'displayName']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerName = d[k].toString(); break; } } } } } catch (_) {} }
+        }
       }
+      if (mounted) setState(() => all = map.values.toList());
+    } finally {
+      _loadingAll = false;
+      if (_pendingReload) { _pendingReload = false; _loadAll(); }
     }
-    setState(() => all = map.values.toList());
   }
 
   Future<void> _sendSoundTrigger(String toRole, Map data) async {
