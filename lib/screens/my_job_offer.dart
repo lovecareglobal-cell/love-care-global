@@ -117,6 +117,13 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     if (total > 0) return total * 0.80;
     return 0;
   }
+  double _asDouble(dynamic v) { if (v == null) return 0; if (v is num) return v.toDouble(); return double.tryParse(v.toString()) ?? 0; }
+  bool _isActiveStatus(String s) => ['pending','new','accepted','on_the_way','on_the_way_to_client','close','completed','in_progress','started','client_paid_cash_pending_nurse_confirm'].contains(s);
+  double _workHours(Map b) { double h = _asDouble(b['totalHours']); if (h > 0) return h; double hrsPerDay = _asDouble(b['hrsPerDay']); if (hrsPerDay <= 0) { double st = _asDouble(b['startHour']); double en = _asDouble(b['endHour']); hrsPerDay = (en > st) ? (en - st) : 9; } String mode = (b['careMode'] ?? 'Daily').toString().toLowerCase(); double mult = mode.contains('week') ? 7 : mode.contains('month') ? 30 : 1; double q = _asDouble(b['quantity']); if (q <= 0) q = 1; return hrsPerDay * mult * q; }
+  int _workEndAt(Map b) { int stored = _asDouble(b['workEndAt']).toInt(); if (stored > 0) return stored; int base = _asDouble(b['acceptedAt'] ?? b['time'] ?? b['createdAt']).toInt(); if (base <= 0) base = DateTime.now().millisecondsSinceEpoch; return base + (_workHours(b) * 3600000).toInt(); }
+  bool _isWorkPeriodComplete(Map b) => DateTime.now().millisecondsSinceEpoch >= _workEndAt(b);
+  String _workPeriodLabel(Map b) { int left = _workEndAt(b) - DateTime.now().millisecondsSinceEpoch; if (left <= 0) return 'Work period completed - client can now confirm cash payment'; int mins = (left / 60000).ceil(); if (mins < 60) return 'Work period ends in $mins min - cash payment still locked'; int hrs = (mins / 60).ceil(); if (hrs < 48) return 'Work period ends in $hrs hr - cash payment still locked'; return 'Work period ends in ${(hrs / 24).ceil()} day(s) - cash payment still locked'; }
+  bool _hasOtherActiveBooking(String id) => all.any((x) { final oid = (x['id'] ?? x['bookingId'] ?? '').toString(); if (oid == id) return false; final s = (x['status'] ?? '').toString().toLowerCase(); return _isActiveStatus(s); });
   String _nurseCashStr(Map b) {
     final cur = (b['currency'] ?? 'GHS').toString();
     return '$cur ${_nurseCash(b).toStringAsFixed(2)}';
@@ -223,7 +230,9 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   Future<void> _acceptOffer(String id) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final b = all.firstWhere((x) => x['id'] == id || x['bookingId'] == id, orElse: () => {});
-    await _updateBooking(id, {'status': 'accepted', 'lastChangedBy': 'nurse', 'lastChangedAt': now, 'acceptedAt': now, 'acceptedAtStr': DateTime.now().toString()}, 'Nurse accepted', 'accepted');
+    if (_hasOtherActiveBooking(id)) { _toast('You already have an active booking. Finish it (or it must be cancelled) before you accept a new one - like Uber.'); return; }
+    final workEnd = _workEndAt({...b, 'acceptedAt': now});
+    await _updateBooking(id, {'status': 'accepted', 'lastChangedBy': 'nurse', 'lastChangedAt': now, 'acceptedAt': now, 'acceptedAtStr': DateTime.now().toString(), 'workStartAt': now, 'workEndAt': workEnd, 'workPeriodCompleted': false, 'clientCanPayCash': false, 'clientPaidCash': false}, 'Nurse accepted', 'accepted');
     await _lockNurse(b);
     _toast('Accepted - Client will hear HIS song');
   }
@@ -256,6 +265,8 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Received?'), content: Text('Confirm client paid you CASH: ${_nurseCashStr(b)}\nCEO does NOT pay you. After this you become Available again.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Received'))]));
     if (confirm != true) return;
     final now = DateTime.now().millisecondsSinceEpoch;
+    if (b['clientPaidCash'] != true) { _toast('Client has not confirmed cash payment yet. Wait for the client to confirm after the work period ends.'); return; }
+    if (!_isWorkPeriodComplete(b)) { _toast(_workPeriodLabel(b)); return; }
     await _updateBooking(id, {'status': 'cash_received_by_nurse', 'lastChangedBy': 'nurse', 'lastChangedAt': now, 'cashPaidToNurse': true, 'nurseCashPaid': true, 'cashConfirmedByNurse': true, 'cashConfirmedAt': now}, 'Nurse confirmed cash received', 'cash_received_by_nurse');
     await _unlockNurse(b);
     _toast('Cash confirmed - You are Available again');
@@ -273,6 +284,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     final now = DateTime.now().millisecondsSinceEpoch;
     final key = myUids.isNotEmpty ? myUids[0] : (myPhones.isNotEmpty ? myPhones[0] : (myEmails.isNotEmpty ? myEmails[0] : 'unknown'));
     final b = all.firstWhere((x) => x['id'] == id || x['bookingId'] == id, orElse: () => {});
+    if (b['clientPaidCash'] != true) { _toast('Client has not confirmed cash payment yet. Use Confirm Cash Received after the client pays.'); return; }
     await FirebaseDatabase.instance.ref('nurseBookingHistory/$key/$id').set({...b, 'status': 'client_confirmed_finished', 'clientConfirmed': true, 'clientConfirmedAt': now, 'clientConfirmedAtStr': DateTime.now().toString(), 'nurseCash': _nurseCash(b)});
     await _unlockNurse(b);
     await FirebaseDatabase.instance.ref('bookings/$id').update({'status': 'client_confirmed_finished', 'clientConfirmed': true, 'clientConfirmedAt': now});
@@ -441,6 +453,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
               Container(margin: const EdgeInsets.only(top: 6), padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.12), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.4))), child: Row(children: [const Icon(Icons.money, color: Colors.greenAccent, size: 18), const SizedBox(width: 6), Expanded(child: Text('You will collect CASH after work: ${_nurseCashStr(b)}', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13)))])),
               Text('Location: ${b['location'] ?? ''}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
               Text('Time: ${_formatTime(b['time'])}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+              Text(_workPeriodLabel(b), style: TextStyle(color: _isWorkPeriodComplete(b) ? Colors.greenAccent : Colors.orangeAccent, fontSize: 11, fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
               Wrap(spacing: 6, runSpacing: 6, children: [
                 if (s == 'pending' || s == 'new') ...[
@@ -456,6 +469,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
                 if (s == 'on_the_way') ElevatedButton(onPressed: () => _markClose(_rtKey(b)), child: const Text('📍 Close', style: TextStyle(fontSize: 11))),
                 if (s == 'close' || s == 'completed') ElevatedButton(onPressed: () => _markCompleted(_rtKey(b)), style: ElevatedButton.styleFrom(backgroundColor: Colors.blue), child: const Text('🎉 Completed', style: TextStyle(fontSize: 11))),
                 if (s == 'completed' || s == 'close') ElevatedButton(onPressed: () => _confirmCashReceived(_rtKey(b)), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: Text('💵 Confirm Cash Received - ${_nurseCashStr(b)}', style: const TextStyle(fontSize: 11))),
+                if (s == 'client_paid_cash_pending_nurse_confirm') ElevatedButton(onPressed: () => _confirmCashReceived(_rtKey(b)), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: Text('✅ Confirm Work Done + Cash Received - ${_nurseCashStr(b)}', style: const TextStyle(fontSize: 11))),
                 ElevatedButton(onPressed: () => _confirmDone(_rtKey(b)), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: const Text('✅ Confirm Done', style: TextStyle(fontSize: 11))),
                 OutlinedButton(onPressed: () => _showDetails(b), child: const Text('Details', style: TextStyle(fontSize: 11))),
                 OutlinedButton(onPressed: () => _claimBooking(_rtKey(b)), child: const Text('Claim', style: TextStyle(fontSize: 11))),
