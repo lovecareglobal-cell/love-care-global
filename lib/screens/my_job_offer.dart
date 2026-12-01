@@ -43,6 +43,9 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   String ownerName = '', ownerPhoto = '', ownerUid = '';
   Map<String, Map> _liveBookings = {};
   StreamSubscription<DatabaseEvent>? _bookingsLiveSub;
+  StreamSubscription<DatabaseEvent>? _nurseFolderSub1;
+  StreamSubscription<DatabaseEvent>? _nurseFolderSub2;
+  bool _argsApplied = false;
   StreamSubscription<User?>? _authSub;
   String showMode = 'mine'; // mine | recent
   bool showHistory = false;
@@ -65,8 +68,48 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_argsApplied) return;
+    _argsApplied = true;
+    // Dashboard already knows who the nurse is - it passes her here. This is the identity
+    // My Job Offer could never find on its own (no Auth, no saved prefs on this phone).
+    final args = ModalRoute.of(context)?.settings.arguments;
+    if (args is Map) {
+      final aName = (args['nurseName'] ?? args['name'] ?? args['fullName'] ?? '').toString();
+      final aPhoto = (args['photoUrl'] ?? args['photoURL'] ?? args['photo'] ?? args['nursePhoto'] ?? '').toString();
+      final aUid = (args['nurseId'] ?? args['uid'] ?? args['nurseUid'] ?? '').toString();
+      final aPhone = (args['phone'] ?? args['nursePhone'] ?? '').toString();
+      final aEmail = (args['email'] ?? args['nurseEmail'] ?? '').toString();
+      if (aName.isNotEmpty) ownerName = aName;
+      if (aPhoto.isNotEmpty) ownerPhoto = aPhoto;
+      if (aUid.isNotEmpty) { ownerUid = aUid; if (!myUids.contains(aUid)) myUids.add(aUid); }
+      if (aPhone.isNotEmpty) { final pp = _normPhone(aPhone); if (pp.isNotEmpty && !myPhones.contains(pp)) myPhones.add(pp); }
+      if (aEmail.isNotEmpty) { final ee = _normEmail(aEmail); if (ee.isNotEmpty && !myEmails.contains(ee)) myEmails.add(ee); }
+      // Live listeners on HER OWN folders (these reads succeed; scanning every nurse folder does not).
+      if (aUid.isNotEmpty) {
+        _nurseFolderSub1?.cancel();
+        _nurseFolderSub2?.cancel();
+        _nurseFolderSub1 = FirebaseDatabase.instance.ref('bookingsByNurse/$aUid').onValue.listen((e) {
+          if (!e.snapshot.exists) return;
+          (e.snapshot.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; _liveBookings[bid.toString()] = {...val, 'id': k, 'bookingId': bid}; });
+          _loadAll();
+        });
+        _nurseFolderSub2 = FirebaseDatabase.instance.ref('nurseBookings/$aUid').onValue.listen((e) {
+          if (!e.snapshot.exists) return;
+          (e.snapshot.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; _liveBookings[bid.toString()] = {...val, 'id': k, 'bookingId': bid}; });
+          _loadAll();
+        });
+      }
+      _loadAll();
+    }
+  }
+
+  @override
   void dispose() {
     _bookingsLiveSub?.cancel();
+    _nurseFolderSub1?.cancel();
+    _nurseFolderSub2?.cancel();
     _authSub?.cancel();
     _player.dispose();
     super.dispose();
@@ -74,7 +117,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
 
   Future<void> _getAllIdentities() async {
     final prefs = await SharedPreferences.getInstance();
-    myPhones = []; myEmails = []; myUids = [];
+    if (!_argsApplied || (ownerUid.isEmpty && ownerName.isEmpty)) { myPhones = []; myEmails = []; myUids = []; }
     void addPhone(String? v) { if (v == null || v.isEmpty) return; final pp = _normPhone(v); if (pp.isNotEmpty) myPhones.add(pp); }
     void addEmail(String? v) { if (v == null || v.isEmpty) return; myEmails.add(_normEmail(v)); }
     void addUid(String? v) { if (v == null || v.isEmpty) return; myUids.add(v); }
