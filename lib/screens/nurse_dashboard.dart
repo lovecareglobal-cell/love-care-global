@@ -81,10 +81,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     final cur = (b['currency'] ?? 'GHS').toString();
     return '$cur ${_nurseCash(b).toStringAsFixed(2)}';
   }
-  double _asDouble(dynamic v) { if (v == null) return 0; if (v is num) return v.toDouble(); return double.tryParse(v.toString()) ?? 0; }
-  double _workHours(Map b) { double h = _asDouble(b['totalHours']); if (h > 0) return h; double hrsPerDay = _asDouble(b['hrsPerDay']); if (hrsPerDay <= 0) hrsPerDay = 9; String mode = (b['careMode'] ?? 'Daily').toString().toLowerCase(); double mult = mode.contains('week') ? 7 : mode.contains('month') ? 30 : 1; double q = _asDouble(b['quantity']); if (q <= 0) q = 1; return hrsPerDay * mult * q; }
-  int _workEndAt(Map b) { int stored = _asDouble(b['workEndAt']).toInt(); if (stored > 0) return stored; int base = _asDouble(b['acceptedAt'] ?? b['time'] ?? b['createdAt']).toInt(); if (base <= 0) base = DateTime.now().millisecondsSinceEpoch; return base + (_workHours(b) * 3600000).toInt(); }
-  bool _isWorkPeriodComplete(Map b) => DateTime.now().millisecondsSinceEpoch >= _workEndAt(b);
   bool get _hasActiveBooking {
     return myBookings.any((b) {
       final s = (b['status'] ?? '').toString().toLowerCase();
@@ -509,8 +505,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
 
   Future<void> _acceptBooking(Map b) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final workEnd = _workEndAt({...b, 'acceptedAt': now});
-    await FirebaseDatabase.instance.ref('bookings/${b['id']}').update({'status': 'accepted', 'acceptedAt': now, 'acceptedBy': currentNurseId, 'lastChangedBy': 'nurse', 'lastChangedUid': currentNurseId, 'lastChangedAt': now, 'workStartAt': now, 'workEndAt': workEnd, 'workPeriodCompleted': false, 'clientCanPayCash': false, 'clientPaidCash': false});
+    await FirebaseDatabase.instance.ref('bookings/${b['id']}').update({'status': 'accepted', 'acceptedAt': now, 'acceptedBy': currentNurseId, 'lastChangedBy': 'nurse', 'lastChangedUid': currentNurseId, 'lastChangedAt': now});
     await _lockNurse();
     await _sendSoundTrigger('client', {'bookingId': b['id'], 'status': 'accepted', 'title': '✅ Nurse Don Accept!'});
     await FirebaseDatabase.instance.ref('nurseNotifications/${b['clientUid'] ?? b['clientId'] ?? ''}').push().set({'title': '✅ Nurse Accepted', 'message': 'Nurse $nurseName accepted booking ${b['id']}', 'bookingId': b['id'], 'type': 'accepted', 'createdAt': now}).catchError((_) {});
@@ -534,8 +529,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Received?'), content: Text('Confirm client paid you CASH: ${_nurseCashStr(b)}\nCEO does NOT pay you. After this you become Available again.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Received'))]));
     if (confirm != true) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (b['clientPaidCash'] != true) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Client has not confirmed cash payment yet. Wait for the client to confirm after the work period ends.'))); return; }
-    if (!_isWorkPeriodComplete(b)) { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Work period not completed yet - cash confirmation still locked.'))); return; }
     await FirebaseDatabase.instance.ref('bookings/${b['id']}').update({'status': 'cash_received_by_nurse', 'lastChangedBy': 'nurse', 'lastChangedUid': currentNurseId, 'lastChangedAt': now, 'cashPaidToNurse': true, 'nurseCashPaid': true, 'cashConfirmedByNurse': true, 'cashConfirmedAt': now});
     await _unlockNurse();
     await _sendSoundTrigger('client', {'bookingId': b['id'], 'status': 'cash_received_by_nurse', 'title': 'Nurse confirmed cash received'});
@@ -557,7 +550,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       appBar: AppBar(title: const Text('Nurse Dashboard', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF1A1633), actions: [IconButton(icon: const Icon(Icons.settings), onPressed: () => Navigator.pushNamed(context, '/nurse-settings')), IconButton(icon: const Icon(Icons.notifications), onPressed: () => Navigator.pushNamed(context, '/sound-settings'))]),
       drawer: Drawer(child: Container(color: const Color(0xFF120E26), child: ListView(padding: EdgeInsets.zero, children: [
         DrawerHeader(decoration: const BoxDecoration(color: Color(0xFF1C1238)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [CircleAvatar(radius: 28, backgroundImage: photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null, child: photoUrl.isEmpty ? Text(nurseName.isNotEmpty ? nurseName[0] : 'N') : null), const SizedBox(height: 8), Text(nurseName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), Text(nurseEmail, style: const TextStyle(color: Colors.white60, fontSize: 11))])),
-        ListTile(title: const Text('My Job Offers', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/my-job-offers'); }),
+        ListTile(title: const Text('My Job Offers', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/my-job-offers', arguments: {'nurseId': currentNurseId, 'nurseName': nurseName, 'photoUrl': photoUrl, 'phone': nursePhone, 'email': nurseEmail}); }),
         ListTile(title: const Text('My Cash Earnings', style: TextStyle(color: Color(0xFFFACC15))), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/my-job-offers'); }),
         ListTile(title: const Text('Nurse Group Chat', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-group-chat'); }),
         ListTile(title: const Text('Sound Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sound-settings'); }),
@@ -612,7 +605,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
           const SizedBox(height: 20),
         ]),
       ),
-      floatingActionButton: FloatingActionButton.extended(onPressed: () => Navigator.pushNamed(context, '/my-job-offers'), backgroundColor: const Color(0xFFFACC15), label: const Text('My Job Offers', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
+      floatingActionButton: FloatingActionButton.extended(onPressed: () => Navigator.pushNamed(context, '/my-job-offers', arguments: {'nurseId': currentNurseId, 'nurseName': nurseName, 'photoUrl': photoUrl, 'phone': nursePhone, 'email': nurseEmail}), backgroundColor: const Color(0xFFFACC15), label: const Text('My Job Offers', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
     );
   }
 
