@@ -565,12 +565,11 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
             Stack(children: [CircleAvatar(radius: 32, backgroundImage: photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null, child: photoUrl.isEmpty ? Text(nurseName.isNotEmpty ? nurseName[0] : 'N', style: const TextStyle(fontSize: 24)) : null), Positioned(right: 0, bottom: 0, child: Container(width: 14, height: 14, decoration: BoxDecoration(color: isOnline ? Colors.green : Colors.red, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2))))]),
             const SizedBox(width: 14),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Welcome, $nurseName', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)), const Text('Welcome back', style: TextStyle(color: Color(0xFFC4B5FD), fontSize: 13)), Text(nurseEmail, style: const TextStyle(color: Colors.white60, fontSize: 11)), Text(nursePhone, style: const TextStyle(color: Color(0xFF86EFAC), fontSize: 11)), Text(nurseSpecialty, style: const TextStyle(color: Colors.white60, fontSize: 11)), if (_gpsPlaceName.isNotEmpty) Text('📍 $_gpsPlaceName', style: const TextStyle(color: Color(0xFF86EFAC), fontSize: 11))])),
-            Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6), decoration: BoxDecoration(color: Colors.green.withOpacity(0.12), borderRadius: BorderRadius.circular(999), border: Border.all(color: Colors.green.withOpacity(0.2))), child: const Text('♾️ Long session', style: TextStyle(color: Color(0xFF86EFAC), fontSize: 10))),
           ])),
           const SizedBox(height: 12),
           // Online Toggle
           Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF1C1238), borderRadius: BorderRadius.circular(20)), child: Column(children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isOnline ? '🟢 ONLINE — Visible to clients' : '🔴 OFFLINE — Hidden from clients', style: TextStyle(fontWeight: FontWeight.bold, color: isOnline ? const Color(0xFF86EFAC) : const Color(0xFFFCA5A5))), Text(isOnline ? 'Clients can see you in book-nurse and book you!' : 'Clients CANNOT see you in book-nurse. Turn ON to appear.', style: const TextStyle(color: Colors.white60, fontSize: 11))]), Switch(value: isOnline, onChanged: _toggleOnline)]),
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isOnline ? '🟢 ONLINE — Visible to clients' : '🔴 OFFLINE — Hidden from clients', style: TextStyle(fontWeight: FontWeight.bold, color: isOnline ? const Color(0xFF86EFAC) : const Color(0xFFFCA5A5)))]), Switch(value: isOnline, onChanged: _toggleOnline)]),
             if (saveStatus.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(saveStatus, style: const TextStyle(color: Colors.white60, fontSize: 11))),
           ])),
           const SizedBox(height: 12),
@@ -605,7 +604,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
           const SizedBox(height: 20),
         ]),
       ),
-      floatingActionButton: FloatingActionButton.extended(onPressed: () => Navigator.pushNamed(context, '/my-job-offers', arguments: {'nurseId': currentNurseId, 'nurseName': nurseName, 'photoUrl': photoUrl, 'phone': nursePhone, 'email': nurseEmail}), backgroundColor: const Color(0xFFFACC15), label: const Text('My Job Offers', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
     );
   }
 
