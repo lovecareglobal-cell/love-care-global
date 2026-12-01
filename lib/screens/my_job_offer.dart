@@ -41,12 +41,12 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   List<Map> historyData = [];
   List<String> myPhones = [], myEmails = [], myUids = [];
   String ownerName = '', ownerPhoto = '', ownerUid = '';
+  Map<String, Map> _liveBookings = {};
+  StreamSubscription<DatabaseEvent>? _bookingsLiveSub;
+  StreamSubscription<User?>? _authSub;
   String showMode = 'mine'; // mine | recent
   bool showHistory = false;
   final AudioPlayer _player = AudioPlayer();
-
-  StreamSubscription<DatabaseEvent>? _bookingsLiveSub;
-  StreamSubscription<User?>? _authSub;
 
   @override
   void initState() {
@@ -55,8 +55,22 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     _loadHistory();
     _startSound();
     _authSub = FirebaseAuth.instance.authStateChanges().listen((_) { _loadAll(); });
-    FirebaseDatabase.instance.ref('bookings').onChildChanged.listen((_) { _loadAll(); });
-    FirebaseDatabase.instance.ref('bookings').onChildAdded.listen((_) { _loadAll(); });
+    // SAME as Nurse Dashboard: live listener, not one-shot .get()
+    _bookingsLiveSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((e) {
+      _liveBookings = {};
+      if (e.snapshot.exists) {
+        (e.snapshot.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; _liveBookings[bid.toString()] = {...val, 'id': k, 'bookingId': bid}; });
+      }
+      _loadAll();
+    });
+  }
+
+  @override
+  void dispose() {
+    _bookingsLiveSub?.cancel();
+    _authSub?.cancel();
+    _player.dispose();
+    super.dispose();
   }
 
   Future<void> _getAllIdentities() async {
@@ -65,24 +79,19 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     void addPhone(String? v) { if (v == null || v.isEmpty) return; final pp = _normPhone(v); if (pp.isNotEmpty) myPhones.add(pp); }
     void addEmail(String? v) { if (v == null || v.isEmpty) return; myEmails.add(_normEmail(v)); }
     void addUid(String? v) { if (v == null || v.isEmpty) return; myUids.add(v); }
-    // 1) EXACT keys the Nurse Dashboard saves (same rule as dashboard _loadNurse)
     addUid(prefs.getString('lcg_nurse_uid')); addUid(prefs.getString('nurseUid')); addUid(prefs.getString('uid')); addUid(prefs.getString('nurseId'));
     addPhone(prefs.getString('nursePhone')); addPhone(prefs.getString('phone')); addPhone(prefs.getString('nursePhoneNumber'));
     addEmail(prefs.getString('nurseEmail')); addEmail(prefs.getString('email')); addEmail(prefs.getString('currentNurseEmail'));
-    // 2) Generic scan of every other prefs key (old behaviour, kept)
     for (final k in prefs.getKeys()) { final v = prefs.getString(k) ?? ''; final kl = k.toLowerCase(); if (kl.contains('phone')) addPhone(v); if (kl.contains('email')) addEmail(v); if (kl.contains('uid') || k == 'id') addUid(v); }
-    // 3) Firebase Auth
     String uid = '';
     try { final user = FirebaseAuth.instance.currentUser; if (user != null) { uid = user.uid; addUid(uid); addEmail(user.email); } } catch (_) {}
     if (uid.isEmpty && myUids.isNotEmpty) uid = myUids.first;
-    // 4) Profile lookup by that uid - Firestore + RTDB, both collections
     if (uid.isNotEmpty) {
       ownerUid = uid;
       try { await prefs.setString('lcg_nurse_uid', uid); } catch (_) {}
       for (final coll in ['nurses', 'nurse_registrations']) { try { final doc = await FirebaseFirestore.instance.collection(coll).doc(uid).get(); if (doc.exists && doc.data() != null) { final d = doc.data()!; addPhone(d['phone']?.toString()); addEmail(d['email']?.toString()); if (ownerName.isEmpty && d['fullName'] != null) ownerName = d['fullName'].toString(); if (ownerName.isEmpty && d['name'] != null) ownerName = d['name'].toString(); if (ownerPhoto.isEmpty && d['photoUrl'] != null) ownerPhoto = d['photoUrl'].toString(); if (ownerPhoto.isEmpty && d['photo'] != null) ownerPhoto = d['photo'].toString(); } } catch (_) {} }
       try { final snap = await FirebaseDatabase.instance.ref('nurses/$uid').get(); if (snap.exists) { final d = Map<String, dynamic>.from(snap.value as Map); addPhone(d['phone']?.toString()); addEmail(d['email']?.toString()); if (ownerName.isEmpty && d['fullName'] != null) ownerName = d['fullName'].toString(); if (ownerName.isEmpty && d['name'] != null) ownerName = d['name'].toString(); if (ownerPhoto.isEmpty && d['photoUrl'] != null) ownerPhoto = d['photoUrl'].toString(); if (ownerPhoto.isEmpty && d['photo'] != null) ownerPhoto = d['photo'].toString(); } } catch (_) {}
     }
-    // 5) Owner name/photo from prefs as last fallback (dashboard saves these too)
     if (ownerName.isEmpty) ownerName = prefs.getString('nurseName') ?? prefs.getString('fullName') ?? prefs.getString('displayName') ?? '';
     if (ownerPhoto.isEmpty) ownerPhoto = prefs.getString('nursePhotoURL') ?? prefs.getString('nursePhoto') ?? prefs.getString('photoUrl') ?? prefs.getString('photoURL') ?? prefs.getString('photo') ?? '';
     myPhones = myPhones.toSet().toList(); myEmails = myEmails.toSet().toList(); myUids = myUids.toSet().toList();
@@ -127,7 +136,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   }
   double _asDouble(dynamic v) { if (v == null) return 0; if (v is num) return v.toDouble(); return double.tryParse(v.toString()) ?? 0; }
   bool _isActiveStatus(String s) => ['pending','new','accepted','on_the_way','on_the_way_to_client','close','completed','in_progress','started','client_paid_cash_pending_nurse_confirm'].contains(s);
-  double _workHours(Map b) { double h = _asDouble(b['totalHours']); if (h > 0) return h; double hrsPerDay = _asDouble(b['hrsPerDay']); if (hrsPerDay <= 0) { double st = _asDouble(b['startHour']); double en = _asDouble(b['endHour']); hrsPerDay = (en > st) ? (en - st) : 9; } String mode = (b['careMode'] ?? 'Daily').toString().toLowerCase(); double mult = mode.contains('week') ? 7 : mode.contains('month') ? 30 : 1; double q = _asDouble(b['quantity']); if (q <= 0) q = 1; return hrsPerDay * mult * q; }
+  double _workHours(Map b) { double h = _asDouble(b['totalHours']); if (h > 0) return h; double hrsPerDay = _asDouble(b['hrsPerDay']); if (hrsPerDay <= 0) hrsPerDay = 9; String mode = (b['careMode'] ?? 'Daily').toString().toLowerCase(); double mult = mode.contains('week') ? 7 : mode.contains('month') ? 30 : 1; double q = _asDouble(b['quantity']); if (q <= 0) q = 1; return hrsPerDay * mult * q; }
   int _workEndAt(Map b) { int stored = _asDouble(b['workEndAt']).toInt(); if (stored > 0) return stored; int base = _asDouble(b['acceptedAt'] ?? b['time'] ?? b['createdAt']).toInt(); if (base <= 0) base = DateTime.now().millisecondsSinceEpoch; return base + (_workHours(b) * 3600000).toInt(); }
   bool _isWorkPeriodComplete(Map b) => DateTime.now().millisecondsSinceEpoch >= _workEndAt(b);
   String _workPeriodLabel(Map b) { int left = _workEndAt(b) - DateTime.now().millisecondsSinceEpoch; if (left <= 0) return 'Work period completed - client can now confirm cash payment'; int mins = (left / 60000).ceil(); if (mins < 60) return 'Work period ends in $mins min - cash payment still locked'; int hrs = (mins / 60).ceil(); if (hrs < 48) return 'Work period ends in $hrs hr - cash payment still locked'; return 'Work period ends in ${(hrs / 24).ceil()} day(s) - cash payment still locked'; }
@@ -163,6 +172,8 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     if (myPhones.any((p) => bPhones.contains(p))) return true;
     if (myEmails.any((e) => bEmails.contains(e))) return true;
     if (myUids.any((u) => bUids.contains(u))) return true;
+    final bNurseName = (v['nurseName'] ?? '').toString().toLowerCase().trim();
+    if (ownerName.isNotEmpty && bNurseName.isNotEmpty && bNurseName == ownerName.toLowerCase().trim()) return true;
     return false;
   }
 
@@ -183,7 +194,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     var f = arr.where((v) => !_isTerminal(v) && !_isHistory(v) && _matchesBooking(v)).toList();
     if (f.isEmpty && arr.isNotEmpty) {
       arr.sort((a, b) => _toMillis(b['time'] ?? b['createdAt']).compareTo(_toMillis(a['time'] ?? a['createdAt'])));
-      f = arr.where((v) => !_isTerminal(v) && !_isHistory(v)).take(5).toList();
+      f = arr.where((v) => !_isTerminal(v) && !_isHistory(v)).toList();
     }
     f.sort((a, b) => _toMillis(b['time'] ?? b['createdAt']).compareTo(_toMillis(a['time'] ?? a['createdAt'])));
     return f;
@@ -193,33 +204,24 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     await _getAllIdentities();
     final db = FirebaseDatabase.instance;
     Map<String, Map> map = {};
-    for (final p in ['bookings', 'allBookings', 'ceoBookings', 'bookingsByFull']) {
-      try {
-        final s = await db.ref(p).get();
-        if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; });
-      } catch (_) {}
+    map.addAll(_liveBookings);
+    for (final p in ['allBookings', 'ceoBookings', 'bookingsByFull']) {
+      try { final s = await db.ref(p).get(); if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); } catch (_) {}
     }
     for (final uk in [...myUids, ...myEmails.map((e) => e.replaceAll(RegExp(r'[.@]'), '_'))]) {
       for (final base in ['clientBookings', 'myBookings', 'bookingsByClient']) {
-        try {
-          final s = await db.ref('$base/$uk').get();
-          if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; });
-        } catch (_) {}
+        try { final s = await db.ref('$base/$uk').get(); if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); } catch (_) {}
       }
     }
     for (final ph in myPhones) {
-      try {
-        final s = await db.ref('bookingsByPhone/$ph').get();
-        if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; });
-      } catch (_) {}
+      try { final s = await db.ref('bookingsByPhone/$ph').get(); if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); } catch (_) {}
     }
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final local = prefs.getString('myBookings');
-      if (local != null) {
-        // myBookings stored as JSON string in prefs (if any) — parse loosely
-      }
-    } catch (_) {}
+    if ((ownerName.isEmpty || ownerPhoto.isEmpty) && map.isNotEmpty) {
+      final first = map.values.first;
+      if (ownerName.isEmpty && first['nurseName'] != null) ownerName = first['nurseName'].toString();
+      if (ownerPhoto.isEmpty && first['nursePhoto'] != null) ownerPhoto = first['nursePhoto'].toString();
+      if (ownerPhoto.isEmpty && first['nursePhotoUrl'] != null) ownerPhoto = first['nursePhotoUrl'].toString();
+    }
     setState(() => all = map.values.toList());
   }
 
@@ -293,6 +295,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     final now = DateTime.now().millisecondsSinceEpoch;
     final key = myUids.isNotEmpty ? myUids[0] : (myPhones.isNotEmpty ? myPhones[0] : (myEmails.isNotEmpty ? myEmails[0] : 'unknown'));
     final b = all.firstWhere((x) => x['id'] == id || x['bookingId'] == id, orElse: () => {});
+    if (b['clientPaidCash'] != true) { _toast('Client has not confirmed cash payment yet. Use Confirm Cash Received after the client pays.'); return; }
     await FirebaseDatabase.instance.ref('nurseBookingHistory/$key/$id').set({...b, 'status': 'client_confirmed_finished', 'clientConfirmed': true, 'clientConfirmedAt': now, 'clientConfirmedAtStr': DateTime.now().toString(), 'nurseCash': _nurseCash(b)});
     await _unlockNurse(b);
     await FirebaseDatabase.instance.ref('bookings/$id').update({'status': 'client_confirmed_finished', 'clientConfirmed': true, 'clientConfirmedAt': now});
@@ -416,9 +419,6 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
           Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFF1C1238), borderRadius: BorderRadius.circular(16)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [CircleAvatar(radius: 24, backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null, child: ownerPhoto.isEmpty ? const Icon(Icons.person) : null), const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)), Text(ownerUid.isEmpty ? '' : 'UID: $ownerUid', style: const TextStyle(color: Colors.white60, fontSize: 10))]))]),
             const SizedBox(height: 10),
-            const Text('Your identity:', style: TextStyle(fontWeight: FontWeight.bold)),
-            Text('Phones: ${myPhones.isEmpty ? 'NONE - Login again' : myPhones.join(', ')} | Emails: ${myEmails.isEmpty ? 'NONE' : myEmails.join(', ')} | UIDs: ${myUids.isEmpty ? 'NONE' : myUids.join(', ')}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
-            const Text('Matching by phone last 9 + email + UID from ALL prefs keys - If NONE, use Show Recent 10', style: TextStyle(color: Colors.white60, fontSize: 10)),
             const SizedBox(height: 8),
             Row(children: [
               ChoiceChip(label: const Text('My Offers'), selected: showMode == 'mine', onSelected: (_) { setState(() => showMode = 'mine'); }),
