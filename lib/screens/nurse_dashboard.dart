@@ -10,20 +10,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:http/http.dart' as http;
 
-/// Nurse Dashboard - Flutter version of nurse-dashboard.html
-/// - loadNurse: SharedPreferences + RTDB nurses/{uid} (HTML also used Firestore — RTDB is source of truth in Flutter)
-/// - ONLINE / OFFLINE broadcast (same as HTML setOnlineNow / setOfflineNow):
-///   ONLINE: onlineNurses + nursePresence + liveNurseLocations + liveNurses + liveTracking + nurseLocations + nurses + allNurses + pending_nurses + pendingNurses
-///   OFFLINE: removes onlineNurses / live* , sets nursePresence offline, nurses/allNurses offline
-///   GPS fast (3s timeout, don't block online if GPS slow), onDisconnect cancels
-/// - Receiver-only sound: bookings child_changed shouldRing (lastChangedBy != nurse, not my own change, isMyBooking, within 2 min)
-///   + soundTriggers/{nurse, phone9, uid, emailKey} limit 5, delete after 5s
-/// - Stats: My bookings (pending / accepted / completed), Cash Earnings = 80% cash collected from client (NOT from CEO)
-/// - Booking cards: Accept / Reject (reject writes rejected_by_nurse + refund full 20% + sound trigger to client)
-/// - NEW 20/80 RULE: Nurse sees ONLY her cash (80%). NEVER total, NEVER CEO fee (20%).
-///   CEO NEVER pays nurse. Nurse collects CASH from client after work.
-///   Withdraw Earnings DELETED - replaced with Confirm Cash Received / My Job Offers.
-///   Accept = Lock nurse (Busy). Reject / Cash Received / Cancel = Unlock nurse (Available).
 
 class NurseDashboardScreen extends StatefulWidget {
   const NurseDashboardScreen({super.key});
@@ -41,7 +27,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   List<Map> myBookings = [];
   final AudioPlayer _player = AudioPlayer();
   final Set<String> _seenRing = {};
-  // LIVE GPS - makes nurse photo blink + move on Client Live Map
   StreamSubscription<Position>? _liveGpsSub;
   Timer? _liveGpsTimer;
   bool _liveGpsActive = false;
@@ -60,7 +45,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     super.dispose();
   }
 
-  // ===== NEW 20/80 HELPERS - NURSE SEES ONLY HER CASH =====
   double _nurseCash(Map b) {
     double v(dynamic x) {
       if (x == null) return 0;
@@ -109,19 +93,12 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     } catch (_) {}
   }
 
-  // ===== LIVE GPS - PHOTO BLINKING + MOVING ON CLIENT MAP =====
-  // WHY dot did NOT move before: _setOnlineNow saved GPS ONCE, then never again.
-  // Now: while ONLINE, send GPS every 10s + on every 10m move, to BOTH:
-  //  - RTDB liveNurseLocations / liveNurses / liveTracking (your existing source)
-  //  - Firestore nurses/{uid} (Live Map reads this - without it, dot never appears)
   Future<void> _startLiveGps() async {
     if (_liveGpsActive) return;
     _liveGpsActive = true;
     final uid = currentNurseId;
     if (uid.isEmpty || uid == 'demo-nurse') return;
-    // 10s timer as backup (works even if phone is still)
     _liveGpsTimer = Timer.periodic(const Duration(seconds: 10), (_) => _pushLiveGps());
-    // Movement stream - fires when nurse actually moves 10m+
     try {
       var perm = await Geolocator.checkPermission();
       if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
@@ -141,7 +118,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       final now = DateTime.now().millisecondsSinceEpoch;
       final lat = pos.latitude, lng = pos.longitude;
       if (mounted) setState(() { _gpsLat = lat; _gpsLng = lng; });
-      // RTDB - your existing live nodes
       final db = FirebaseDatabase.instance;
       final rtdbUpdate = {'lat': lat, 'lng': lng, 'latitude': lat, 'longitude': lng, 'gpsLat': lat, 'gpsLng': lng, 'lastSeen': now, 'lastGpsAt': now, 'gpsUpdatedAt': now, 'updatedAt': now, 'isOnline': true, 'status': 'online'};
       await Future.wait([
@@ -151,8 +127,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         db.ref('onlineNurses/$uid').update(rtdbUpdate),
         db.ref('nurses/$uid').update(rtdbUpdate),
       ]).catchError((_) {});
-      // FIRESTORE - Live Map (live_nurse_map.dart) reads nurses/{uid} where isOnline==true
-      // Without this, client Live Map sees NOTHING even though RTDB has the nurse.
       await FirebaseFirestore.instance.collection('nurses').doc(uid).set({
         'lat': lat, 'lng': lng, 'latitude': lat, 'longitude': lng,
         'isOnline': true, 'status': 'online',
@@ -254,7 +228,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       final snap2 = await FirebaseDatabase.instance.ref('nursePresence/$uid').get();
       final online = (snap.exists && (snap.value as Map)['isOnline'] == true) || (snap2.exists && (snap2.value as Map)['isOnline'] == true);
       setState(() => isOnline = online);
-      // RESUME LIVE GPS if already online (app was closed + reopened while online)
       if (online) _startLiveGps();
     } catch (_) {}
   }
@@ -337,7 +310,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     final timeStr = DateTime.now().toString();
     setState(() { isOnline = true; saveStatus = '🟢 Going ONLINE... Broadcasting to all clients...'; });
     final loc = await _getLocationFast();
-    // If nurse has active booking, she is ONLINE but NOT Available for new bookings
     final bool busy = _hasActiveBooking;
     final payload = {
       'isOnline': true, 'online': true, 'isAvailable': !busy, 'available': !busy, 'status': busy ? 'busy' : 'online', 'presence': 'online',
@@ -365,16 +337,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       ]);
       db.ref('onlineNurses/$uid').onDisconnect().remove();
       db.ref('nursePresence/$uid').onDisconnect().set({'status': 'offline', 'isOnline': false, 'lastSeen': now});
-      // START LIVE GPS - photo now blinks + moves on Client Live Map
       _startLiveGps();
-      // Also push this first location to Firestore at once (Live Map needs Firestore, not only RTDB)
       try { await FirebaseFirestore.instance.collection('nurses').doc(uid).set({'lat': loc['lat'], 'lng': loc['lng'], 'latitude': loc['lat'], 'longitude': loc['lng'], 'isOnline': true, 'status': 'online', 'name': nurseName, 'fullName': nurseName, 'photoUrl': photoUrl, 'photo': photoUrl, 'photoURL': photoUrl, 'email': nurseEmail, 'phone': nursePhone, 'specialty': nurseSpecialty, 'location': loc['place'], 'placeName': loc['place'], 'lastSeen': FieldValue.serverTimestamp(), 'uid': uid}, SetOptions(merge: true)); } catch (_) {}
       if (mounted) setState(() { _gpsPlaceName = (loc['place'] ?? '').toString(); saveStatus = '🟢 ONLINE NOW — Visible to clients — 📍 ${_gpsPlaceName.isNotEmpty ? _gpsPlaceName : 'GPS saved'} — 🟢 LIVE GPS ON: your photo will blink + move on client map'; });
     } catch (e) { setState(() => saveStatus = 'Online failed: $e'); }
   }
 
   Future<void> _setOfflineNow() async {
-    // STOP LIVE GPS - dot disappears from Client Live Map
     await _stopLiveGps();
     try { await FirebaseFirestore.instance.collection('nurses').doc(currentNurseId).set({'isOnline': false, 'status': 'offline', 'lastSeen': FieldValue.serverTimestamp()}, SetOptions(merge: true)); } catch (_) {}
     final uid = currentNurseId;
@@ -403,7 +372,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
 
   void _toggleOnline(bool v) { if (v) _setOnlineNow(); else _setOfflineNow(); }
 
-  // ---- My Bookings ----
   Future<Map<String, String>> _getMyIds() async {
     final prefs = await SharedPreferences.getInstance();
     final phones = <String>[];
@@ -443,7 +411,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     });
   }
 
-  // ---- Receiver-only sound ----
   bool _shouldRing(Map v) {
     if (v['lastChangedBy'] == 'nurse') return false;
     if (v['lastChangedUid'] == currentNurseId) return false;
@@ -465,7 +432,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('🔔 New reply - ${v['status'] ?? ''}')));
       }
     });
-    // soundTriggers/{nurse, phone9, uid, emailKey}
     _getMyIds().then((ids) {
       final keys = <String>['nurse'];
       final phone9 = nursePhone.replaceAll(RegExp(r'[^0-9]'), '');
@@ -515,24 +481,24 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   Future<void> _rejectBooking(Map b) async {
     final reason = await showDialog<String>(context: context, builder: (_) {
       final c = TextEditingController();
-      return AlertDialog(title: const Text('Reject Booking — Reason?'), content: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: c, decoration: const InputDecoration(hintText: 'e.g. Too far, busy')), const SizedBox(height: 8), const Text('Client gets FULL 20% refund and can book another nurse. You become Available again.', style: TextStyle(fontSize: 11, color: Colors.grey))]), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, c.text), child: const Text('Reject'))]);
+      return AlertDialog(title: const Text('Reject Booking — Reason?'), content: Column(mainAxisSize: MainAxisSize.min, children: [TextField(controller: c, decoration: const InputDecoration(hintText: 'e.g. Too far, busy'))]), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, c.text), child: const Text('Reject'))]);
     });
     if (reason == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     await FirebaseDatabase.instance.ref('bookings/${b['id']}').update({'status': 'rejected_by_nurse', 'rejectedAt': now, 'rejectedBy': currentNurseId, 'rejectedByNurseId': currentNurseId, 'rejectedByNurseName': nurseName, 'rejectReason': reason, 'lastChangedBy': 'nurse', 'lastChangedUid': currentNurseId, 'lastChangedAt': now, 'refundCeoFee': true, 'refundStatus': 'refund_due_full_20', 'cancelTermsApplied': 'nurse_rejects_refund_full_20'});
     await _unlockNurse();
     await _sendSoundTrigger('client', {'bookingId': b['id'], 'status': 'rejected_by_nurse', 'title': 'Nurse rejected - Full 20% refund due to you'});
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rejected - Client gets full 20% refund - You are Available again')));
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rejected')));
   }
 
   Future<void> _confirmCashReceived(Map b) async {
-    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Received?'), content: Text('Confirm client paid you CASH: ${_nurseCashStr(b)}\nCEO does NOT pay you. After this you become Available again.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Received'))]));
+    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Received?'), content: Text('Confirm client paid you CASH: ${_nurseCashStr(b)}'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Received'))]));
     if (confirm != true) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     await FirebaseDatabase.instance.ref('bookings/${b['id']}').update({'status': 'cash_received_by_nurse', 'lastChangedBy': 'nurse', 'lastChangedUid': currentNurseId, 'lastChangedAt': now, 'cashPaidToNurse': true, 'nurseCashPaid': true, 'cashConfirmedByNurse': true, 'cashConfirmedAt': now});
     await _unlockNurse();
     await _sendSoundTrigger('client', {'bookingId': b['id'], 'status': 'cash_received_by_nurse', 'title': 'Nurse confirmed cash received'});
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cash confirmed - You are Available again')));
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cash confirmed')));
   }
 
   @override
@@ -560,20 +526,18 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(12),
         child: Column(children: [
-          // Profile
           Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF1C1238), borderRadius: BorderRadius.circular(20)), child: Row(children: [
             Stack(children: [CircleAvatar(radius: 32, backgroundImage: photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null, child: photoUrl.isEmpty ? Text(nurseName.isNotEmpty ? nurseName[0] : 'N', style: const TextStyle(fontSize: 24)) : null), Positioned(right: 0, bottom: 0, child: Container(width: 14, height: 14, decoration: BoxDecoration(color: isOnline ? Colors.green : Colors.red, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2))))]),
             const SizedBox(width: 14),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Welcome, $nurseName', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)), const Text('Welcome back', style: TextStyle(color: Color(0xFFC4B5FD), fontSize: 13)), Text(nurseEmail, style: const TextStyle(color: Colors.white60, fontSize: 11)), Text(nursePhone, style: const TextStyle(color: Color(0xFF86EFAC), fontSize: 11)), Text(nurseSpecialty, style: const TextStyle(color: Colors.white60, fontSize: 11)), if (_gpsPlaceName.isNotEmpty) Text('📍 $_gpsPlaceName', style: const TextStyle(color: Color(0xFF86EFAC), fontSize: 11))])),
+            Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6), decoration: BoxDecoration(color: Colors.green.withOpacity(0.12), borderRadius: BorderRadius.circular(999), border: Border.all(color: Colors.green.withOpacity(0.2))), child: const Text('♾️ Long session', style: TextStyle(color: Color(0xFF86EFAC), fontSize: 10))),
           ])),
           const SizedBox(height: 12),
-          // Online Toggle
           Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF1C1238), borderRadius: BorderRadius.circular(20)), child: Column(children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isOnline ? '🟢 ONLINE — Visible to clients' : '🔴 OFFLINE — Hidden from clients', style: TextStyle(fontWeight: FontWeight.bold, color: isOnline ? const Color(0xFF86EFAC) : const Color(0xFFFCA5A5)))]), Switch(value: isOnline, onChanged: _toggleOnline)]),
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(isOnline ? '🟢 ONLINE — Visible to clients' : '🔴 OFFLINE — Hidden from clients', style: TextStyle(fontWeight: FontWeight.bold, color: isOnline ? const Color(0xFF86EFAC) : const Color(0xFFFCA5A5)))]), Transform.scale(scale: 0.8, child: Switch(value: isOnline, onChanged: _toggleOnline, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap))]),
             if (saveStatus.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(saveStatus, style: const TextStyle(color: Colors.white60, fontSize: 11))),
           ])),
           const SizedBox(height: 12),
-          // Stats
           Row(children: [
             Expanded(child: _stat('📅 Pending', '$pending', Colors.orange)),
             const SizedBox(width: 8),
@@ -582,20 +546,19 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
             Expanded(child: _stat('🎉 Completed', '$completed', Colors.blue)),
           ]),
           const SizedBox(height: 8),
-          Container(width: double.infinity, padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFFFACC15).withOpacity(0.12), borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFFFACC15).withOpacity(0.3))), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('💰 Cash You Collect (80%) - Paid CASH by Client, NOT by CEO', style: TextStyle(fontWeight: FontWeight.bold)), Text('GHS ${earnings.toStringAsFixed(2)}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Color(0xFFFACC15))), const SizedBox(height: 6), SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/my-job-offers'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFACC15)), child: const Text('See My Job Offers', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))))])),
+          Container(width: double.infinity, padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFFFACC15).withOpacity(0.12), borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFFFACC15).withOpacity(0.3))), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('GHS ${earnings.toStringAsFixed(2)}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Color(0xFFFACC15))), const SizedBox(height: 6), SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/my-job-offers'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFACC15)), child: const Text('See My Job Offers', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))))])),
           const SizedBox(height: 12),
-          // My Bookings
           Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF1C1238), borderRadius: BorderRadius.circular(20)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('📋 My Bookings (${myBookings.length})', style: const TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            if (myBookings.isEmpty) const Text('No bookings yet. Go ONLINE to appear to clients.', style: TextStyle(color: Colors.white60)),
+            if (myBookings.isEmpty) const Text('No bookings yet.', style: TextStyle(color: Colors.white60)),
             ...myBookings.take(20).map((b) {
               final s = (b['status'] ?? '').toString().toLowerCase();
               return Container(margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(14)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text('${b['id']} — ${b['clientName'] ?? 'Client'}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13))), Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: s == 'pending' ? Colors.orange.withOpacity(0.2) : s == 'accepted' ? Colors.green.withOpacity(0.2) : s == 'completed' ? Colors.blue.withOpacity(0.2) : Colors.red.withOpacity(0.2), borderRadius: BorderRadius.circular(999)), child: Text(s.toUpperCase(), style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)))]),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text('${b['id']} — ${b['clientName'] ?? 'Client'}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)))]),
                 const SizedBox(height: 4),
                 Text('Service: ${b['service'] ?? b['serviceType'] ?? ''} • Location: ${b['location'] ?? ''}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
-                Container(margin: const EdgeInsets.only(top: 6), padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.12), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.4))), child: Row(children: [const Icon(Icons.money, color: Colors.greenAccent, size: 18), const SizedBox(width: 6), Expanded(child: Text('You will collect CASH after work: ${_nurseCashStr(b)}', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13)))])),
+                Container(margin: const EdgeInsets.only(top: 6), padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.12), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.4))), child: Row(children: [const Icon(Icons.money, color: Colors.greenAccent, size: 18), const SizedBox(width: 6), Expanded(child: Text('CASH: ${_nurseCashStr(b)}', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13)))])),
                 if (s == 'pending') Row(children: [Expanded(child: ElevatedButton(onPressed: () => _acceptBooking(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('✅ Accept'))), const SizedBox(width: 8), Expanded(child: ElevatedButton(onPressed: () => _rejectBooking(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('❌ Reject')))]),
                 if (s == 'accepted' || s == 'completed' || s == 'close') Padding(padding: const EdgeInsets.only(top: 8), child: SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmCashReceived(b), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: Text('💵 Confirm Cash Received - ${_nurseCashStr(b)}', style: const TextStyle(fontSize: 12))))),
               ]));
