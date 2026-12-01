@@ -36,7 +36,6 @@ class AuthChoice {
                 ctx: ctx,
                 emoji: '🧑‍💼',
                 title: 'Client',
-                subtitle: 'Need care? Username + Password + SMS verification',
                 color: const Color(0xFFFACC15),
                 onTap: () {
                   Navigator.pop(ctx);
@@ -50,7 +49,6 @@ class AuthChoice {
                 ctx: ctx,
                 emoji: '👩‍⚕️',
                 title: 'Nurse',
-                subtitle: 'Provide care? Email + Photo + Video + CEO Approval',
                 color: const Color(0xFF7C3AED),
                 textColor: Colors.white,
                 onTap: () {
@@ -97,7 +95,6 @@ class AuthChoice {
                 ctx: ctx,
                 emoji: '🧑‍💼',
                 title: 'Client',
-                subtitle: 'Username + Password ONLY - No SMS on login',
                 color: const Color(0xFFFACC15),
                 onTap: () {
                   Navigator.pop(ctx);
@@ -111,7 +108,6 @@ class AuthChoice {
                 ctx: ctx,
                 emoji: '👩‍⚕️',
                 title: 'Nurse',
-                subtitle: 'Email + Password / Google - CEO Approval Required',
                 color: const Color(0xFF7C3AED),
                 textColor: Colors.white,
                 onTap: () {
@@ -135,7 +131,6 @@ class AuthChoice {
     required BuildContext ctx,
     required String emoji,
     required String title,
-    required String subtitle,
     required Color color,
     Color textColor = Colors.black,
     required VoidCallback onTap,
@@ -158,8 +153,6 @@ class AuthChoice {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(title, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: textColor)),
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: TextStyle(fontSize: 12, color: textColor.withOpacity(0.8))),
                 ],
               ),
             ),
