@@ -182,7 +182,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   }
   String _money(Map b, double v) => '${b['currency'] ?? 'GHS'} ${v.toStringAsFixed(2)}';
 
-  double _asDouble(dynamic v) { if (v == null) return 0; if (v is num) return v.toDouble(); return double.tryParse(v.toString()) ?? 0; }
   double _workHours(Map b) { double h = _asDouble(b['totalHours']); if (h > 0) return h; double hrsPerDay = _asDouble(b['hrsPerDay']); if (hrsPerDay <= 0) hrsPerDay = 9; String mode = (b['careMode'] ?? 'Daily').toString().toLowerCase(); double mult = mode.contains('week') ? 7 : mode.contains('month') ? 30 : 1; double q = _asDouble(b['quantity']); if (q <= 0) q = 1; return hrsPerDay * mult * q; }
   int _workEndAt(Map b) { int stored = _asDouble(b['workEndAt']).toInt(); if (stored > 0) return stored; int base = _asDouble(b['acceptedAt'] ?? b['time'] ?? b['createdAt']).toInt(); if (base <= 0) base = DateTime.now().millisecondsSinceEpoch; return base + (_workHours(b) * 3600000).toInt(); }
   bool _isWorkPeriodComplete(Map b) => DateTime.now().millisecondsSinceEpoch >= _workEndAt(b);
