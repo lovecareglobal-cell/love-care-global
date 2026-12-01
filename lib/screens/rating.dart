@@ -3,6 +3,8 @@
 // Only a client who booked the nurse and whose job is COMPLETED can rate.
 // Rating saves to publicReviews + homepageReviews with client photo + email + time.
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_database/firebase_database.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
@@ -15,7 +17,8 @@ class RatingScreen extends StatefulWidget {
 class _RatingScreenState extends State<RatingScreen> {
   bool _loading = true;
   String _error = '';
-  List<QueryDocumentSnapshot<Map<String, dynamic>>> _bookings = [];
+  List<Map<String, dynamic>> _bookings = [];
+  String _targetBookingId = '';
 
   String get _email => FirebaseAuth.instance.currentUser?.email ?? '';
 
@@ -25,30 +28,46 @@ class _RatingScreenState extends State<RatingScreen> {
     _load();
   }
 
+  bool _isCompleted(Map b) {
+    final s = (b['status'] ?? '').toString().toLowerCase();
+    return s == 'cash_received_by_nurse' || s == 'client_confirmed_finished' || s == 'completed' || s == 'done' || b['clientPaidCash'] == true || b['clientConfirmed'] == true;
+  }
+
   Future<void> _load() async {
     try {
-      QuerySnapshot<Map<String, dynamic>> snap;
-      if (_email.isNotEmpty) {
-        snap = await FirebaseFirestore.instance
-            .collection('bookings')
-            .where('clientEmail', isEqualTo: _email)
-            .where('status', isEqualTo: 'COMPLETED')
-            .get();
-        if (snap.docs.isEmpty) {
-          snap = await FirebaseFirestore.instance
-              .collection('bookings')
-              .where('email', isEqualTo: _email)
-              .where('status', isEqualTo: 'COMPLETED')
-              .get();
-        }
+      // A specific completed booking can be passed in: Navigator.pushNamed(context, '/rating', arguments: {'bookingId': id})
+      final args = ModalRoute.of(context)?.settings.arguments;
+      if (args is Map && (args['bookingId'] ?? '').toString().isNotEmpty) _targetBookingId = (args['bookingId'] ?? '').toString();
+      if (args is String && args.isNotEmpty) _targetBookingId = args;
+      final prefs = await SharedPreferences.getInstance();
+      final myPhone = (prefs.getString('clientPhone') ?? prefs.getString('phone') ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+      final myUid = FirebaseAuth.instance.currentUser?.uid ?? prefs.getString('lcg_client_uid') ?? prefs.getString('uid') ?? '';
+      final myEmail = _email.toLowerCase();
+      // Bookings live in RTDB (Book Nurse saves to RTDB 'bookings'), NOT Firestore - that is why nothing ever listed.
+      List<Map<String, dynamic>> found = [];
+      if (_targetBookingId.isNotEmpty) {
+        final snap = await FirebaseDatabase.instance.ref('bookings/$_targetBookingId').get();
+        if (snap.exists) { final v = Map<String, dynamic>.from(snap.value as Map); v['docId'] = _targetBookingId; found.add(v); }
       } else {
-        snap = await FirebaseFirestore.instance
-            .collection('bookings')
-            .where('status', isEqualTo: 'COMPLETED')
-            .limit(20)
-            .get();
+        final snap = await FirebaseDatabase.instance.ref('bookings').get();
+        if (snap.exists) {
+          (snap.value as Map).forEach((k, v) {
+            if (v is! Map) return;
+            final b = Map<String, dynamic>.from(v as Map);
+            b['docId'] = k.toString();
+            if (!_isCompleted(b)) return;
+            final bEmail = (b['clientEmail'] ?? b['email'] ?? '').toString().toLowerCase();
+            final bPhone = (b['clientPhone'] ?? b['phone'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
+            final bUid = (b['clientUid'] ?? b['clientId'] ?? b['uid'] ?? '').toString();
+            final matches = (myEmail.isNotEmpty && bEmail == myEmail) ||
+                (myPhone.isNotEmpty && bPhone.isNotEmpty && bPhone.endsWith(myPhone.substring(myPhone.length - 9))) ||
+                (myUid.isNotEmpty && bUid == myUid) ||
+                (myEmail.isEmpty && myPhone.isEmpty && myUid.isEmpty);
+            if (matches) found.add(b);
+          });
+        }
       }
-      if (mounted) setState(() { _bookings = snap.docs; _loading = false; });
+      if (mounted) setState(() { _bookings = found; _loading = false; });
     } catch (e) {
       if (mounted) setState(() { _error = 'Failed: $e'; _loading = false; });
     }
@@ -148,11 +167,33 @@ class _RatingScreenState extends State<RatingScreen> {
         'createdAt': FieldValue.serverTimestamp(),
         'service': _str(b, ['service', 'serviceType']),
         'status': 'COMPLETED',
+        'nurseId': _str(b, ['nurseId', 'nurseUid', 'nurseUID']),
+        'nursePhone': _str(b, ['nursePhone', 'phone']),
+        'service': _str(b, ['service', 'serviceType']),
       };
+      final nurseId = (data['nurseId'] ?? '').toString();
+      // 1) RTDB: one rating per booking, under the nurse - this is what Book Nurse reads for the average.
+      if (nurseId.isNotEmpty) {
+        await FirebaseDatabase.instance.ref('nurseRatings/$nurseId/$bookingId').set({...data, 'createdAt': DateTime.now().millisecondsSinceEpoch});
+        await FirebaseDatabase.instance.ref('bookings/$bookingId').update({'rated': true});
+        try { await FirebaseDatabase.instance.ref('bookingsByNurse/$nurseId/$bookingId').update({'rated': true}); } catch (_) {}
+        try { await FirebaseDatabase.instance.ref('nurseBookings/$nurseId/$bookingId').update({'rated': true}); } catch (_) {}
+        // 2) Recompute the nurse's average from ALL her RTDB ratings and store it on her profile everywhere Book Nurse reads.
+        final allSnap = await FirebaseDatabase.instance.ref('nurseRatings/$nurseId').get();
+        double sum = 0; int count = 0;
+        if (allSnap.exists) {
+          (allSnap.value as Map).forEach((_, rv) { if (rv is Map) { final rr = double.tryParse((rv['rating'] ?? 0).toString()) ?? 0; if (rr > 0) { sum += rr; count++; } } });
+        }
+        if (count > 0) {
+          final avg = sum / count;
+          final avgData = {'ratingAvg': avg, 'rating': avg, 'ratingCount': count};
+          try { await FirebaseDatabase.instance.ref('nurses/$nurseId').update(avgData); } catch (_) {}
+          try { await FirebaseDatabase.instance.ref('onlineNurses/$nurseId').update(avgData); } catch (_) {}
+          try { await FirebaseFirestore.instance.collection('nurses').doc(nurseId).set(avgData, SetOptions(merge: true)); } catch (_) {}
+        }
+      }
       await FirebaseFirestore.instance.collection('publicReviews').add(data);
       await FirebaseFirestore.instance.collection('homepageReviews').add(data);
-      // Mark booking as rated so it does not show again
-      try { await FirebaseFirestore.instance.collection('bookings').doc(bookingId).update({'rated': true}); } catch (_) {}
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('✅ Rating submitted! ⭐$stars — Client: $clientName • Email: $_email')));
         _load();
@@ -188,17 +229,17 @@ class _RatingScreenState extends State<RatingScreen> {
                         const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No completed bookings to rate yet. Book a nurse first, and rate after the job is marked COMPLETED.'))),
                       for (final doc in _bookings)
                         Builder(builder: (_) {
-                          final b = doc.data();
+                          final b = doc;
                           final nurse = _str(b, ['nurseName', 'nurse', 'nurseEmail']);
                           if (b['rated'] == true) return const SizedBox.shrink();
                           return Card(
                             child: ListTile(
                               title: Text(nurse.isEmpty ? 'Your Nurse' : nurse),
-                              subtitle: Text('Status: ${b['status'] ?? ''} • Service: ${_str(b, ['service', 'serviceType'])}\nBooking: ${doc.id}'),
+                              subtitle: Text('Status: ${b['status'] ?? ''} • Service: ${_str(b, ['service', 'serviceType'])}\nBooking: ${b['docId'] ?? ''}'),
                               isThreeLine: true,
                               trailing: ElevatedButton(
                                 style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F)),
-                                onPressed: () => _showRateDialog(b, doc.id),
+                                onPressed: () => _showRateDialog(b, (b['docId'] ?? '').toString()),
                                 child: const Text('⭐ Rate', style: TextStyle(color: Colors.white)),
                               ),
                             ),
