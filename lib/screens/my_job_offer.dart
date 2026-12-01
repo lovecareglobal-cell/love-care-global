@@ -7,28 +7,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// My Job Offer - Flutter version of my-job-offer.html
-/// - Loads from: bookings + allBookings + ceoBookings + bookingsByFull + clientBookings/myBookings/bookingsByClient (by uid/emailKey) + bookingsByPhone/{phone9} + SharedPreferences myBookings
-///   Dedupe by bookingId (same as HTML loadAll map)
-/// - Matching: matchesBooking(v, myIds) — phone last 9 + email + UID from ALL prefs keys (same as HTML getAllIdentities)
-///   If 0 matched but bookings exist -> show recent 5 so nurse can see pending + Claim (same as HTML)
-///   showMode recent -> recent 10 non-terminal non-history
-/// - Terminal / History: isTerminal + isHistory filtered out (completed/paid/cancelled etc are in History)
-/// - Actions (same as HTML, each sends sound trigger to client):
-///   Accept: bookings/{id} status accepted, lastChangedBy nurse, acceptedAt, acceptedAtStr, trigger client {status accepted, title Nurse accepted}
-///   Reject: status rejected_by_nurse, rejectedAt, rejectedByNurseName, trigger client {rejected_by_nurse}
-///   On Way: status on_the_way, lastChangedUid/Phone, trigger client
-///   Close: status close, trigger client {title Nurse is close}
-///   Completed: status completed, trigger client {title Nurse completed} — 'Completed - Collect CASH from client'
-///   Confirm Done (client side in HTML, kept here): nurseBookingHistory/{key}/{id} {status client_confirmed_finished, clientConfirmed, clientConfirmedAt} + bookings/{id} status client_confirmed_finished, then remove bookings/{id} after 800ms
-///   Cancel: bookings/{id} status cancelled_by_client
-///   Claim: save nursePhone / nurseEmail to prefs, reload
-/// - History: nurseBookingHistory/{key} for uid/phone/email keys, sorted by clientConfirmedAt desc, Delete / Delete All, View Receipt
-/// - Receiver-only sound: same as nurse-dashboard (bookings child_changed shouldRing + soundTriggers)
-/// - NEW 20/80 RULE (Nov 2026): Nurse sees ONLY her cash (80%). NEVER total, NEVER CEO fee (20%).
-///   _nurseCash(b) = nurseCash / nurseCashAmount / amountYouWillCollectCash / 80% of total (fallback).
-///   Accept: nurse stays Busy/Locked. Reject: nurse -> Available, booking rejected_by_nurse, client gets FULL 20% refund.
-///   Completed: nurse collects CASH from client, confirms cash received, then nurse -> Available. CEO NEVER pays nurse.
 
 class MyJobOfferScreen extends StatefulWidget {
   const MyJobOfferScreen({super.key});
@@ -43,11 +21,8 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   String ownerName = '', ownerPhoto = '', ownerUid = '';
   Map<String, Map> _liveBookings = {};
   StreamSubscription<DatabaseEvent>? _bookingsLiveSub;
-  StreamSubscription<DatabaseEvent>? _nurseFolderSub1;
-  StreamSubscription<DatabaseEvent>? _nurseFolderSub2;
-  bool _argsApplied = false;
   StreamSubscription<User?>? _authSub;
-  String showMode = 'mine'; // mine | recent
+  String showMode = 'mine';
   bool showHistory = false;
   final AudioPlayer _player = AudioPlayer();
 
@@ -68,48 +43,8 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_argsApplied) return;
-    _argsApplied = true;
-    // Dashboard already knows who the nurse is - it passes her here. This is the identity
-    // My Job Offer could never find on its own (no Auth, no saved prefs on this phone).
-    final args = ModalRoute.of(context)?.settings.arguments;
-    if (args is Map) {
-      final aName = (args['nurseName'] ?? args['name'] ?? args['fullName'] ?? '').toString();
-      final aPhoto = (args['photoUrl'] ?? args['photoURL'] ?? args['photo'] ?? args['nursePhoto'] ?? '').toString();
-      final aUid = (args['nurseId'] ?? args['uid'] ?? args['nurseUid'] ?? '').toString();
-      final aPhone = (args['phone'] ?? args['nursePhone'] ?? '').toString();
-      final aEmail = (args['email'] ?? args['nurseEmail'] ?? '').toString();
-      if (aName.isNotEmpty) ownerName = aName;
-      if (aPhoto.isNotEmpty) ownerPhoto = aPhoto;
-      if (aUid.isNotEmpty) { ownerUid = aUid; if (!myUids.contains(aUid)) myUids.add(aUid); }
-      if (aPhone.isNotEmpty) { final pp = _normPhone(aPhone); if (pp.isNotEmpty && !myPhones.contains(pp)) myPhones.add(pp); }
-      if (aEmail.isNotEmpty) { final ee = _normEmail(aEmail); if (ee.isNotEmpty && !myEmails.contains(ee)) myEmails.add(ee); }
-      // Live listeners on HER OWN folders (these reads succeed; scanning every nurse folder does not).
-      if (aUid.isNotEmpty) {
-        _nurseFolderSub1?.cancel();
-        _nurseFolderSub2?.cancel();
-        _nurseFolderSub1 = FirebaseDatabase.instance.ref('bookingsByNurse/$aUid').onValue.listen((e) {
-          if (!e.snapshot.exists) return;
-          (e.snapshot.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; _liveBookings[bid.toString()] = {...val, 'id': k, 'bookingId': bid}; });
-          _loadAll();
-        });
-        _nurseFolderSub2 = FirebaseDatabase.instance.ref('nurseBookings/$aUid').onValue.listen((e) {
-          if (!e.snapshot.exists) return;
-          (e.snapshot.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; _liveBookings[bid.toString()] = {...val, 'id': k, 'bookingId': bid}; });
-          _loadAll();
-        });
-      }
-      _loadAll();
-    }
-  }
-
-  @override
   void dispose() {
     _bookingsLiveSub?.cancel();
-    _nurseFolderSub1?.cancel();
-    _nurseFolderSub2?.cancel();
     _authSub?.cancel();
     _player.dispose();
     super.dispose();
@@ -117,7 +52,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
 
   Future<void> _getAllIdentities() async {
     final prefs = await SharedPreferences.getInstance();
-    if (!_argsApplied || (ownerUid.isEmpty && ownerName.isEmpty)) { myPhones = []; myEmails = []; myUids = []; }
+    myPhones = []; myEmails = []; myUids = [];
     void addPhone(String? v) { if (v == null || v.isEmpty) return; final pp = _normPhone(v); if (pp.isNotEmpty) myPhones.add(pp); }
     void addEmail(String? v) { if (v == null || v.isEmpty) return; myEmails.add(_normEmail(v)); }
     void addUid(String? v) { if (v == null || v.isEmpty) return; myUids.add(v); }
@@ -142,7 +77,6 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   String _normPhone(String s) { final p = s.replaceAll(RegExp(r'[^0-9]'), ''); return p.length >= 9 ? p.substring(p.length - 9) : p; }
   String _normEmail(String s) => s.toLowerCase().trim();
 
-  // Time may be num (ms) or String (ISO / digits) - 'as num' crashes on String.
   int _toMillis(dynamic v) {
     if (v is num) return v.toInt();
     if (v is String) return int.tryParse(v) ?? DateTime.tryParse(v)?.millisecondsSinceEpoch ?? 0;
@@ -155,11 +89,8 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     return DateTime.fromMillisecondsSinceEpoch(ms).toString();
   }
 
-  // RTDB KEY, not bookingId. bookingId != key in _loadAll, so updating
-  // bookings/<bookingId> created a duplicate node and the real booking never changed.
   String _rtKey(Map b) => (b['id'] ?? b['bookingId'] ?? '').toString();
 
-  // NEW 20/80: Nurse sees ONLY her cash. Never total / CEO fee.
   double _nurseCash(Map b) {
     double v(dynamic x) {
       if (x == null) return 0;
@@ -207,7 +138,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   }
 
   bool _matchesBooking(Map v) {
-    if (myPhones.isEmpty && myEmails.isEmpty && myUids.isEmpty) return true; // identity NONE (old login) - still show the offers, do not hide them
+    if (myPhones.isEmpty && myEmails.isEmpty && myUids.isEmpty) return true;
     if (myPhones.isEmpty && myEmails.isEmpty && myUids.isEmpty) return true;
     final bPhones = [(v['clientPhone'] ?? ''), (v['phone'] ?? ''), (v['nursePhone'] ?? '')].map((e) => _normPhone(e.toString())).toList();
     final bEmails = [(v['clientEmail'] ?? ''), (v['email'] ?? ''), (v['nurseEmail'] ?? '')].map((e) => _normEmail(e.toString())).toList();
@@ -221,7 +152,6 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   }
 
   bool _isTerminal(Map v) {
-    // paid:true only means client paid the 20% CEO fee - NOT finished.
     final s = (v['status'] ?? '').toString().toLowerCase();
     return s.contains('cancelled') || s == 'rejected' || s == 'rejected_by_nurse' || s == 'cash_received_by_nurse';
   }
@@ -251,13 +181,11 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     for (final p in ['allBookings', 'ceoBookings', 'bookingsByFull']) {
       try { final s = await db.ref(p).get(); if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); } catch (_) {}
     }
-    // If identity is NONE, scan every nurse folder - the booking is in bookingsByNurse/{nurseId} whichever nurse it is.
     if (myUids.isEmpty && myPhones.isEmpty && myEmails.isEmpty) {
       for (final base in ['bookingsByNurse', 'nurseBookings']) {
         try { final s = await db.ref(base).get(); if (s.exists) (s.value as Map).forEach((uidNode, inner) { if (inner is Map) (inner as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); }); } catch (_) {}
       }
     }
-    // Book Nurse saves here: bookingsByNurse/{nurseId} + nurseBookings/{nurseId}
     for (final uk in [...myUids, ...myEmails.map((e) => e.replaceAll(RegExp(r'[.@]'), '_'))]) {
       for (final base in ['bookingsByNurse', 'nurseBookings', 'clientBookings', 'myBookings', 'bookingsByClient']) {
         try { final s = await db.ref('$base/$uk').get(); if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); } catch (_) {}
@@ -267,14 +195,12 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
       try { final s = await db.ref('bookingsByPhone/$ph').get(); if (s.exists) (s.value as Map).forEach((k, v) { final val = Map<String, dynamic>.from(v as Map); final bid = val['bookingId'] ?? k; if (!map.containsKey(bid)) map[bid] = {...val, 'id': k, 'bookingId': bid}; }); } catch (_) {}
     }
     if (map.isNotEmpty) {
-      // Owner = the nurse named on the booking. Booking carries nurseId + nurseName (Book Nurse saves both).
       final first = map.values.first;
       final bNurseId = (first['nurseId'] ?? first['nurseUid'] ?? '').toString();
       if (ownerName.isEmpty && first['nurseName'] != null) ownerName = first['nurseName'].toString();
       if (ownerUid.isEmpty && bNurseId.isNotEmpty) { ownerUid = bNurseId; if (bNurseId.isNotEmpty) myUids.add(bNurseId); }
       if (first['nursePhone'] != null) { final pp = _normPhone(first['nursePhone'].toString()); if (pp.isNotEmpty && !myPhones.contains(pp)) myPhones.add(pp); }
       if (first['nurseEmail'] != null) { final ee = _normEmail(first['nurseEmail'].toString()); if (ee.isNotEmpty && !myEmails.contains(ee)) myEmails.add(ee); }
-      // Photo is NOT in the booking - fetch it from nurses/{booking nurseId}, the node that always has it.
       if (ownerPhoto.isEmpty && bNurseId.isNotEmpty) {
         try { final snap = await db.ref('nurses/$bNurseId').get(); if (snap.exists) { final d = Map<String, dynamic>.from(snap.value as Map); for (final k in ['photoUrl', 'photoURL', 'photo', 'profilePhoto', 'imageUrl']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerPhoto = d[k].toString(); break; } } if (ownerName.isEmpty) { for (final k in ['fullName', 'name', 'displayName']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerName = d[k].toString(); break; } } } } } catch (_) {}
         if (ownerPhoto.isEmpty) { try { final doc = await FirebaseFirestore.instance.collection('nurses').doc(bNurseId).get(); if (doc.exists && doc.data() != null) { final d = doc.data()!; for (final k in ['photoUrl', 'photoURL', 'photo', 'profilePhoto', 'imageUrl']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerPhoto = d[k].toString(); break; } } if (ownerName.isEmpty) { for (final k in ['fullName', 'name', 'displayName']) { if (d[k] != null && d[k].toString().isNotEmpty) { ownerName = d[k].toString(); break; } } } } } catch (_) {} }
@@ -307,13 +233,13 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   }
 
   Future<void> _rejectOffer(String id) async {
-    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: Text('Reject $id?'), content: const Text('Client gets FULL 20% refund and can book another nurse. You become Available again immediately.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Reject'))]));
+    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: Text('Reject $id?'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Reject'))]));
     if (confirm != true) return;
     final b = all.firstWhere((x) => x['id'] == id || x['bookingId'] == id, orElse: () => {});
     final now = DateTime.now().millisecondsSinceEpoch;
     await _updateBooking(id, {'status': 'rejected_by_nurse', 'lastChangedBy': 'nurse', 'lastChangedAt': now, 'rejectedAt': now, 'rejectedByNurseName': b['nurseName'], 'refundCeoFee': true, 'refundStatus': 'refund_due_full_20', 'cancelTermsApplied': 'nurse_rejects_refund_full_20'}, 'Nurse rejected your offer', 'rejected_by_nurse');
     await _unlockNurse(b);
-    _toast('Rejected - Client gets full 20% refund - You are Available again');
+    _toast('Rejected');
   }
 
   Future<void> _markOnWay(String id) async {
@@ -331,7 +257,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
 
   Future<void> _confirmCashReceived(String id) async {
     final b = all.firstWhere((x) => x['id'] == id || x['bookingId'] == id, orElse: () => {});
-    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Received?'), content: Text('Confirm client paid you CASH: ${_nurseCashStr(b)}\nCEO does NOT pay you. After this you become Available again.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Received'))]));
+    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Received?'), content: Text('Confirm client paid you CASH: ${_nurseCashStr(b)}'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Received'))]));
     if (confirm != true) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (b['clientPaidCash'] != true) { _toast('Client has not confirmed cash payment yet. Wait for the client to confirm after the work period ends.'); return; }
@@ -344,7 +270,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   Future<void> _markCompleted(String id) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     await _updateBooking(id, {'status': 'completed', 'lastChangedBy': 'nurse', 'lastChangedAt': now}, 'Nurse completed', 'completed');
-    _toast('Completed - Collect CASH from client, then Confirm Cash Received');
+    _toast('Completed');
   }
 
   Future<void> _confirmDone(String id) async {
@@ -475,7 +401,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
         padding: const EdgeInsets.all(12),
         child: Column(children: [
           Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFF1C1238), borderRadius: BorderRadius.circular(16)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [CircleAvatar(radius: 24, backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null, child: ownerPhoto.isEmpty ? const Icon(Icons.person) : null), const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)), Text(ownerUid.isEmpty ? '' : 'UID: $ownerUid', style: const TextStyle(color: Colors.white60, fontSize: 10))]))]),
+            Row(children: [CircleAvatar(radius: 24, backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null, child: ownerPhoto.isEmpty ? const Icon(Icons.person) : null), const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))]))]),
             const SizedBox(height: 10),
             const SizedBox(height: 8),
             Row(children: [
@@ -538,8 +464,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
             ])),
             const SizedBox(height: 12),
           ],
-          if (list.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No job offers yet. Go ONLINE to appear to clients.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60))),
-          if (list.isNotEmpty && showMode == 'mine' && all.isNotEmpty && list.length == 5 && all.length > 5) const Padding(padding: EdgeInsets.only(bottom: 8), child: Text('0 matched but bookings exist - Showing recent 5 so you can see pending - Tap to claim', style: TextStyle(color: Color(0xFFFACC15), fontSize: 11))),
+          if (list.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No job offers yet.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60))),
           ...list.map((b) {
             final s = (b['status'] ?? 'pending').toString().toLowerCase();
             return Container(margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF1C1238), borderRadius: BorderRadius.circular(16)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
