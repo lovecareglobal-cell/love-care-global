@@ -1,10 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 /// My Job Offer - Flutter version of my-job-offer.html
 /// - Loads from: bookings + allBookings + ceoBookings + bookingsByFull + clientBookings/myBookings/bookingsByClient (by uid/emailKey) + bookingsByPhone/{phone9} + SharedPreferences myBookings
@@ -43,29 +43,12 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   bool showHistory = false;
   final AudioPlayer _player = AudioPlayer();
 
-  StreamSubscription<DatabaseEvent>? _bookingsLiveSub;
-  StreamSubscription<User?>? _authSub;
-
   @override
   void initState() {
     super.initState();
     _loadAll();
     _loadHistory();
     _startSound();
-    // Auth may not be restored yet on cold start (that was the NONE bug).
-    // When Firebase Auth delivers the user, reload so identity + bookings match.
-    _authSub = FirebaseAuth.instance.authStateChanges().listen((_) { _loadAll(); });
-    // Live: a booking accepted while this screen is open must appear at once.
-    _bookingsLiveSub = FirebaseDatabase.instance.ref('bookings').onChildChanged.listen((_) { _loadAll(); });
-    _bookingsLiveSub = FirebaseDatabase.instance.ref('bookings').onChildAdded.listen((_) { _loadAll(); });
-  }
-
-  @override
-  void dispose() {
-    _bookingsLiveSub?.cancel();
-    _authSub?.cancel();
-    _player.dispose();
-    super.dispose();
   }
 
   Future<void> _getAllIdentities() async {
@@ -79,33 +62,17 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
       if (kl.contains('uid') || k == 'id') myUids.add(v);
     }
     // Auth is truth - login saves NO prefs, so prefs-only = NONE / 'Login again'.
-    // Dashboard uses this same rule: FirebaseAuth uid FIRST, then lcg_nurse_uid.
     try {
       final user = FirebaseAuth.instance.currentUser;
-      String uid = user?.uid ?? '';
-      if (uid.isEmpty) uid = prefs.getString('lcg_nurse_uid') ?? prefs.getString('nurseUid') ?? prefs.getString('uid') ?? '';
-      if (uid.isNotEmpty) {
-        myUids.add(uid);
-        await prefs.setString('lcg_nurse_uid', uid);
-        if (user?.email != null && user!.email!.isNotEmpty) myEmails.add(_normEmail(user.email!));
-        for (final coll in ['nurses', 'nurse_registrations']) {
-          try {
-            final doc = await FirebaseFirestore.instance.collection(coll).doc(uid).get();
-            if (doc.exists && doc.data() != null) {
-              final d = doc.data()!;
-              if (d['phone'] != null) { final p = _normPhone(d['phone'].toString()); if (p.isNotEmpty) myPhones.add(p); }
-              if (d['email'] != null) myEmails.add(_normEmail(d['email'].toString()));
-            }
-          } catch (_) {}
-        }
+      if (user != null) {
+        if (user.uid.isNotEmpty) myUids.add(user.uid);
+        if (user.email != null && user.email!.isNotEmpty) myEmails.add(_normEmail(user.email!));
         try {
-          final snap = await FirebaseDatabase.instance.ref('nurses/$uid').get();
-          if (snap.exists) {
-            final d = Map<String, dynamic>.from(snap.value as Map);
-            if (d['phone'] != null) { final pp = _normPhone(d['phone'].toString()); if (pp.isNotEmpty) myPhones.add(pp); }
+          final doc = await FirebaseFirestore.instance.collection('nurses').doc(user.uid).get();
+          if (doc.exists && doc.data() != null) {
+            final d = doc.data()!;
+            if (d['phone'] != null) { final p = _normPhone(d['phone'].toString()); if (p.isNotEmpty) myPhones.add(p); }
             if (d['email'] != null) myEmails.add(_normEmail(d['email'].toString()));
-            if (d['phone'] != null) await prefs.setString('nursePhone', d['phone'].toString());
-            if (d['email'] != null) await prefs.setString('nurseEmail', d['email'].toString());
           }
         } catch (_) {}
       }
@@ -193,10 +160,8 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   }
 
   bool _isTerminal(Map v) {
-    // paid:true only means the client paid the 20% CEO fee to book - NOT finished.
-    // Terminal = cancelled / rejected / cash fully confirmed by nurse.
     final s = (v['status'] ?? '').toString().toLowerCase();
-    return s.contains('cancelled') || s == 'rejected' || s == 'rejected_by_nurse' || s == 'cash_received_by_nurse';
+    return s.contains('cancelled') || s == 'rejected' || s == 'rejected_by_nurse' || s == 'ceo_paid' || s == 'paid' || v['paid'] == true;
   }
 
   bool _isHistory(Map v) => (v['status'] ?? '').toString().toLowerCase() == 'client_confirmed_finished' || v['clientConfirmed'] == true;
@@ -395,39 +360,10 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   void _toast(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 
   void _showDetails(Map b) {
-    final photo = (b['clientPhoto'] ?? b['clientPhotoUrl'] ?? b['clientPhotoURL'] ?? b['clientImage'] ?? b['photo'] ?? b['photoUrl'] ?? '').toString();
-    final lat = (b['patientLat'] ?? b['clientLat'] ?? b['lat'] ?? '').toString();
-    final lng = (b['patientLng'] ?? b['clientLng'] ?? b['lng'] ?? '').toString();
-    final locText = (b['patientLocation'] ?? b['patientLocationText'] ?? b['location'] ?? b['clientLocation'] ?? '').toString();
     showDialog(context: context, builder: (_) => AlertDialog(
       title: Text('Booking ID ${b['bookingId']}'),
-      content: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-        if (photo.isNotEmpty) Center(child: CircleAvatar(radius: 40, backgroundImage: NetworkImage(photo))),
-        const SizedBox(height: 10),
-        Text('Status: ${b['status'] ?? 'pending'}', style: const TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        const Text('CLIENT', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-        Text('Name: ${b['clientName'] ?? ''}'),
-        Text('Phone: ${b['clientPhone'] ?? ''}'),
-        Text('Email: ${b['clientEmail'] ?? ''}'),
-        const SizedBox(height: 8),
-        const Text('PATIENT', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-        Text('Name: ${b['patientName'] ?? ''}'),
-        Text('Phone: ${b['patientPhone'] ?? ''}'),
-        Text('Location: $locText'),
-        Text('Relationship: ${b['patientRelationship'] ?? ''}'),
-        const SizedBox(height: 8),
-        Text('Service: ${b['serviceType'] ?? b['service'] ?? ''} - ${b['careMode'] ?? ''}'),
-        Text('Time: ${b['startTime'] ?? ''} - ${b['endTime'] ?? ''}'),
-        Text('Work period: ${_workPeriodLabel(b)}'),
-        const SizedBox(height: 8),
-        Text('You will collect CASH after work: ${_nurseCashStr(b)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-      ])),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
-        ElevatedButton(onPressed: () async { Navigator.pop(context); final q = (lat.isNotEmpty && lng.isNotEmpty) ? '$lat,$lng' : Uri.encodeComponent(locText); final url = Uri.parse('https://www.google.com/maps/search/?api=1&query=$q'); if (await canLaunchUrl(url)) await launchUrl(url, mode: LaunchMode.externalApplication); }, child: const Text('Navigate to Client Home')),
-        ElevatedButton(onPressed: () { Navigator.pop(context); _claimBooking(_rtKey(b)); }, child: const Text('Claim This Booking')),
-      ],
+      content: SingleChildScrollView(child: Text('ID: ${b['bookingId']}\nStatus: ${b['status'] ?? 'pending'}\nClient: ${b['clientName'] ?? ''} - ${b['clientPhone'] ?? ''}\nNurse: ${b['nurseName'] ?? ''} - ${b['nursePhone'] ?? ''}\nYou will collect CASH after work: ${_nurseCashStr(b)}\nService: ${b['serviceType'] ?? b['service'] ?? ''}\nLocation: ${b['location'] ?? ''}\nTime: ${_formatTime(b['time'])}')),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')), ElevatedButton(onPressed: () { Navigator.pop(context); _claimBooking(_rtKey(b)); }, child: const Text('Claim This Booking'))],
     ));
   }
 
@@ -536,7 +472,6 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
                 if (s == 'client_paid_cash_pending_nurse_confirm') ElevatedButton(onPressed: () => _confirmCashReceived(_rtKey(b)), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: Text('✅ Confirm Work Done + Cash Received - ${_nurseCashStr(b)}', style: const TextStyle(fontSize: 11))),
                 ElevatedButton(onPressed: () => _confirmDone(_rtKey(b)), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: const Text('✅ Confirm Done', style: TextStyle(fontSize: 11))),
                 OutlinedButton(onPressed: () => _showDetails(b), child: const Text('Details', style: TextStyle(fontSize: 11))),
-                ElevatedButton(onPressed: () => _showDetails(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.blue), child: const Text('View Details + Navigate', style: TextStyle(fontSize: 11))),
                 OutlinedButton(onPressed: () => _claimBooking(_rtKey(b)), child: const Text('Claim', style: TextStyle(fontSize: 11))),
                 OutlinedButton(onPressed: () => _cancelBooking(_rtKey(b)), style: OutlinedButton.styleFrom(foregroundColor: Colors.red), child: const Text('Cancel', style: TextStyle(fontSize: 11))),
                 OutlinedButton(onPressed: () => Navigator.pushNamed(context, '/nurse-complaint', arguments: {'bookingId': b['bookingId'], 'id': _rtKey(b), 'clientName': b['clientName'], 'clientId': b['clientUid'] ?? b['clientId'], 'nurseName': b['nurseName'], 'nurseId': b['nurseId'], 'service': b['serviceType'] ?? b['service'], 'amount': _nurseCash(b), 'nurseCash': _nurseCash(b)}), child: const Text('😡 Complaint', style: TextStyle(fontSize: 11))),
