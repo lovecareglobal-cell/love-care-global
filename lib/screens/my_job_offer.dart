@@ -1,27 +1,23 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-// ---- keep your existing imports below if you had extra ones ----
-// import 'client_dashboard.dart'; // if you use it for navigation
-
-class MyJobOfferPage extends StatefulWidget {
-  const MyJobOfferPage({super.key});
+class MyJobOfferScreen extends StatefulWidget {
+  const MyJobOfferScreen({super.key});
   @override
-  State<MyJobOfferPage> createState() => _MyJobOfferPageState();
+  State<MyJobOfferScreen> createState() => _MyJobOfferPageState();
 }
 
-class _MyJobOfferPageState extends State<MyJobOfferPage>
+// Alias so both names work - no more "isn't defined" error
+typedef MyJobOfferPage = MyJobOfferScreen;
+
+class _MyJobOfferPageState extends State<MyJobOfferScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tab;
   int _seg = 0; // 0 = All, 1 = Active, 2 = History
@@ -94,14 +90,7 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
   }
 
   String _pickName(Map d) {
-    for (final k in [
-      'fullName',
-      'name',
-      'displayName',
-      'nurseName',
-      'firstName',
-      'username'
-    ]) {
+    for (final k in ['fullName', 'name', 'displayName', 'nurseName', 'firstName', 'username']) {
       final v = d[k];
       if (v != null && v.toString().trim().isNotEmpty) return v.toString().trim();
     }
@@ -112,16 +101,7 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
   }
 
   String _pickPhoto(Map d) {
-    for (final k in [
-      'photoUrl',
-      'photoURL',
-      'profilePhoto',
-      'profileImage',
-      'avatar',
-      'imageUrl',
-      'photo',
-      'profilePic'
-    ]) {
+    for (final k in ['photoUrl', 'photoURL', 'profilePhoto', 'profileImage', 'avatar', 'imageUrl', 'photo', 'profilePic']) {
       final v = d[k];
       if (v != null && v.toString().trim().isNotEmpty) return v.toString().trim();
     }
@@ -153,29 +133,17 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
     _ownerRtSub?.cancel();
     _ownerFsUsersSub?.cancel();
     if (uid.isEmpty) return;
-    // Firestore nurses - LIVE
-    _ownerFsSub = FirebaseFirestore.instance
-        .collection('nurses')
-        .doc(uid)
-        .snapshots()
-        .listen((doc) {
+    _ownerFsSub = FirebaseFirestore.instance.collection('nurses').doc(uid).snapshots().listen((doc) {
       if (doc.exists && doc.data() != null) _applyOwner(doc.data()!);
     });
-    // Firestore users - LIVE
-    _ownerFsUsersSub = FirebaseFirestore.instance
-        .collection('users')
-        .doc(uid)
-        .snapshots()
-        .listen((doc) {
+    _ownerFsUsersSub = FirebaseFirestore.instance.collection('users').doc(uid).snapshots().listen((doc) {
       if (doc.exists && doc.data() != null) _applyOwner(doc.data()!);
     });
-    // Realtime DB nurses - LIVE
     _ownerRtSub = FirebaseDatabase.instance.ref('nurses/$uid').onValue.listen((e) {
       if (e.snapshot.exists && e.snapshot.value is Map) {
         _applyOwner(Map<String, dynamic>.from(e.snapshot.value as Map));
       }
     });
-    // Fallback: FirebaseAuth displayName / photoURL
     final au = FirebaseAuth.instance.currentUser;
     if (au != null) {
       _applyOwner({
@@ -187,7 +155,7 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
     }
   }
 
-  // ---------- DATA LOADING (kept from your original) ----------
+  // ---------- DATA LOADING ----------
   Future<void> _loadAll() async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -201,7 +169,6 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
   Future<void> _getAllIdentities() async {
     final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
     if (uid.isNotEmpty) _startOwnerLive(uid);
-    // Try to load offers + booked for this nurse
     try {
       final fs = FirebaseFirestore.instance;
       final snaps = await Future.wait([
@@ -236,56 +203,29 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
   }
 
   void _startLiveLists() {
-    // Live updates for job_offers + bookings so new offers appear without refresh
     try {
-      _liveSub = FirebaseFirestore.instance
-          .collection('job_offers')
-          .snapshots()
-          .listen((_) => _getAllIdentities());
+      _liveSub = FirebaseFirestore.instance.collection('job_offers').snapshots().listen((_) => _getAllIdentities());
     } catch (_) {}
     try {
-      _liveBookedSub = FirebaseFirestore.instance
-          .collection('bookings')
-          .snapshots()
-          .listen((_) => _getAllIdentities());
+      _liveBookedSub = FirebaseFirestore.instance.collection('bookings').snapshots().listen((_) => _getAllIdentities());
     } catch (_) {}
   }
 
   void _rebuildLists() {
     final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
     final email = (FirebaseAuth.instance.currentUser?.email ?? '').toLowerCase();
-
     bool isMine(Map m) {
-      final vals = [
-        m['nurseId'],
-        m['nurseUid'],
-        m['assignedNurseId'],
-        m['nurseEmail'],
-        m['ownerId'],
-        m['uid'],
-      ].map((e) => e?.toString().toLowerCase() ?? '').toList();
+      final vals = [m['nurseId'], m['nurseUid'], m['assignedNurseId'], m['nurseEmail'], m['ownerId'], m['uid']]
+          .map((e) => e?.toString().toLowerCase() ?? '').toList();
       if (uid.isNotEmpty && vals.contains(uid.toLowerCase())) return true;
       if (email.isNotEmpty && vals.contains(email)) return true;
-      // If offer has no nurse assigned, show it as available to all nurses
       if (m['__col'] != 'bookings' && (m['nurseId'] == null || m['nurseId'].toString().isEmpty)) return true;
       return false;
     }
-
     _myOffers = _allOffers.where(isMine).toList();
-    _myBooked = _allBooked.where((m) {
-      if (isMine(m)) return true;
-      // Bookings are also job offers for the nurse - show them in My Job Offers
-      return true;
-    }).toList();
-
-    // Combined list for My Offers tab: offers + bookings together
+    _myBooked = _allBooked.where((m) => true).toList();
     _offers = [..._myOffers, ..._myBooked];
-    // Sort newest first
-    _offers.sort((a, b) {
-      final ta = _timeOf(a);
-      final tb = _timeOf(b);
-      return tb.compareTo(ta);
-    });
+    _offers.sort((a, b) => _timeOf(b).compareTo(_timeOf(a)));
     _all = List.from(_offers);
     if (mounted) setState(() {});
   }
@@ -327,9 +267,7 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
         backgroundColor: const Color(0xFF6A1B9A),
         title: const Text('My Job Offers', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
         iconTheme: const IconThemeData(color: Colors.white),
-        actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _loadAll),
-        ],
+        actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _loadAll)],
       ),
       body: Column(
         children: [
@@ -366,16 +304,12 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  if (ownerPhone.isNotEmpty)
-                    Text(ownerPhone, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                  if (ownerPhone.isNotEmpty) Text(ownerPhone, style: const TextStyle(color: Colors.white70, fontSize: 12)),
                 ]),
               ),
-              if (_ownerLoading)
-                const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+              if (_ownerLoading) const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
             ]),
           ),
-
-          // Search
           Padding(
             padding: const EdgeInsets.all(12),
             child: TextField(
@@ -389,8 +323,6 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
               ),
             ),
           ),
-
-          // Segments
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(children: [
@@ -402,8 +334,6 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
             ]),
           ),
           const SizedBox(height: 10),
-
-          // Show Recent 10 toggle
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(children: [
@@ -419,8 +349,6 @@ class _MyJobOfferPageState extends State<MyJobOfferPage>
             ]),
           ),
           const SizedBox(height: 8),
-
-          // List
           Expanded(
             child: _busy && _offers.isEmpty
                 ? const Center(child: CircularProgressIndicator(color: Color(0xFF6A1B9A)))
