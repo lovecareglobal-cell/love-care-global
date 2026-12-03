@@ -10,7 +10,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 ///   Nurse cash 80% is paid CASH by client to nurse AFTER work. CEO never sends money to nurse.
 /// - 50% DELETED: 'Book Nurse 50%' button + '/book-nurse-50' route DELETED.
 /// - 'Increase Payment / Top up booking' DELETED (that was old 50% balance top-up).
-///   Replaced with 'Confirm Cash Paid' -> /my-bookings (80% cash to nurse).
 /// - Terms banner: Nurse rejects = full 20% refund. Client cancels before start = CEO keeps 20%.
 ///   Client cancels after start = CEO keeps 20% + client pays nurse cash for days worked.
 /// - My Job Offer removed - na for NURSES only (kept).
@@ -230,9 +229,6 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
             ]),
             const SizedBox(height: 12),
             Row(children: [
-              // 50% DELETED - replaced with 20% to Book (same /book-nurse page)
-              Expanded(child: _button('Book Nurse - 20% to Book', Icons.discount, '20% CEO fee only', pink, () => Navigator.pushNamed(context, '/book-nurse'))),
-              const SizedBox(width: 12),
               Expanded(child: _button('SOS Emergency', Icons.sos, 'Emergency help', Colors.red, () => Navigator.pushNamed(context, '/sos'))),
             ]),
             const SizedBox(height: 12),
@@ -244,9 +240,6 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
             const SizedBox(height: 12),
             Row(children: [
               Expanded(child: _button('Refund Query', Icons.money_off, 'Refund help', pink, () => Navigator.pushNamed(context, '/refund-query'))),
-              const SizedBox(width: 12),
-              // Increase Payment (old 50% top-up) DELETED - replaced with Confirm Cash Paid
-              Expanded(child: _button('Confirm Cash Paid', Icons.money, '80% cash to nurse', pink, () => Navigator.pushNamed(context, '/my-bookings'))),
             ]),
             const SizedBox(height: 12),
             Row(children: [
