@@ -13,8 +13,6 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 // DELETED: import 'book_nurse_50.dart'; - file deleted, 50% DELETED. 20/80 ONLY.
 import 'live_nurse_map.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 
 /// Book Nurse - 20/80 RULE - Flutter version of book-nurse.html
 /// - ONLY ONLINE NURSES show (onlineNurses + nursePresence + nurseLocations)
@@ -408,7 +406,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  final photo = _mediaFromMap(full, false);
  final video = _mediaFromMap(full, true);
  if (!mounted) return;
- showModalBottomSheet(context: context, isScrollControlled: true, backgroundColor: const Color(0xFF1C0A14),
+ showModalBottomSheet(context: context, isScrollControlled: true, backgroundColor: const Color(0xFF4A0E2E),
  shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
  builder: (_) => _AutoNurseProfileSheet(nurse: full, photo: photo, video: video, name: (full['name'] ?? full['fullName'] ?? 'Nurse').toString(), spec: (full['specialty'] ?? 'Home Nursing').toString(), distance: _asDouble(full['distance']),
  onSelect: () { Navigator.pop(context); setState(() { selectedNurseId = full['uid']; selectedNurseName = (full['name'] ?? '').toString(); selectedNursePhone = (full['phone'] ?? '').toString(); }); },
@@ -510,7 +508,14 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  final selected = await Navigator.push<Map<String, dynamic>>(
  context,
  MaterialPageRoute(
- builder: (_) => _ClusterFullScreen(nurses: onlineNurses, patientLat: patientLat, patientLng: patientLng, onPick: (m) => Navigator.pop(context, m)),
+ builder: (_) => LiveNurseMap(
+ patientLat: patientLat,
+ patientLng: patientLng,
+ clientLat: clientLat,
+ clientLng: clientLng,
+ searchRadiusKm: 20,
+ autoPickNearest: true,
+ ),
  ),
  );
  if (selected != null && mounted) {
@@ -529,12 +534,12 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  Widget build(BuildContext context) {
  final calc = calcTotal();
  return Scaffold(
- backgroundColor: const Color(0xFF140810),
- appBar: AppBar(title: Text('Book a Nurse', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF2A0A1E)),
+ backgroundColor: const Color(0xFF2B0718),
+ appBar: AppBar(title: Text('Book a Nurse', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F)),
  body: SingleChildScrollView(
  padding: const EdgeInsets.all(14),
  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
- Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFF1C0A14), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.info, color: Colors.amber), const SizedBox(width: 8), Expanded(child: Text('${'CEO Live Rate'}: $currency ${calc['rate']} /hr - ${'Pay ONLY 20% now'} - ${'LIVE'} - ${'Only online nurses show'}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold))) ])),
+ Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.info, color: Colors.amber), const SizedBox(width: 8), Expanded(child: Text('${'CEO Live Rate'}: $currency ${calc['rate']} /hr - ${'Pay ONLY 20% now'} - ${'LIVE'} - ${'Only online nurses show'}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold))) ])),
  const SizedBox(height: 12),
  _sectionTitle('Booking - Pay ONLY 20% Now'),
  Row(children: [
@@ -542,7 +547,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  const SizedBox(width: 8),
  Expanded(child: _timeField('END TIME *', endTime, () => _pickTime(false))),
  const SizedBox(width: 8),
- Expanded(child: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF1C0A14), borderRadius: BorderRadius.circular(12)), child: Column(children: [Text('Hours / Day', style: TextStyle(fontSize: 9, color: Colors.white60)), Text('${calc['hrsPerDay'].toStringAsFixed(1)} ${'hrs'}', style: const TextStyle(fontWeight: FontWeight.bold))]))),
+ Expanded(child: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(12)), child: Column(children: [Text('Hours / Day', style: TextStyle(fontSize: 9, color: Colors.white60)), Text('${calc['hrsPerDay'].toStringAsFixed(1)} ${'hrs'}', style: const TextStyle(fontWeight: FontWeight.bold))]))),
  ]),
  const SizedBox(height: 10),
  Row(children: [
@@ -557,7 +562,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  Expanded(child: TextField(decoration: InputDecoration(labelText: 'Transport', border: OutlineInputBorder()), keyboardType: TextInputType.number, controller: TextEditingController(text: transport.toString()), onChanged: (v) => transport = double.tryParse(v) ?? 0)),
  ]),
  const SizedBox(height: 12),
- Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF1C0A14), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFC2185B))), child: Column(children: [
+ Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFC2185B))), child: Column(children: [
  Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Care Cost'), Text('$currency ${calc['careCost'].toStringAsFixed(2)}')]),
  Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Transport'), Text('$currency ${transport.toStringAsFixed(2)}')]),
  const Divider(),
@@ -579,14 +584,60 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  const SizedBox(height: 8),
  TextField(controller: _patientLocCtrl, enabled: !sameLocation, decoration: InputDecoration(labelText: sameLocation ? 'PATIENT LOCATION (Same as Client)' : 'PATIENT LOCATION TEXT', border: OutlineInputBorder())),
  const SizedBox(height: 8),
- SwitchListTile(title: Text('Same location as Client'),  value: sameLocation, onChanged: _onSameLocationChanged),
+ SwitchListTile(title: Text('Same location as Client'), subtitle: Text(sameLocation ? 'Patient = Client (auto-filled)' : 'Fill patient details yourself'), value: sameLocation, onChanged: _onSameLocationChanged),
  const SizedBox(height: 16),
  _sectionTitle('${'ONLINE Nurses within'} ${searchRadius.toInt()}km - ${'Only online show'} - ${onlineNurses.length} ${'nurses'}'),
  if (onlineNurses.isNotEmpty && _autoPickedNurse != null)
+ Container(
+ width: double.infinity, padding: const EdgeInsets.all(12),
+ decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.5))),
+ child: Column(children: [
+ Text('System picked the nearest nurse for you', textAlign: TextAlign.center, style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13)),
+ const SizedBox(height: 8),
+ Row(children: [
+ CircleAvatar(radius: 30, backgroundImage: _mediaFromMap(_autoPickedNurse!, false).isNotEmpty ? NetworkImage(_mediaFromMap(_autoPickedNurse!, false)) : null, child: _mediaFromMap(_autoPickedNurse!, false).isEmpty ? const Text('') : null),
+ const SizedBox(width: 10),
+ Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+ Text(_autoPickedNurse!['name']?.toString() ?? 'Nurse', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+ Text('${_autoPickedNurse!['specialty'] ?? 'Home Nursing'} - ${_asDouble(_autoPickedNurse!['distance']).toStringAsFixed(1)} km ${'from patient'} - ${'ONLINE'}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+ ])),
+ ]),
+ const SizedBox(height: 10),
+ SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () => _showNursePhotoVideoAuto(_autoPickedNurse!), icon: const Icon(Icons.play_circle_fill), label: Text('Watch Photo + Video'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B)))),
+ const SizedBox(height: 8),
+ Row(children: [
+ Expanded(child: ElevatedButton(onPressed: () { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${'Continue With'} $selectedNurseName - ${'Scroll down to pay 20% and confirm'}'))); }, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: Text('${'Continue With'} ${'Nurse'} ${_firstName(selectedNurseName)}', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
+ const SizedBox(width: 8),
+ Expanded(child: OutlinedButton(onPressed: _pickAnotherOne, style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)), child: Text('Look at Another Nurse'))),
+ ]),
+ // === UBER LIVE MAP - ONLY NEW PART - photo moves like Uber car ===
+ const SizedBox(height: 10),
+ if (_autoPickedNurse != null && patientLat != null && patientLng != null)
+ UberLiveMap(
+ nurseId: selectedNurseId ?? '',
+ nurseName: selectedNurseName,
+ nursePhoto: _mediaFromMap(_autoPickedNurse!, false),
+ patientLat: patientLat!,
+ patientLng: patientLng!,
+ ),
+ ]),
+ ),
+ if (onlineNurses.isEmpty)
+ if (_loadError.isNotEmpty) Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.red.withOpacity(0.1), borderRadius: BorderRadius.circular(12)), child: Text(_loadError, textAlign: TextAlign.center)),
+ const SizedBox(height: 12),
+ ...onlineNurses.map((n) => _nurseCard(n)),
+ const SizedBox(height: 16),
+ Container(
+ width: double.infinity,
+ padding: const EdgeInsets.all(12),
+ decoration: BoxDecoration(color: const Color(0xFFC2185B).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFC2185B).withOpacity(0.4))),
+ child: Column(children: [
  SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _openSystemPick, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text('System picks the nearest nurse', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)))),
+ if (selectedNurseId != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('${'Selected'}: $selectedNurseName', textAlign: TextAlign.center, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
+ ]),
+ ),
  const SizedBox(height: 12),
- const SizedBox(height: 12),
- SizedBox(width: double.infinity, child: ElevatedButton(onPressed: isPaying ? null : _payWithPaystack, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 18), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text(isPaying ? 'Processing Paystack...' : ' ${'Pay ONLY 20% now'} - $currency ${calc['payNow'].toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)))),
+ SizedBox(width: double.infinity, child: ElevatedButton(onPressed: isPaying ? null : _payWithPaystack, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 18), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text(isPaying ? 'Processing Paystack...' : ' ${'Pay ONLY 20% now'} - $currency ${calc['payNow'].toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black)))),
  const SizedBox(height: 20),
  ]),
  ),
@@ -594,7 +645,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  }
 
  Widget _sectionTitle(String t) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)));
- Widget _timeField(String label, String val, VoidCallback onTap) => GestureDetector(onTap: onTap, child: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF1C0A14), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white12)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: const TextStyle(fontSize: 9, color: Colors.white60)), const SizedBox(height: 4), Text(val, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14))])));
+ Widget _timeField(String label, String val, VoidCallback onTap) => GestureDetector(onTap: onTap, child: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white12)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: const TextStyle(fontSize: 9, color: Colors.white60)), const SizedBox(height: 4), Text(val, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14))])));
 
  Widget _nurseCard(Map n) {
  final isSel = selectedNurseId == n['uid'];
@@ -603,7 +654,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
  onTap: () { setState(() { selectedNurseId = n['uid']; selectedNurseName = n['name'] ?? ''; selectedNursePhone = n['phone'] ?? ''; }); _showNursePhotoVideoAuto(n); },
  child: Container(
  margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(12),
- decoration: BoxDecoration(color: isSel ? const Color(0xFFC2185B).withOpacity(0.2) : const Color(0xFF1C0A14), borderRadius: BorderRadius.circular(16), border: Border.all(color: isSel ? const Color(0xFFC2185B) : Colors.white12)),
+ decoration: BoxDecoration(color: isSel ? const Color(0xFFC2185B).withOpacity(0.2) : const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(16), border: Border.all(color: isSel ? const Color(0xFFC2185B) : Colors.white12)),
  child: Row(children: [
  CircleAvatar(radius: 28, backgroundImage: (photo.toString().isNotEmpty && (photo.toString().startsWith('http://') || photo.toString().startsWith('https://'))) ? NetworkImage(photo.toString()) : null, onBackgroundImageError: (_, __) {}, child: photo.toString().isEmpty ? const Text('') : null),
  const SizedBox(width: 10),
@@ -651,9 +702,13 @@ class _AutoNurseProfileSheetState extends State<_AutoNurseProfileSheet> {
  ])),
  ]),
  const SizedBox(height: 16),
-  ClipRRect(borderRadius: BorderRadius.circular(14), child: widget.photo.isNotEmpty ? Image.network(widget.photo, height: 220, width: double.infinity, fit: BoxFit.cover) : Container(height: 140, color: Colors.white10, child: Center(child: Text('No photo uploaded', style: TextStyle(color: Colors.white60))))),
+ Text('Photo she uploaded during registration', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+ const SizedBox(height: 8),
+ ClipRRect(borderRadius: BorderRadius.circular(14), child: widget.photo.isNotEmpty ? Image.network(widget.photo, height: 220, width: double.infinity, fit: BoxFit.cover) : Container(height: 140, color: Colors.white10, child: Center(child: Text('No photo uploaded', style: TextStyle(color: Colors.white60))))),
  const SizedBox(height: 16),
-  if (widget.video.isEmpty) Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(12)), child: Text('No video', style: TextStyle(color: Colors.white70)))
+ Text('Video she uploaded during registration', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+ const SizedBox(height: 8),
+ if (widget.video.isEmpty) Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(12)), child: Text('No video found for this nurse - she may not have uploaded one during registration. Ask her to upload one in Nurse Settings.', style: TextStyle(color: Colors.white70)))
  else if (_ctrl == null && !_failed) Container(height: 220, decoration: BoxDecoration(color: Colors.black, borderRadius: BorderRadius.circular(14)), child: const Center(child: CircularProgressIndicator(color: Colors.white)))
  else if (_ctrl != null) Column(children: [
  ClipRRect(borderRadius: BorderRadius.circular(14), child: AspectRatio(aspectRatio: _ctrl!.value.aspectRatio, child: VideoPlayer(_ctrl!))),
@@ -668,17 +723,3 @@ class _AutoNurseProfileSheetState extends State<_AutoNurseProfileSheet> {
  );
  }
 }
-
-class _Cluster { final List<Map> nurses; _Cluster(this.nurses); double get lat => nurses.map((e) => (e['lat'] as num).toDouble()).reduce((a,b)=>a+b)/nurses.length; double get lng => nurses.map((e) => (e['lng'] as num).toDouble()).reduce((a,b)=>a+b)/nurses.length; }
-List<_Cluster> _buildClusters(List<Map> nurses, double zoom) {
-  final double cell = zoom >= 15 ? 0.004 : zoom >= 13 ? 0.01 : 0.025;
-  final Map<String, List<Map>> g = {};
-  for (final n in nurses) { final k = '${((n['lat'] as num).toDouble()/cell).floor()}_${((n['lng'] as num).toDouble()/cell).floor()}'; (g[k] ??= []).add(n); }
-  return g.values.map((v) => _Cluster(v)).toList();
-}
-String _photoOf(Map n) { for (final k in ['photoUrl','photoURL','photo','profilePhoto','imageUrl','profilePhotoUrl','avatar']) { final v = n[k]; if (v is String && v.startsWith('http')) return v; } return ''; }
-Widget _photoAvatar(String url, double r, {double border = 2}) => Container(width: r*2, height: r*2, decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.white, width: border), color: const Color(0xFFC2185B)), child: ClipOval(child: url.isNotEmpty ? Image.network(url, fit: BoxFit.cover, errorBuilder: (_,__,___) => const Icon(Icons.person, color: Colors.white)) : const Icon(Icons.person, color: Colors.white)));
-class _NurseClusterMap extends StatefulWidget { final List<Map> nurses; final double patientLat; final double patientLng; final String? selectedId; final void Function(Map) onTapNurse; final void Function(List<Map>) onTapCluster; const _NurseClusterMap({required this.nurses, required this.patientLat, required this.patientLng, required this.selectedId, required this.onTapNurse, required this.onTapCluster}); @override State<_NurseClusterMap> createState() => _NurseClusterMapState(); }
-class _NurseClusterMapState extends State<_NurseClusterMap> { final _ctrl = MapController(); double _zoom = 13; @override Widget build(BuildContext context) { final clusters = _buildClusters(widget.nurses, _zoom); return ClipRRect(borderRadius: BorderRadius.circular(14), child: SizedBox(height: 340, child: FlutterMap(mapController: _ctrl, options: MapOptions(initialCenter: LatLng(widget.patientLat, widget.patientLng), initialZoom: 13, onPositionChanged: (p, _) { if (p.zoom != null && (p.zoom! - _zoom).abs() > 0.5) setState(() => _zoom = p.zoom!); }), children: [TileLayer(urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', userAgentPackageName: 'com.lovecareglobal.app'), MarkerLayer(markers: [Marker(point: LatLng(widget.patientLat, widget.patientLng), width: 40, height: 40, child: const Icon(Icons.location_pin, color: Color(0xFFC2185B), size: 40)), ...clusters.expand((c) { if (c.nurses.length == 1) { final n = c.nurses.first; final sel = widget.selectedId == n['uid']; return [Marker(point: LatLng((n['lat'] as num).toDouble(), (n['lng'] as num).toDouble()), width: sel ? 72 : 58, height: sel ? 72 : 58, child: GestureDetector(onTap: () => widget.onTapNurse(n), child: Stack(alignment: Alignment.center, children: [Container(decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: sel ? Colors.green : const Color(0xFFC2185B), width: 3), boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6)])), child: _photoAvatar(_photoOf(n), sel ? 32 : 25))]))]; } return [Marker(point: LatLng(c.lat, c.lng), width: 84, height: 84, child: GestureDetector(onTap: () => widget.onTapCluster(c.nurses), child: Stack(alignment: Alignment.center, children: [for (int i = 0; i < c.nurses.length && i < 3; i++) Positioned(left: i * 18.0, top: i * 6.0, child: _photoAvatar(_photoOf(c.nurses[i]), 24)), Positioned(bottom: 0, right: 0, child: Container(padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3), decoration: BoxDecoration(color: const Color(0xFFC2185B), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white)), child: Text('${c.nurses.length}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12))))]))]; })])]))); } }
-class _ClusterFullScreen extends StatefulWidget { final List<Map> nurses; final double? patientLat; final double? patientLng; final void Function(Map) onPick; const _ClusterFullScreen({required this.nurses, required this.patientLat, required this.patientLng, required this.onPick}); @override State<_ClusterFullScreen> createState() => _ClusterFullScreenState(); }
-class _ClusterFullScreenState extends State<_ClusterFullScreen> { String? _sel; @override Widget build(BuildContext context) { final nurses = widget.nurses; final lat = widget.patientLat ?? 5.6; final lng = widget.patientLng ?? -0.18; final sel = nurses.where((e) => e['uid'] == _sel).toList(); return Scaffold(backgroundColor: const Color(0xFF140810), appBar: AppBar(title: const Text('System Pick - Watch Nurses Moving LIVE', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF2A0A1E)), body: Column(children: [Container(width: double.infinity, padding: const EdgeInsets.all(12), child: Text('${nurses.length} ONLINE nurses moving LIVE - Tap a photo to pick a nurse', textAlign: TextAlign.center, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold))), Expanded(child: _NurseClusterMap(nurses: nurses, patientLat: lat, patientLng: lng, selectedId: _sel, onTapNurse: (n) => setState(() => _sel = n['uid'].toString()), onTapCluster: (list) => setState(() => _sel = list.first['uid'].toString()))), if (sel.isNotEmpty) Container(padding: const EdgeInsets.all(12), child: Row(children: [_photoAvatar(_photoOf(sel.first), 28), const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text((sel.first['name'] ?? 'Nurse').toString(), style: const TextStyle(fontWeight: FontWeight.bold)), Text('${(sel.first['distance'] as num?)?.toStringAsFixed(1) ?? ''} km away - ONLINE', style: const TextStyle(color: Colors.white70))])), const SizedBox(width: 8), Expanded(child: ElevatedButton(onPressed: () => widget.onPick(Map<String, dynamic>.from(sel.first)), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: Text('Continue With Nurse ${(sel.first['name'] ?? '').toString()}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))))]))])); } }
