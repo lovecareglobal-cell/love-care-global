@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:firebase_database/firebase_database.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
@@ -49,6 +50,78 @@ Future<void> _openGoogleMaps(double lat, double lng, String label) async {
   if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
 }
 
+// ---- Google Maps marker icons (photo in circle / cluster count) ----
+// Cache so the same photo is not re-downloaded on every rebuild.
+final Map<String, BitmapDescriptor> _iconCache = {};
+
+Future<BitmapDescriptor> _photoIcon(String url, {int size = 132, Color border = Colors.white}) async {
+  if (url.isNotEmpty && _iconCache.containsKey(url)) return _iconCache[url]!;
+  try {
+    Uint8List bytes;
+    if (url.isEmpty) {
+      bytes = await _circleIconBytes(null, size: size, border: border);
+    } else {
+      final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) throw Exception('photo');
+      bytes = await _circleIconBytes(res.bodyBytes, size: size, border: border);
+    }
+    final d = BitmapDescriptor.bytes(bytes);
+    if (url.isNotEmpty) _iconCache[url] = d;
+    return d;
+  } catch (_) {
+    return BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose);
+  }
+}
+
+Future<Uint8List> _circleIconBytes(Uint8List? photoBytes, {required int size, required Color border}) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  final double r = size / 2;
+  final center = ui.Offset(r, r);
+  // White border ring
+  final borderPaint = ui.Paint()..color = border..style = ui.PaintingStyle.fill;
+  canvas.drawCircle(center, r, borderPaint);
+  // Clip inner circle
+  final clipPath = ui.Path()..addOval(ui.Rect.fromCircle(center: center, radius: r - 5));
+  canvas.save();
+  canvas.clipPath(clipPath);
+  if (photoBytes != null) {
+    final codec = await ui.instantiateImageCodec(photoBytes, targetWidth: size, targetHeight: size);
+    final frame = await codec.getNextFrame();
+    final img = frame.image;
+    canvas.drawImageRect(img, ui.Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()), ui.Rect.fromLTWH(0, 0, size.toDouble(), size.toDouble()), ui.Paint());
+    img.dispose();
+  } else {
+    final bg = ui.Paint()..color = _pink;
+    canvas.drawRect(ui.Rect.fromLTWH(0, 0, size.toDouble(), size.toDouble()), bg);
+  }
+  canvas.restore();
+  final picture = recorder.endRecording();
+  final out = await picture.toImage(size, size);
+  final data = await out.toByteData(format: ui.ImageByteFormat.png);
+  return data!.buffer.asUint8List();
+}
+
+Future<BitmapDescriptor> _clusterIcon(int count) async {
+  final key = 'cluster_$count';
+  if (_iconCache.containsKey(key)) return _iconCache[key]!;
+  const int size = 150;
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  final center = const ui.Offset(75, 75);
+  canvas.drawCircle(center, 70, ui.Paint()..color = Colors.white);
+  canvas.drawCircle(center, 62, ui.Paint()..color = _pink);
+  final tp = ui.TextPainter(text: ui.TextSpan(text: '$count', style: const ui.TextStyle(color: Colors.white, fontSize: 52, fontWeight: ui.FontWeight.bold)), textDirection: ui.TextDirection.ltr);
+  tp.layout();
+  tp.paint(canvas, ui.Offset(75 - tp.width / 2, 75 - tp.height / 2));
+  final picture = recorder.endRecording();
+  final img = await picture.toImage(size, size);
+  final data = await img.toByteData(format: ui.ImageByteFormat.png);
+  final d = BitmapDescriptor.bytes(data!.buffer.asUint8List());
+  _iconCache[key] = d;
+  return d;
+}
+
 class LiveNurseMap extends StatefulWidget {
   final double? patientLat;
   final double? patientLng;
@@ -68,7 +141,7 @@ class _Cluster {
 }
 
 class _LiveNurseMapState extends State<LiveNurseMap> {
-  final MapController _ctrl = MapController();
+  GoogleMapController? _ctrl;
   List<Map> _nurses = [];
   Map? _selected;
   double _zoom = 13;
@@ -79,6 +152,8 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
   bool _loaded = false;
   List<LatLng> _route = [];
   bool _routeLoading = false;
+  Set<Marker> _markers = {};
+  bool _markersLoading = false;
 
   double get _plat => widget.patientLat ?? widget.clientLat ?? 0;
   double get _plng => widget.patientLng ?? widget.clientLng ?? 0;
@@ -95,6 +170,7 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
   @override
   void dispose() {
     for (final s in _subs) { s.cancel(); }
+    _ctrl?.dispose();
     super.dispose();
   }
 
@@ -136,6 +212,7 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
         _loadRoute();
       }
     }
+    _refreshMarkers();
   }
 
   Future<void> _loadRoute() async {
@@ -172,10 +249,32 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
     return out;
   }
 
+  Future<void> _refreshMarkers() async {
+    if (_markersLoading) return;
+    _markersLoading = true;
+    final Set<Marker> markers = {};
+    markers.add(Marker(markerId: const MarkerId('patient'), position: LatLng(_plat, _plng), icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose), infoWindow: const InfoWindow(title: 'Patient')));
+    for (final c in _clusters()) {
+      if (c.nurses.length > 1 && _zoom < 15) {
+        final icon = await _clusterIcon(c.nurses.length);
+        markers.add(Marker(markerId: MarkerId('cluster_${c.center.latitude}_${c.center.longitude}'), position: c.center, icon: icon, onTap: () { _ctrl?.animateCamera(CameraUpdate.newLatLngZoom(c.center, _zoom + 2)); }));
+      } else {
+        for (final n in c.nurses) {
+          final isSel = _selected != null && _selected!['uid'] == n['uid'];
+          final icon = await _photoIcon((n['photo'] ?? '').toString(), border: isSel ? _pink : Colors.white);
+          markers.add(Marker(markerId: MarkerId('nurse_${n['uid']}'), position: LatLng(_asDouble(n['lat']), _asDouble(n['lng'])), icon: icon, infoWindow: InfoWindow(title: '${n['name']}', snippet: '${_asDouble(n['distance']).toStringAsFixed(1)} km away'), onTap: () => _pick(n)));
+        }
+      }
+    }
+    if (!mounted) return;
+    setState(() { _markers = markers; _markersLoading = false; });
+  }
+
   void _pick(Map n) {
     setState(() => _selected = n);
-    _ctrl.move(LatLng(_asDouble(n['lat']), _asDouble(n['lng'])), math.max(_zoom, 15));
+    _ctrl?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(_asDouble(n['lat']), _asDouble(n['lng'])), math.max(_zoom, 15)));
     _loadRoute();
+    _refreshMarkers();
   }
 
   void _pickNext() {
@@ -196,39 +295,16 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
       appBar: AppBar(title: const Text('Pick a Nurse', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: _darkPink),
       body: Column(children: [
         Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), color: _card, child: Text(_loaded ? '${_nurses.length} nurse${_nurses.length == 1 ? '' : 's'} nearby' : 'Loading nurses...', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
-        Expanded(child: FlutterMap(mapController: _ctrl, options: MapOptions(initialCenter: LatLng(_plat, _plng), initialZoom: 13, onPositionChanged: (pos, _) { if (pos.zoom != null && (pos.zoom! - _zoom).abs() > 0.1) setState(() => _zoom = pos.zoom!); }), children: [
-          TileLayer(urlTemplate: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', subdomains: const ['a', 'b', 'c', 'd'], userAgentPackageName: 'com.lovecareglobal.app'),
-          if (_route.length > 1) PolylineLayer(polylines: [Polyline(points: _route, color: Colors.white.withOpacity(0.55), strokeWidth: 5), Polyline(points: _route, color: _pink, strokeWidth: 3)]),
-          MarkerLayer(markers: [
-            Marker(point: LatLng(_plat, _plng), width: 60, height: 60, child: Column(children: [Container(padding: const EdgeInsets.all(6), decoration: const BoxDecoration(color: _darkPink, shape: BoxShape.circle), child: const Icon(Icons.person_pin_circle, color: Colors.white, size: 26)), Container(padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1), decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(8)), child: const Text('Patient', style: TextStyle(color: Colors.white, fontSize: 9)))])),
-            for (final n in _nurses)
-              Marker(
-                point: LatLng(_asDouble(n['lat']), _asDouble(n['lng'])),
-                width: 70,
-                height: 70,
-                child: GestureDetector(
-                  onTap: () => _pick(n),
-                  child: Column(
-                    children: [
-                      _photo((n['photo'] ?? '').toString(), 44),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: sel != null && sel['uid'] == n['uid'] ? _pink : Colors.black87,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          '${n['name']} • ${_asDouble(n['distance']).toStringAsFixed(1)}km',
-                          style: const TextStyle(color: Colors.white, fontSize: 9),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ]),
-        ])),
+        Expanded(child: GoogleMap(
+          initialCameraPosition: CameraPosition(target: LatLng(_plat, _plng), zoom: 13),
+          markers: _markers,
+          polylines: _route.length > 1 ? {Polyline(polylineId: const PolylineId('route'), points: _route, color: _pink, width: 5), Polyline(polylineId: const PolylineId('route_bg'), points: _route, color: Colors.white.withOpacity(0.35), width: 8, zIndex: 0)} : {},
+          myLocationEnabled: false,
+          zoomControlsEnabled: true,
+          onMapCreated: (c) { _ctrl = c; _refreshMarkers(); },
+          onCameraMove: (pos) { _zoom = pos.zoom; },
+          onCameraIdle: () => _refreshMarkers(),
+        )),
         if (sel != null)
           Container(padding: const EdgeInsets.all(12), color: _card, child: Column(children: [
             Row(children: [_photo((sel['photo'] ?? '').toString(), 56), const SizedBox(width: 12), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text((sel['name'] ?? 'Nurse').toString().toUpperCase(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)), Text('${_asDouble(sel['distance']).toStringAsFixed(1)} km away • ${_etaMin(_asDouble(sel['distance']))} min • ONLINE', style: const TextStyle(color: Colors.greenAccent, fontSize: 12))])), const SizedBox(width: 8), ElevatedButton(onPressed: () => Navigator.pop(context, Map<String, dynamic>.from(sel)), style: ElevatedButton.styleFrom(backgroundColor: Colors.green, padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12)), child: Text('Continue With Nurse ${(sel['name'] ?? '').toString().split(' ').first}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)))]),
@@ -259,6 +335,7 @@ class _NurseTripMapState extends State<NurseTripMap> {
   double? _lng;
   List<LatLng> _route = [];
   bool _navigating = false;
+  Set<Marker> _markers = {};
 
   @override
   void initState() {
@@ -271,8 +348,20 @@ class _NurseTripMapState extends State<NurseTripMap> {
         setState(() { _lat = lat; _lng = lng; });
         final pts = await _routePoints(LatLng(lat, lng), LatLng(widget.patientLat, widget.patientLng));
         if (mounted) setState(() => _route = pts);
+        _refreshMarkers();
       }
     });
+  }
+
+  Future<void> _refreshMarkers() async {
+    final markers = <Marker>{
+      Marker(markerId: const MarkerId('patient'), position: LatLng(widget.patientLat, widget.patientLng), icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose), infoWindow: InfoWindow(title: widget.patientName.isEmpty ? 'Patient' : widget.patientName)),
+    };
+    if (_lat != null && _lng != null) {
+      final icon = await _photoIcon(widget.nursePhoto);
+      markers.add(Marker(markerId: const MarkerId('nurse'), position: LatLng(_lat!, _lng!), icon: icon, infoWindow: InfoWindow(title: widget.nurseName)));
+    }
+    if (mounted) setState(() => _markers = markers);
   }
 
   @override
@@ -286,14 +375,11 @@ class _NurseTripMapState extends State<NurseTripMap> {
       appBar: AppBar(title: Text(widget.nurseName, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: _darkPink),
       body: Column(children: [
         Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), color: _card, child: Text(_lat == null ? 'Locating nurse...' : '${distKm.toStringAsFixed(1)} km • ${_etaMin(distKm)} min', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
-        Expanded(child: FlutterMap(options: MapOptions(initialCenter: LatLng(widget.patientLat, widget.patientLng), initialZoom: 13), children: [
-          TileLayer(urlTemplate: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', subdomains: const ['a', 'b', 'c', 'd'], userAgentPackageName: 'com.lovecareglobal.app'),
-          if (_route.length > 1) PolylineLayer(polylines: [Polyline(points: _route, color: Colors.white.withOpacity(0.55), strokeWidth: 5), Polyline(points: _route, color: _pink, strokeWidth: 3)]),
-          MarkerLayer(markers: [
-            Marker(point: LatLng(widget.patientLat, widget.patientLng), width: 60, height: 60, child: Column(children: [Container(padding: const EdgeInsets.all(6), decoration: const BoxDecoration(color: _darkPink, shape: BoxShape.circle), child: const Icon(Icons.person_pin_circle, color: Colors.white, size: 26)), if (widget.patientName.isNotEmpty) Container(padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1), decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(8)), child: Text(widget.patientName, style: const TextStyle(color: Colors.white, fontSize: 9)))])),
-            if (_lat != null && _lng != null) Marker(point: LatLng(_lat!, _lng!), width: 56, height: 56, child: Container(decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2), color: _pink, image: widget.nursePhoto.isNotEmpty ? DecorationImage(image: NetworkImage(widget.nursePhoto), fit: BoxFit.cover, onError: (_, __) {}) : null), child: widget.nursePhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null)),
-          ]),
-        ])),
+        Expanded(child: GoogleMap(
+          initialCameraPosition: CameraPosition(target: LatLng(widget.patientLat, widget.patientLng), zoom: 13),
+          markers: _markers,
+          polylines: _route.length > 1 ? {Polyline(polylineId: const PolylineId('route'), points: _route, color: _pink, width: 5)} : {},
+        )),
         Container(padding: const EdgeInsets.all(12), color: _card, child: SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: _navigating || _lat == null ? null : () async { setState(() => _navigating = true); await _openGoogleMaps(widget.patientLat, widget.patientLng, widget.patientName); if (mounted) setState(() => _navigating = false); }, icon: const Icon(Icons.navigation, color: Colors.white), label: const Text('Navigate', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: _pink, padding: const EdgeInsets.symmetric(vertical: 14))))),
       ]),
     );
@@ -315,26 +401,30 @@ class _UberLiveMapState extends State<UberLiveMap> {
   StreamSubscription<DatabaseEvent>? _sub;
   double? _lat;
   double? _lng;
+  Set<Marker> _markers = {};
   @override
   void initState() {
     super.initState();
-    _sub = FirebaseDatabase.instance.ref('nurseLocations/${widget.nurseId}').onValue.listen((e) {
+    _sub = FirebaseDatabase.instance.ref('nurseLocations/${widget.nurseId}').onValue.listen((e) async {
       final d = _asMap(e.snapshot.value);
       final lat = _asDouble(d['lat'] ?? d['latitude']);
       final lng = _asDouble(d['lng'] ?? d['longitude']);
-      if ((lat != 0 || lng != 0) && mounted) setState(() { _lat = lat; _lng = lng; });
+      if ((lat != 0 || lng != 0) && mounted) {
+        setState(() { _lat = lat; _lng = lng; });
+        final icon = await _photoIcon(widget.nursePhoto);
+        if (mounted) setState(() { _markers = {Marker(markerId: const MarkerId('patient'), position: LatLng(widget.patientLat, widget.patientLng), icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose)), Marker(markerId: const MarkerId('nurse'), position: LatLng(lat, lng), icon: icon, infoWindow: InfoWindow(title: widget.nurseName))}; });
+      }
     });
   }
   @override
   void dispose() { _sub?.cancel(); super.dispose(); }
   @override
   Widget build(BuildContext context) {
-    return SizedBox(height: 220, child: ClipRRect(borderRadius: BorderRadius.circular(14), child: FlutterMap(options: MapOptions(initialCenter: LatLng(widget.patientLat, widget.patientLng), initialZoom: 13), children: [
-      TileLayer(urlTemplate: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', subdomains: const ['a', 'b', 'c', 'd'], userAgentPackageName: 'com.lovecareglobal.app'),
-      MarkerLayer(markers: [
-        Marker(point: LatLng(widget.patientLat, widget.patientLng), width: 50, height: 50, child: const Icon(Icons.person_pin_circle, color: _darkPink, size: 40)),
-        if (_lat != null && _lng != null) Marker(point: LatLng(_lat!, _lng!), width: 56, height: 56, child: Container(decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2), color: _pink, image: widget.nursePhoto.isNotEmpty ? DecorationImage(image: NetworkImage(widget.nursePhoto), fit: BoxFit.cover, onError: (_, __) {}) : null), child: widget.nursePhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null)),
-      ]),
-    ])));
+    return SizedBox(height: 220, child: ClipRRect(borderRadius: BorderRadius.circular(14), child: GoogleMap(
+      initialCameraPosition: CameraPosition(target: LatLng(widget.patientLat, widget.patientLng), zoom: 13),
+      markers: _markers,
+      zoomControlsEnabled: false,
+      liteModeEnabled: false,
+    )));
   }
 }
