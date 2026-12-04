@@ -40,7 +40,7 @@ jobs:
           rm -rf android
           PROJ=$(grep -m1 '^name:' pubspec.yaml | sed 's/name: *//;s/ *//g')
           if [ -z "$PROJ" ]; then PROJ="love_care_global"; fi
-          flutter create . --platforms android --org com.ecareglobal --project-name "$PROJ"
+          flutter create . --platforms android --org com.example --project-name "$PROJ"
           if [ -f "/tmp/google-services.json" ]; then
             cp /tmp/google-services.json android/app/google-services.json
             echo "✅ Restored google-services.json"
@@ -132,6 +132,27 @@ jobs:
             sed -i 's|<application|<uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application|' "$MANIFEST"
           fi
           cat "$MANIFEST"
+
+      - name: Add Google Maps API Key to fresh Manifest
+        run: |
+          python3 - << 'PYEOF'
+          import pathlib, re
+          p = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          t = p.read_text()
+          key = "${{ secrets.GOOGLE_MAPS_API_KEY }}"
+          if "com.google.android.geo.API_KEY" not in t:
+              # Insert meta-data right after opening <application ...> tag
+              t = re.sub(r'(<application[^>]*>)', r'\1\n        <meta-data android:name="com.google.android.geo.API_KEY" android:value="' + key + '"/>', t, count=1)
+          p.write_text(t)
+          print("=== Manifest API_KEY lines (key hidden) ===")
+          for line in t.splitlines():
+              if "API_KEY" in line:
+                  print("FOUND: com.google.android.geo.API_KEY meta-data present")
+              if "<application" in line:
+                  print(line.strip())
+          assert "com.google.android.geo.API_KEY" in t, "MAPS KEY NOT INJECTED"
+          print("OK - Google Maps API Key injected into fresh Manifest")
+          PYEOF
 
       - name: Generate App Icon from assets/icon.png
         run: |
