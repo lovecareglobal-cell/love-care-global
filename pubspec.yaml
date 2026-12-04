@@ -23,8 +23,16 @@ dependencies:
   just_audio: ^0.9.42
   audioplayers: ^6.4.0
 
-  # GOOGLE MAP - LIVE MAP - THIS IS THE MAIN MAP, NO flutter_map
+  # GOOGLE MAP - Book Nurse / Live Nurse Map - MAIN MAP
   google_maps_flutter: ^2.10.0
+
+  # KEEP FOR NOW - CEO Live Tracking Map still uses flutter_map
+  # We go convert am to Google later, but if we remove am now, build go fail
+  flutter_map: ^8.2.1
+  latlong2: ^0.9.1
+
+  # KEEP - client_dashboard.dart uses intl for date format
+  intl: ^0.20.2
 
   share_plus: ^10.1.2
   video_player: ^2.9.5
@@ -42,7 +50,7 @@ dependencies:
   http: ^1.2.0
   google_mlkit_text_recognition: ^0.15.0
   path_provider: ^2.1.5
-  webview_flutter: ^4.10.0 # Paystack checkout in Book Nurse
+  webview_flutter: ^4.10.0
 
 dependency_overrides:
   firebase_auth_web: ^5.13.0
