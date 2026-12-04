@@ -115,7 +115,7 @@ Future<BitmapDescriptor> _clusterIcon(int count) async {
   pb.pushStyle(ui.TextStyle(color: Colors.white));
   pb.addText('$count');
   final para = pb.build()..layout(const ui.ParagraphConstraints(width: 150));
-  para.paint(canvas, const ui.Offset(0, 38));
+  canvas.drawParagraph(para, const ui.Offset(0, 38));
   final picture = recorder.endRecording();
   final img = await picture.toImage(size, size);
   final data = await img.toByteData(format: ui.ImageByteFormat.png);
