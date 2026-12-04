@@ -111,7 +111,7 @@ Future<BitmapDescriptor> _clusterIcon(int count) async {
   final center = const ui.Offset(75, 75);
   canvas.drawCircle(center, 70, ui.Paint()..color = Colors.white);
   canvas.drawCircle(center, 62, ui.Paint()..color = _pink);
-  final tp = ui.TextPainter(text: ui.TextSpan(text: '$count', style: const ui.TextStyle(color: Colors.white, fontSize: 52, fontWeight: ui.FontWeight.bold)), textDirection: ui.TextDirection.ltr);
+  final tp = TextPainter(text: TextSpan(text: '$count', style: const TextStyle(color: Colors.white, fontSize: 52, fontWeight: FontWeight.bold)), textDirection: TextDirection.ltr);
   tp.layout();
   tp.paint(canvas, ui.Offset(75 - tp.width / 2, 75 - tp.height / 2));
   final picture = recorder.endRecording();
