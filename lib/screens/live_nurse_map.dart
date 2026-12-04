@@ -111,9 +111,11 @@ Future<BitmapDescriptor> _clusterIcon(int count) async {
   final center = const ui.Offset(75, 75);
   canvas.drawCircle(center, 70, ui.Paint()..color = Colors.white);
   canvas.drawCircle(center, 62, ui.Paint()..color = _pink);
-  final tp = ui.TextPainter(text: ui.TextSpan(text: '$count', style: const ui.TextStyle(color: Colors.white, fontSize: 52, fontWeight: ui.FontWeight.bold)), textDirection: ui.TextDirection.ltr);
-  tp.layout();
-  tp.paint(canvas, ui.Offset(75 - tp.width / 2, 75 - tp.height / 2));
+  final pb = ui.ParagraphBuilder(ui.ParagraphStyle(textAlign: ui.TextAlign.center, fontSize: 52, fontWeight: ui.FontWeight.bold));
+  pb.pushStyle(ui.TextStyle(color: Colors.white));
+  pb.addText('$count');
+  final para = pb.build()..layout(const ui.ParagraphConstraints(width: 150));
+  para.paint(canvas, const ui.Offset(0, 38));
   final picture = recorder.endRecording();
   final img = await picture.toImage(size, size);
   final data = await img.toByteData(format: ui.ImageByteFormat.png);
@@ -155,8 +157,8 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
   Set<Marker> _markers = {};
   bool _markersLoading = false;
 
-  double get _plat { final v = widget.patientLat ?? widget.clientLat ?? 0; return v == 0 ? 5.6037 : v; }
-  double get _plng { final v = widget.patientLng ?? widget.clientLng ?? 0; return v == 0 ? -0.1870 : v; }
+  double get _plat => widget.patientLat ?? widget.clientLat ?? 0;
+  double get _plng => widget.patientLng ?? widget.clientLng ?? 0;
 
   @override
   void initState() {
@@ -249,7 +251,7 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
   }
 
   Future<void> _refreshMarkers() async {
-    if (_markersLoading || !mounted) return;
+    if (_markersLoading) return;
     _markersLoading = true;
     final Set<Marker> markers = {};
     markers.add(Marker(markerId: const MarkerId('patient'), position: LatLng(_plat, _plng), icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose), infoWindow: const InfoWindow(title: 'Patient')));
@@ -300,7 +302,7 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
           polylines: _route.length > 1 ? {Polyline(polylineId: const PolylineId('route'), points: _route, color: _pink, width: 5), Polyline(polylineId: const PolylineId('route_bg'), points: _route, color: Colors.white.withOpacity(0.35), width: 8, zIndex: 0)} : {},
           myLocationEnabled: false,
           zoomControlsEnabled: true,
-          onMapCreated: (c) { _ctrl = c; if (mounted) _refreshMarkers(); },
+          onMapCreated: (c) { _ctrl = c; _refreshMarkers(); },
           onCameraMove: (pos) { _zoom = pos.zoom; },
           onCameraIdle: () => _refreshMarkers(),
         )),
