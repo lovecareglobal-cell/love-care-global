@@ -33,8 +33,8 @@
             </intent-filter>
         </activity>
         <meta-data android:name="flutterEmbedding" android:value="2" />
-        <!-- GOOGLE MAPS KEY - PUT YOUR OWN KEY HERE ON YOUR LAPTOP ONLY, DO NOT SHARE FILE -->
-        <meta-data android:name="com.google.android.geo.API_KEY" android:value="YOUR_KEY_HERE" />
+        <!-- GOOGLE MAPS KEY - PASTE YOUR REAL KEY HERE ON LAPTOP ONLY -->
+        <meta-data android:name="com.google.android.geo.API_KEY" android:value="PASTE_YOUR_REAL_KEY_HERE" />
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="love_care_alerts" />
         <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@mipmap/ic_launcher" />
         <meta-data android:name="com.google.firebase.messaging.default_notification_sound" android:value="@raw/love_care_bell" />
