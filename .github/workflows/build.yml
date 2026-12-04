@@ -40,7 +40,7 @@ jobs:
           rm -rf android
           PROJ=$(grep -m1 '^name:' pubspec.yaml | sed 's/name: *//;s/ *//g')
           if [ -z "$PROJ" ]; then PROJ="love_care_global"; fi
-          flutter create . --platforms android --org com.example --project-name "$PROJ"
+          flutter create . --platforms android --org com.ecareglobal --project-name "$PROJ"
           if [ -f "/tmp/google-services.json" ]; then
             cp /tmp/google-services.json android/app/google-services.json
             echo "✅ Restored google-services.json"
