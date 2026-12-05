@@ -1,566 +1,1002 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'live_nurse_map.dart';
-
-/// My Job Offer - Nurse
-/// - Listens to bookings/nurseBookings/bookingsByNurse/jobOffers for nurse UID + email key
-/// - Accept -> booking accepted -> client sees nurse accepted
-/// - Reject -> full 20% refund flag (refundCeoFee=true, refundStatus=pending), client notified
-/// - Navigate -> SAME LiveNurseMap as Book Nurse, INSIDE app (no more leaving to Google Maps app)
-///   Top-right button still opens Google Maps app if nurse wants turn-by-turn voice.
-
-const Color darkPink = Color(0xFF880E4F);
-const Color midPink = Color(0xFFAD1457);
-const Color softPink = Color(0xFFFCE4EC);
-const Color nurseGreen = Color(0xFF1B5E20);
-const Color accentYellow = Color(0xFFFFC107);
 
 class MyJobOfferScreen extends StatefulWidget {
   const MyJobOfferScreen({super.key});
   @override
-  State<MyJobOfferScreen> createState() => _MyJobOfferScreenState();
+  State<MyJobOfferScreen> createState() => _MyJobOfferPageState();
 }
 
-class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
-  List<Map<String, dynamic>> _offers = [];
-  final Set<String> _acceptedIds = {};
-  final Set<String> _rejectedIds = {};
-  String _nurseName = '';
-  String _userName = '';
-  String _userPhone = '';
-  String _userPhoto = '';
-  String _loadError = '';
-  bool _loading = true;
+typedef MyJobOfferPage = MyJobOfferScreen;
 
-  StreamSubscription<DatabaseEvent>? _bookingSub;
-  StreamSubscription<DatabaseEvent>? _bookingSub2;
-  StreamSubscription<DatabaseEvent>? _bookingSub3;
-  StreamSubscription<QuerySnapshot>? _firestoreSub;
+class _MyJobOfferPageState extends State<MyJobOfferScreen> {
+  int _seg = 0;
+  bool _recent = false;
+  bool _busy = false;
+  String _q = '';
+
+  List<Map<String, dynamic>> _offers = [];
+  List<Map<String, dynamic>> _allOffers = [];
+  List<Map<String, dynamic>> _allBooked = [];
+
+  static const Color darkPink = Color(0xFF880E4F);
+  static const Color pinkPrimary = Color(0xFFC2185B);
+  static const Color pinkLight = Color(0xFFFCE4EC);
+  static const Color pinkChip = Color(0xFFF8BBD0);
+  static const Color pinkBorder = Color(0xFFF48FB1);
+
+  String ownerName = '';
+  // LIVE rating for THIS nurse (the logged-in nurse), from nurses/<uid>.ratingAvg + ratingCount.
+  // Updated by _applyOwner, which already listens to nurses/<uid> in Realtime DB + Firestore,
+  // so a new client rating appears beside her photo here instantly, no refresh.
+  double ownerRatingAvg = 0;
+  int ownerRatingCount = 0;
+  String ownerPhoto = '';
+  String ownerEmail = '';
+  String ownerPhone = '';
+  String ownerUid = '';
+  bool _ownerLoading = true;
+
+  StreamSubscription<User?>? _authSub;
+  StreamSubscription? _ownerFsSub;
+  StreamSubscription? _ownerRtSub;
+  StreamSubscription? _ownerFsUsersSub;
+  StreamSubscription? _liveRtSub;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
-    _loadStored();
-    _listenOffers();
+    _loadCachedOwner();
+    _loadCachedBookings();
+    _loadAll();
+    _startLiveLists();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _offers.any((o) => _normStatus(o) == 'in_progress')) {
+        setState(() {});
+      }
+    });
+    final u = FirebaseAuth.instance.currentUser;
+    if (u != null) {
+      ownerUid = u.uid;
+      _startOwnerLive(u.uid);
+    }
+    _authSub = FirebaseAuth.instance.authStateChanges().listen((u) {
+      if (u != null) {
+        ownerUid = u.uid;
+        _startOwnerLive(u.uid);
+      }
+      _loadAll();
+    });
   }
 
   @override
   void dispose() {
-    _bookingSub?.cancel();
-    _bookingSub2?.cancel();
-    _bookingSub3?.cancel();
-    _firestoreSub?.cancel();
+    _timer?.cancel();
+    _authSub?.cancel();
+    _ownerFsSub?.cancel();
+    _ownerRtSub?.cancel();
+    _ownerFsUsersSub?.cancel();
+    _liveRtSub?.cancel();
     super.dispose();
   }
 
-  // ===== STORED NURSE INFO =====
-  Future<void> _loadStored() async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> _loadCachedOwner() async {
+    final p = await SharedPreferences.getInstance();
+    final n = p.getString('nurseName') ?? '';
+    final ph = p.getString('nursePhotoURL') ?? '';
+    final em = p.getString('nurseEmail') ?? '';
+    final phn = p.getString('nursePhone') ?? '';
+    if (mounted) {
+      setState(() {
+        if (n.isNotEmpty) ownerName = n;
+        if (ph.isNotEmpty) ownerPhoto = ph;
+        if (em.isNotEmpty) ownerEmail = em;
+        if (phn.isNotEmpty) ownerPhone = phn;
+        _ownerLoading = false;
+      });
+    }
+  }
+
+  Future<void> _loadCachedBookings() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString('myJobOffersCache');
+      final cacheUid = p.getString('myJobOffersCacheUid') ?? '';
+      final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+      if (raw != null && raw.isNotEmpty && cacheUid == myUid && myUid.isNotEmpty) {
+        final List list = jsonDecode(raw) as List;
+        _offers = list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        if (mounted) setState(() {});
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveCachedBookings() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+      if (myUid.isEmpty) return;
+      await p.setString('myJobOffersCache', jsonEncode(_offers));
+      await p.setString('myJobOffersCacheUid', myUid);
+    } catch (_) {}
+  }
+
+  String _pickName(Map d) {
+    for (final k in ['fullName', 'name', 'displayName', 'nurseName', 'firstName']) {
+      final v = d[k];
+      if (v != null && v.toString().trim().isNotEmpty) return v.toString().trim();
+    }
+    return '';
+  }
+
+  String _pickPhoto(Map d) {
+    for (final k in ['photoUrl', 'photoURL', 'profilePhoto', 'avatar', 'photo']) {
+      final v = d[k];
+      if (v != null && v.toString().trim().isNotEmpty) return v.toString().trim();
+    }
+    return '';
+  }
+
+  void _applyOwner(Map d) {
+    final n = _pickName(d);
+    final pp = _pickPhoto(d);
+    // Rating: same fields Book Nurse + CEO monitor read. Never a fake 5 - 0 = not rated yet.
+    final avg = double.tryParse((d['ratingAvg'] ?? d['rating'] ?? d['averageRating'] ?? 0).toString()) ?? 0;
+    final cnt = int.tryParse((d['ratingCount'] ?? 0).toString()) ?? 0;
+    if (avg > 0 || cnt > 0) { ownerRatingAvg = avg; ownerRatingCount = cnt; }
+    final em = (d['email'] ?? '').toString();
+    final ph = (d['phone'] ?? d['phoneNumber'] ?? '').toString();
+    bool changed = false;
+    if (n.isNotEmpty && n != ownerName) {
+      ownerName = n;
+      changed = true;
+    }
+    if (pp.isNotEmpty && pp != ownerPhoto) {
+      ownerPhoto = pp;
+      changed = true;
+    }
+    if (em.isNotEmpty && em != ownerEmail) {
+      ownerEmail = em;
+      changed = true;
+    }
+    if (ph.isNotEmpty && ph != ownerPhone) {
+      ownerPhone = ph;
+      changed = true;
+    }
+    if (!changed && !_ownerLoading) return;
+    SharedPreferences.getInstance().then((p) {
+      if (ownerName.isNotEmpty) p.setString('nurseName', ownerName);
+      if (ownerPhoto.isNotEmpty) p.setString('nursePhotoURL', ownerPhoto);
+      if (ownerEmail.isNotEmpty) p.setString('nurseEmail', ownerEmail);
+      if (ownerPhone.isNotEmpty) p.setString('nursePhone', ownerPhone);
+    });
+    if (mounted) setState(() => _ownerLoading = false);
+    _rebuildLists();
+  }
+
+  // Badge shown beside the nurse's own photo in the header.
+  Widget _myRatingBadge() {
+    if (ownerRatingAvg <= 0) {
+      return const Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.star_border, color: Colors.white70, size: 14),
+        SizedBox(width: 2),
+        Text('Not rated yet', style: TextStyle(color: Colors.white70, fontSize: 12)),
+      ]);
+    }
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      const Icon(Icons.star, color: Colors.amber, size: 15),
+      const SizedBox(width: 2),
+      Text(ownerRatingAvg.toStringAsFixed(1), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+      if (ownerRatingCount > 0) Text(' (${ownerRatingCount})', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+      const SizedBox(width: 4),
+      const Text('Tap to see reviews', style: TextStyle(color: Colors.white70, fontSize: 11, decoration: TextDecoration.underline)),
+    ]);
+  }
+
+  // Tap the badge: shows her average, star group (same groups CEO monitor uses),
+  // and the latest client reviews from nurseRatings/<uid> (stars + comment).
+  Future<void> _showMyRating() async {
+    final uid = ownerUid.isNotEmpty ? ownerUid : FirebaseAuth.instance.currentUser?.uid ?? '';
+    List<Map> reviews = [];
+    try {
+      final snap = await FirebaseDatabase.instance.ref('nurseRatings/$uid').get();
+      if (snap.exists && snap.value is Map) {
+        (snap.value as Map).forEach((_, v) { if (v is Map) reviews.add(Map<String, dynamic>.from(v)); });
+        reviews.sort((a, b) => (b['createdAt'] ?? b['timestamp'] ?? 0).toString().compareTo((a['createdAt'] ?? a['timestamp'] ?? 0).toString());
+      }
+    } catch (_) {}
     if (!mounted) return;
-    setState(() {
-      _nurseName = prefs.getString('nurseName') ?? prefs.getString('fullName') ?? '';
-      _userName = prefs.getString('userName') ?? prefs.getString('nurseName') ?? '';
-      _userPhone = prefs.getString('userPhone') ?? prefs.getString('phone') ?? '';
-      _userPhoto = prefs.getString('userPhoto') ?? prefs.getString('photoUrl') ?? prefs.getString('photo') ?? '';
+    final group = ownerRatingAvg >= 4.5 ? '5-Star Group' : ownerRatingAvg >= 3.5 ? '4-Star Group' : ownerRatingAvg >= 2.5 ? '3-Star Group' : ownerRatingAvg >= 1.5 ? '2-Star Group' : ownerRatingAvg > 0 ? '1-Star Group' : 'Not rated yet';
+    showDialog(context: context, builder: (_) => AlertDialog(
+      title: const Text('My Rating', style: TextStyle(color: darkPink, fontWeight: FontWeight.bold)),
+      content: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [const Icon(Icons.star, color: Colors.amber, size: 22), const SizedBox(width: 6),
+          Text(ownerRatingAvg > 0 ? ownerRatingAvg.toStringAsFixed(1) : 'Not rated yet', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold))]),
+        Text('$ownerRatingCount rating${ownerRatingCount == 1 ? '' : 's'}  •  $group', style: const TextStyle(color: Colors.grey)),
+        const SizedBox(height: 12),
+        const Text('Latest reviews', style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 6),
+        if (reviews.isEmpty) const Text('No reviews yet. Ratings from clients will appear here.'),
+        for (final r in reviews.take(10)) Padding(padding: const EdgeInsets.only(bottom: 8), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('⭐ ${r['rating'] ?? r['stars'] ?? ''}  •  ${r['clientName'] ?? r['client'] ?? 'Client'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+          if ((r['comment'] ?? r['review'] ?? '').toString().isNotEmpty) Text((r['comment'] ?? r['review']).toString()),
+        ])),
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+    ));
+  }
+
+  void _startOwnerLive(String uid) {
+    _ownerFsSub?.cancel();
+    _ownerRtSub?.cancel();
+    _ownerFsUsersSub?.cancel();
+    if (uid.isEmpty) return;
+    _ownerFsSub = FirebaseFirestore.instance.collection('nurses').doc(uid).snapshots().listen((doc) {
+      if (doc.exists && doc.data() != null) _applyOwner(doc.data()!);
+    });
+    _ownerFsUsersSub = FirebaseFirestore.instance.collection('users').doc(uid).snapshots().listen((doc) {
+      if (doc.exists && doc.data() != null) _applyOwner(doc.data()!);
+    });
+    _ownerRtSub = FirebaseDatabase.instance.ref('nurses/$uid').onValue.listen((e) {
+      if (e.snapshot.exists && e.snapshot.value is Map) {
+        _applyOwner(Map<String, dynamic>.from(e.snapshot.value as Map));
+      }
     });
   }
 
-  // ===== LISTEN OFFERS =====
-  void _listenOffers() {
-    final user = FirebaseAuth.instance.currentUser;
-    final uid = user?.uid ?? '';
-    final emailKey = (user?.email ?? '').toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
-
-    _bookingSub = FirebaseDatabase.instance.ref('bookingsByNurse/$uid').onValue.listen((e) {
-      _merge(e.snapshot.value);
-    });
-    _bookingSub2 = FirebaseDatabase.instance.ref('nurseBookings/$uid').onValue.listen((e) {
-      _merge(e.snapshot.value);
-    });
-    _bookingSub3 = FirebaseDatabase.instance.ref('bookings').onValue.listen((e) {
-      _merge(e.snapshot.value, filterUid: uid);
-    });
-
-    _firestoreSub = FirebaseFirestore.instance.collection('jobOffers').where('nurseId', isEqualTo: uid).snapshots().listen((snap) {
-      if (snap.docs.isEmpty) return;
-      final list = snap.docs.map((d) => <String, dynamic>{'id': d.id, ...d.data()}).toList();
-      _mergeList(list);
-    });
-
-    // Also check bookingsByNurse by emailKey if nurse signed with email
-    if (emailKey.isNotEmpty && emailKey != '_') {
-      FirebaseDatabase.instance.ref('bookingsByNurse/$emailKey').onValue.listen((e) {
-        _merge(e.snapshot.value);
-      });
-    }
+  Future<void> _loadAll() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await _getAllIdentities();
+    } catch (_) {}
+    if (mounted) setState(() => _busy = false);
   }
 
-  void _merge(dynamic value, {String? filterUid}) {
-    if (value == null) {
-      if (mounted) setState(() => _loading = false);
-      return;
+  Future<void> _getAllIdentities() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (uid.isNotEmpty) {
+      ownerUid = uid;
+      _startOwnerLive(uid);
     }
-    final List<Map<String, dynamic>> list = [];
-    if (value is Map) {
-      value.forEach((k, v) {
-        if (v is Map) {
-          final m = Map<String, dynamic>.from(v);
-          m['id'] ??= k.toString();
-          m['bookingId'] ??= k.toString();
-          if (filterUid != null && filterUid.isNotEmpty) {
-            final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
-            if (nid != filterUid) return;
+    List<Map<String, dynamic>> rtBooked = [];
+    List<Map<String, dynamic>> rtOffers = [];
+    try {
+      final db = FirebaseDatabase.instance;
+      final results = await Future.wait([
+        db.ref('bookings').get(),
+        db.ref('job_offers').get(),
+        db.ref('jobOffers').get(),
+      ]);
+      for (int idx = 0; idx < results.length; idx++) {
+        final snap = results[idx];
+        if (!snap.exists) continue;
+        final val = snap.value;
+        if (val is Map) {
+          for (final entry in val.entries) {
+            final v = entry.value;
+            if (v is Map) {
+              final m = Map<String, dynamic>.from(v);
+              m['__id'] = entry.key.toString();
+              m['__col'] = idx == 0 ? 'bookings' : (idx == 1 ? 'job_offers' : 'jobOffers');
+              m['__source'] = 'rtdb';
+              if (m['__col'] == 'bookings') {
+                rtBooked.add(m);
+              } else {
+                rtOffers.add(m);
+              }
+            }
           }
-          list.add(m);
         }
-      });
-    } else if (value is List) {
-      for (final v in value) {
-        if (v is Map) list.add(Map<String, dynamic>.from(v));
+      }
+    } catch (_) {}
+    _allBooked = rtBooked;
+    _allOffers = rtOffers;
+    _rebuildLists();
+    try {
+      final fs = FirebaseFirestore.instance;
+      final snaps = await Future.wait([
+        fs.collection('job_offers').limit(100).get().catchError((e) => null),
+        fs.collection('bookings').limit(100).get().catchError((e) => null),
+      ]);
+      List<Map<String, dynamic>> fsOffers = [];
+      List<Map<String, dynamic>> fsBooked = [];
+      for (final s in snaps) {
+        if (s == null) continue;
+        for (final d in s.docs) {
+          final m = Map<String, dynamic>.from(d.data() as Map);
+          m['__id'] = d.id;
+          m['__col'] = d.reference.parent.id;
+          m['__source'] = 'firestore';
+          if (m['__col'] == 'bookings') {
+            fsBooked.add(m);
+          } else {
+            fsOffers.add(m);
+          }
+        }
+      }
+      Map<String, Map<String, dynamic>> seen = {};
+      for (final m in [..._allOffers, ...fsOffers, ..._allBooked, ...fsBooked]) {
+        seen['${m['__source']}_${m['__col']}_${m['__id']}'] = m;
+      }
+      final merged = seen.values.toList();
+      _allOffers = merged.where((m) => m['__col'] != 'bookings').toList();
+      _allBooked = merged.where((m) => m['__col'] == 'bookings').toList();
+      _rebuildLists();
+    } catch (_) {}
+  }
+
+  void _startLiveLists() {
+    try {
+      _liveRtSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((_) => _getAllIdentities());
+    } catch (_) {}
+  }
+
+  bool _isMine(Map m) {
+    final uid = (ownerUid.isNotEmpty ? ownerUid : FirebaseAuth.instance.currentUser?.uid ?? '').toLowerCase().trim();
+    final email = (FirebaseAuth.instance.currentUser?.email ?? ownerEmail).toLowerCase().trim();
+    final myName = ownerName.toLowerCase().trim();
+    final myPhone = ownerPhone.trim().toLowerCase();
+    List<String> vals = [];
+    void addVal(dynamic v) {
+      final s = (v ?? '').toString().trim().toLowerCase();
+      if (s.isEmpty) return;
+      if (s == 'unknown' || s == 'client' || s == 'n/a' || s == 'null' || s == 'none') return;
+      vals.add(s);
+    }
+    addVal(m['nurseId']);
+    addVal(m['nurseUid']);
+    addVal(m['assignedNurseId']);
+    addVal(m['selectedNurseId']);
+    addVal(m['nurseEmail']);
+    addVal(m['nurseName']);
+    addVal(m['nurse']);
+    addVal(m['nurseFullName']);
+    addVal(m['nursePhone']);
+    if (m['nurse'] is Map) {
+      final nm = Map<String, dynamic>.from(m['nurse'] as Map);
+      addVal(nm['id']);
+      addVal(nm['uid']);
+      addVal(nm['email']);
+      addVal(nm['name']);
+    }
+    if (m['selectedNurse'] is Map) {
+      final nm = Map<String, dynamic>.from(m['selectedNurse'] as Map);
+      addVal(nm['id']);
+      addVal(nm['uid']);
+      addVal(nm['email']);
+      addVal(nm['name']);
+    }
+    if (uid.isNotEmpty && vals.contains(uid)) return true;
+    if (email.isNotEmpty && vals.contains(email)) return true;
+    if (myName.isNotEmpty && vals.contains(myName)) return true;
+    if (myPhone.isNotEmpty && vals.contains(myPhone)) return true;
+    return false;
+  }
+
+  void _rebuildLists() {
+    final myBooked = _allBooked.where((m) => _isMine(m)).toList();
+    final myOffers = _allOffers.where((m) {
+      if (_isMine(m)) return true;
+      final col = (m['__col'] ?? '').toString();
+      final status = (m['status'] ?? '').toString().toLowerCase().trim();
+      final hasNurse = (m['nurseId'] ?? m['nurseName'] ?? m['nurse'] ?? '').toString().trim().isNotEmpty;
+      if ((col == 'job_offers' || col == 'jobOffers') && !hasNurse && (status == 'open' || status == 'available' || status == '')) {
+        return true;
+      }
+      return false;
+    }).toList();
+    _offers = [...myOffers, ...myBooked];
+    _offers.sort((a, b) => _timeOf(b).compareTo(_timeOf(a)));
+    _saveCachedBookings();
+    if (mounted) setState(() {});
+  }
+
+  int _timeOf(Map m) {
+    final v = m['createdAt'] ?? m['timestamp'] ?? m['date'] ?? 0;
+    if (v is Timestamp) return v.millisecondsSinceEpoch;
+    if (v is int) return v;
+    if (v is String) {
+      final p = int.tryParse(v);
+      if (p != null) return p;
+      final dt = DateTime.tryParse(v);
+      if (dt != null) return dt.millisecondsSinceEpoch;
+    }
+    return 0;
+  }
+
+  String _normStatus(Map m) => (m['status'] ?? '').toString().toLowerCase().trim();
+
+  int _parseTime(dynamic v) {
+    if (v == null) return 0;
+    if (v is Timestamp) return v.millisecondsSinceEpoch;
+    if (v is int) return v < 10000000000 ? v * 1000 : v;
+    if (v is String) {
+      final p = int.tryParse(v);
+      if (p != null) return p < 10000000000 ? p * 1000 : p;
+      final dt = DateTime.tryParse(v);
+      if (dt != null) return dt.millisecondsSinceEpoch;
+    }
+    return 0;
+  }
+
+  double _durationHoursOf(Map m) {
+    if (m['durationHours'] != null) return double.tryParse(m['durationHours'].toString()) ?? 24;
+    if (m['duration'] != null) {
+      final d = m['duration'].toString().toLowerCase();
+      final num = double.tryParse(d.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0;
+      if (d.contains('day')) return num * 24;
+      if (d.contains('min')) return num / 60;
+      if (d.contains('week')) return num * 24 * 7;
+      return num;
+    }
+    if (m['hours'] != null) return double.tryParse(m['hours'].toString()) ?? 24;
+    if (m['days'] != null) return (double.tryParse(m['days'].toString()) ?? 1) * 24;
+    return 24;
+  }
+
+  String _durationText(Map m) {
+    final h = _durationHoursOf(m);
+    if (h >= 24 && h % 24 == 0) return '${(h / 24).toInt()} Day(s)';
+    if (h < 1) return '${(h * 60).toInt()} mins';
+    return '${h.toInt()} Hours';
+  }
+
+  int _workStartOf(Map m) {
+    for (final k in ['workStartTime', 'workStartedAt', 'actualStartTime', 'startWorkAt', 'startedAt']) {
+      final t = _parseTime(m[k]);
+      if (t > 0) return t;
+    }
+    return 0;
+  }
+
+  int _workEndOf(Map m) {
+    final start = _workStartOf(m);
+    if (start == 0) return 0;
+    return start + (_durationHoursOf(m) * 3600 * 1000).toInt();
+  }
+
+  bool _hasStarted(Map m) => _workStartOf(m) > 0;
+
+  bool _isPeriodFinished(Map m) {
+    if (!_hasStarted(m)) return false;
+    return DateTime.now().millisecondsSinceEpoch >= _workEndOf(m);
+  }
+
+  double _progressOf(Map m) {
+    if (!_hasStarted(m)) return 0;
+    final start = _workStartOf(m);
+    final end = _workEndOf(m);
+    if (end <= start) return 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now <= start) return 0;
+    if (now >= end) return 1;
+    return (now - start) / (end - start);
+  }
+
+  String _countdownText(Map m) {
+    if (!_hasStarted(m)) return 'Not started yet';
+    final remain = _workEndOf(m) - DateTime.now().millisecondsSinceEpoch;
+    if (remain <= 0) return '00:00:00 - FINISHED';
+    final h = remain ~/ 3600000;
+    final min = (remain % 3600000) ~/ 60000;
+    final sec = (remain % 60000) ~/ 1000;
+    return '${h.toString().padLeft(2, '0')}:${min.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')} left';
+  }
+
+  String _periodText(Map m) {
+    if (!_hasStarted(m)) return 'Period: ${_durationText(m)} - Tap START WORK at client house';
+    final s = DateTime.fromMillisecondsSinceEpoch(_workStartOf(m));
+    final e = DateTime.fromMillisecondsSinceEpoch(_workEndOf(m));
+    return 'Started: ${s.day}/${s.month} ${s.hour}:${s.minute.toString().padLeft(2, '0')} -> Ends: ${e.day}/${e.month} ${e.hour}:${e.minute.toString().padLeft(2, '0')}';
+  }
+
+  Map<String, dynamic>? get _activeBusyBooking {
+    for (final o in _offers) {
+      final s = _normStatus(o);
+      if (s == 'accepted' || s == 'in_progress' || s == 'confirmed' || s == 'work_completed') {
+        if (s == 'work_completed') return o;
+        if (!_isPeriodFinished(o)) return o;
       }
     }
-    _mergeList(list);
+    return null;
   }
 
-  void _mergeList(List<Map<String, dynamic>> list) {
-    if (!mounted) return;
-    final Map<String, Map<String, dynamic>> byId = {};
-    for (final o in _offers) {
-      byId[_jobId(o)] = o;
+  bool get _isBusy => _activeBusyBooking != null;
+
+  Future<void> _updateStatus(Map o, String newStatus, {Map<String, dynamic>? extra}) async {
+    final id = (o['__id'] ?? o['bookingId'] ?? '').toString();
+    if (id.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final payload = <String, dynamic>{'status': newStatus, 'updatedAt': now};
+    if (extra != null) payload.addAll(extra);
+    try {
+      await FirebaseDatabase.instance.ref('bookings/$id').update(payload);
+    } catch (_) {}
+    try {
+      await FirebaseFirestore.instance.collection('bookings').doc(id).set(payload, SetOptions(merge: true));
+    } catch (_) {}
+    final idx = _offers.indexWhere((e) => (e['__id'] ?? '') == id);
+    if (idx >= 0) {
+      setState(() {
+        _offers[idx]['status'] = newStatus;
+        if (extra != null) _offers[idx].addAll(extra);
+      });
     }
-    for (final o in list) {
-      byId[_jobId(o)] = {...byId[_jobId(o)] ?? {}, ...o};
+    _loadAll();
+  }
+
+  Future<void> _acceptBooking(Map o) async {
+    if (_isBusy && (_activeBusyBooking?['__id'] != o['__id'])) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('You are BUSY with ${_activeBusyBooking?['__id']}. Finish it first.')));
+      return;
     }
-    final merged = byId.values.toList();
-    // Newest first
-    merged.sort((a, b) {
-      final ta = _asInt(a['createdAt'] ?? a['time'] ?? 0);
-      final tb = _asInt(b['createdAt'] ?? b['time'] ?? 0);
-      return tb.compareTo(ta);
+    await _updateStatus(o, 'accepted', extra: {'acceptedAt': DateTime.now().millisecondsSinceEpoch});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Accepted. Go to client house, then tap START WORK.')));
+  }
+
+  Future<void> _startWork(Map o) async {
+    if (_hasStarted(o)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Work already started. Timer dey run.')));
+      return;
+    }
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Start Work?'),
+        content: Text('You dey for client house now? System go start counting ${_durationText(o)} from NOW. Booking: ${o['__id']}'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not yet')),
+          ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Start Now')),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final end = now + (_durationHoursOf(o) * 3600 * 1000).toInt();
+    await _updateStatus(o, 'in_progress', extra: {
+      'workStartTime': now,
+      'workStartedAt': now,
+      'startedAt': now,
+      'workEndTime': end,
+      'endTime': end,
     });
-    setState(() {
-      _offers = merged;
-      _loading = false;
-      _loadError = '';
-    });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Work Started! Timer dey run for ${_durationText(o)}')));
   }
 
-  int _asInt(dynamic v) {
-    if (v is num) return v.toInt();
-    return int.tryParse(v?.toString() ?? '') ?? 0;
+  Future<void> _markCompleted(Map o) async {
+    if (!_hasStarted(o)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Tap START WORK first at client house.')));
+      return;
+    }
+    if (!_isPeriodFinished(o)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Period not finished. ${_countdownText(o)}')));
+      return;
+    }
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Work Completed?'),
+        content: Text('Confirm you don finish work for ${o['__id']}?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')),
+          ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Completed')),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    await _updateStatus(o, 'work_completed', extra: {'workCompletedAt': DateTime.now().millisecondsSinceEpoch, 'paymentStatus': 'awaiting_client_confirmation', 'paymentMethod': 'cash'});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Marked Completed. Waiting for client cash confirm.')));
   }
 
-  double _asDouble(dynamic v) {
-    if (v is num) return v.toDouble();
-    return double.tryParse(v?.toString() ?? '') ?? 0;
+  Future<void> _clientConfirmCash(Map o) async {
+    if (!_hasStarted(o)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Work never start yet.')));
+      return;
+    }
+    if (!_isPeriodFinished(o)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cannot confirm yet. ${_countdownText(o)}')));
+      return;
+    }
+    if (_normStatus(o) != 'work_completed') {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Nurse must mark Work Completed first.')));
+      return;
+    }
+    await _updateStatus(o, 'completed', extra: {'paymentStatus': 'paid_cash', 'paidAt': DateTime.now().millisecondsSinceEpoch, 'completedAt': DateTime.now().millisecondsSinceEpoch});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cash Confirmed. Booking Completed. Nurse FREE.')));
   }
 
-  // ===== HELPERS - JOB FIELDS =====
-  String _jobId(Map m) => (m['bookingId'] ?? m['id'] ?? m['jobId'] ?? '').toString();
-  String _clientName(Map m) => (m['clientName'] ?? m['clientFullName'] ?? m['client'] ?? 'Client').toString();
-  String _clientPhone(Map m) => (m['clientPhone'] ?? m['phone'] ?? '').toString();
-  String _clientLocation(Map m) => (m['patientLocation'] ?? m['patientLocationText'] ?? m['clientLocation'] ?? m['location'] ?? '').toString();
-  String _title(Map m) => (m['service'] ?? m['careMode'] ?? m['title'] ?? 'Home Nursing').toString();
-  String _date(Map m) {
-    final t = _asInt(m['createdAt'] ?? m['time'] ?? 0);
-    if (t == 0) return '';
-    final d = DateTime.fromMillisecondsSinceEpoch(t);
-    return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}';
+  String _clientName(Map m) {
+    for (final k in ['clientName', 'clientFullName', 'client', 'customerName', 'patientName', 'userName']) {
+      final v = m[k];
+      if (v != null && v.toString().trim().isNotEmpty && v.toString().toLowerCase() != 'client') return v.toString().trim();
+    }
+    if (m['client'] is Map) {
+      final c = Map<String, dynamic>.from(m['client'] as Map);
+      if (c['name'] != null && c['name'].toString().trim().isNotEmpty) return c['name'].toString().trim();
+    }
+    return 'Client';
   }
 
-  String _total(Map m) {
-    final cur = (m['currency'] ?? 'GHS').toString();
-    final total = _asDouble(m['totalAmount'] ?? m['total'] ?? m['amount'] ?? 0);
-    final cash = _asDouble(m['nurseCash'] ?? m['nurseCashAmount'] ?? 0);
-    if (total > 0) return '$cur ${total.toStringAsFixed(2)} (Cash: $cur ${cash.toStringAsFixed(2)})';
-    return '$cur 0.00';
+  String _clientPhoto(Map m) {
+    for (final k in ['clientPhoto', 'clientPhotoUrl', 'clientImage', 'customerPhoto', 'photoUrl']) {
+      final v = m[k];
+      if (v != null && v.toString().trim().isNotEmpty) return v.toString().trim();
+    }
+    return '';
   }
 
-  // ===== LOCATION HELPERS - FIXED FOR BOOK NURSE SAVES =====
-  // Book Nurse saves patientLat / patientLng / patientLatLng {lat,lng} - NOT lat/lng
+  String _clientPhone(Map m) {
+    for (final k in ['clientPhone', 'clientNumber', 'customerPhone', 'phone', 'phoneNumber', 'contact']) {
+      final v = m[k];
+      if (v != null && v.toString().trim().isNotEmpty && v.toString().toLowerCase() != 'n/a') return v.toString().trim();
+    }
+    return '';
+  }
+
+  String _clientLocation(Map m) {
+    for (final k in ['location', 'address', 'clientAddress', 'homeAddress', 'destination']) {
+      final v = m[k];
+      if (v != null && v.toString().trim().isNotEmpty && v.toString().toLowerCase() != 'n/a') return v.toString().trim();
+    }
+    return '';
+  }
+
   double? _latOf(Map m) {
-    for (final k in ['lat', 'latitude', 'clientLat', 'patientLat', 'patientLatitude', 'gpsLat', 'locationLat']) {
-      final d = _asDouble(m[k]);
-      if (d != 0) return d;
+    for (final k in ['lat', 'latitude', 'clientLat']) {
+      final v = m[k];
+      if (v != null) {
+        final d = double.tryParse(v.toString());
+        if (d != null && d != 0) return d;
+      }
     }
     return null;
   }
 
   double? _lngOf(Map m) {
-    for (final k in ['lng', 'lon', 'longitude', 'clientLng', 'patientLng', 'patientLongitude', 'gpsLng', 'locationLng']) {
-      final d = _asDouble(m[k]);
-      if (d != 0) return d;
+    for (final k in ['lng', 'lon', 'longitude', 'clientLng']) {
+      final v = m[k];
+      if (v != null) {
+        final d = double.tryParse(v.toString());
+        if (d != null && d != 0) return d;
+      }
     }
     return null;
   }
 
-  double? _latLngOf(Map m, bool isLat) {
-    final v = m['patientLatLng'] ?? m['clientLatLng'] ?? m['locationLatLng'];
-    if (v is Map) {
-      final d = double.tryParse((isLat ? v['lat'] : v['lng'])?.toString() ?? '');
-      if (d != null && d != 0) return d;
-    }
-    return isLat ? _latOf(m) : _lngOf(m);
-  }
-
-  bool _isAccepted(Map m) {
-    final id = _jobId(m);
-    final s = (m['status'] ?? '').toString().toLowerCase();
-    return _acceptedIds.contains(id) || s == 'accepted' || s == 'confirmed' || m['accepted'] == true;
-  }
-
-  bool _isRejected(Map m) {
-    final id = _jobId(m);
-    final s = (m['status'] ?? '').toString().toLowerCase();
-    return _rejectedIds.contains(id) || s == 'rejected' || s == 'declined' || m['rejected'] == true;
-  }
-
-  // ===== ACCEPT / REJECT =====
-  Future<void> _accept(Map m) async {
-    final id = _jobId(m);
-    if (id.isEmpty) return;
-    try {
-      await _updateBookingStatus(m, 'accepted', accepted: true);
-      if (!mounted) return;
-      setState(() {
-        _acceptedIds.add(id);
-        _rejectedIds.remove(id);
-      });
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You accepted this job. Client will be notified.')));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Accept failed: $e')));
-    }
-  }
-
-  Future<void> _reject(Map m) async {
-    final id = _jobId(m);
-    if (id.isEmpty) return;
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Reject this job?'),
-        content: const Text('If you reject, client gets full 20% CEO fee refund. Are you sure?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep Job')),
-          ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject')),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-    try {
-      await _updateBookingStatus(m, 'rejected', rejected: true);
-      if (!mounted) return;
-      setState(() {
-        _rejectedIds.add(id);
-        _acceptedIds.remove(id);
-      });
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Job rejected. Client refund will be processed.')));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Reject failed: $e')));
-    }
-  }
-
-  Future<void> _updateBookingStatus(Map m, String status, {bool accepted = false, bool rejected = false}) async {
-    final id = _jobId(m);
-    final emailKey = _clientEmailKey(m);
-    final nurseId = (m['nurseId'] ?? FirebaseAuth.instance.currentUser?.uid ?? '').toString();
-    final update = <String, dynamic>{
-      'status': status,
-      'accepted': accepted,
-      'rejected': rejected,
-      'nurseRespondedAt': DateTime.now().millisecondsSinceEpoch,
-      'updatedAt': DateTime.now().millisecondsSinceEpoch,
-    };
-    if (rejected) {
-      update['refundCeoFee'] = true;
-      update['refundStatus'] = 'pending';
-      update['refundRequestedAt'] = DateTime.now().millisecondsSinceEpoch;
-    }
-    final db = FirebaseDatabase.instance;
-    await db.ref('bookings/$id').update(update);
-    if (nurseId.isNotEmpty) {
-      await db.ref('bookingsByNurse/$nurseId/$id').update(update);
-      await db.ref('nurseBookings/$nurseId/$id').update(update);
-    }
-    if (emailKey.isNotEmpty) {
-      await db.ref('bookingsByClient/$emailKey/$id').update(update);
-      await db.ref('clientBookings/$emailKey/$id').update(update);
-    }
-    // Firestore mirror if exists
-    try {
-      await FirebaseFirestore.instance.collection('bookings').doc(id).update(update);
-    } catch (_) {}
-    try {
-      await FirebaseFirestore.instance.collection('jobOffers').doc(id).update(update);
-    } catch (_) {}
-  }
-
-  String _clientEmailKey(Map m) {
-    final email = (m['clientEmail'] ?? '').toString().trim().toLowerCase();
-    return email.replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
-  }
-
-  Future<void> _syncBooking(Map m) async {
-    // Re-sync / refresh this one booking from DB
-    final id = _jobId(m);
-    if (id.isEmpty) return;
-    try {
-      final snap = await FirebaseDatabase.instance.ref('bookings/$id').get();
-      if (snap.exists && snap.value is Map && mounted) {
-        final fresh = Map<String, dynamic>.from(snap.value as Map);
-        setState(() {
-          final idx = _offers.indexWhere((o) => _jobId(o) == id);
-          if (idx >= 0) _offers[idx] = {..._offers[idx], ...fresh};
-        });
-      }
-    } catch (_) {}
-  }
-
-  void _syncLocal(Map m, String status) {
-    final id = _jobId(m);
-    setState(() {
-      if (status == 'accepted') {
-        _acceptedIds.add(id);
-        _rejectedIds.remove(id);
-      } else {
-        _rejectedIds.add(id);
-        _acceptedIds.remove(id);
-      }
-    });
-  }
-
-  // ===== CALL CLIENT =====
-  Future<void> _callClient(Map m) async {
-    final phone = _clientPhone(m);
-    if (phone.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Client phone no dey.')));
-      return;
-    }
+  Future<void> _callClient(String phone) async {
     final uri = Uri.parse('tel:$phone');
     if (await canLaunchUrl(uri)) await launchUrl(uri);
   }
 
-  // ===== NAVIGATE - SAME LIVE MAP AS BOOK NURSE - INSIDE APP =====
-  Future<void> _navigateToClient(Map m) async {
-    final destLat = _latLngOf(m, true);
-    final destLng = _latLngOf(m, false);
-    final addr = _clientLocation(m);
-    final cName = _clientName(m);
+  Future<void> _whatsappClient(String phone) async {
+    String p = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    if (p.startsWith('0')) p = '233${p.substring(1)}';
+    final uri = Uri.parse('https://wa.me/$p');
+    if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
 
-    if (destLat == null || destLng == null) {
+  Future<void> _navigateToClient(Map m) async {
+    final lat = _latOf(m);
+    final lng = _lngOf(m);
+    final addr = _clientLocation(m);
+    Uri uri;
+    if (lat != null && lng != null) {
+      uri = Uri.parse('https://www.google.com/maps/dir/?api=1&destination=$lat,$lng&travelmode=driving');
+    } else if (addr.isNotEmpty) {
+      uri = Uri.parse('https://www.google.com/maps/dir/?api=1&destination=${Uri.encodeComponent(addr)}&travelmode=driving');
+    } else {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Client location no dey.')));
       return;
     }
+    if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
 
-    // Get nurse current GPS - this becomes "clientLat" for LiveNurseMap
-    double? nurseLat;
-    double? nurseLng;
-    try {
-      final perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) await Geolocator.requestPermission();
-      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 10));
-      nurseLat = pos.latitude;
-      nurseLng = pos.longitude;
-    } catch (_) {
-      nurseLat = destLat;
-      nurseLng = destLng;
+  List<Map> get _filtered {
+    List<Map> list;
+    if (_seg == 0) {
+      list = _offers;
+    } else if (_seg == 1) {
+      list = _offers.where((e) {
+        final s = _normStatus(e);
+        return s == 'pending' || s == 'accepted' || s == 'in_progress' || s == 'confirmed' || s == 'work_completed';
+      }).toList();
+    } else {
+      list = _offers.where((e) {
+        final s = _normStatus(e);
+        return s == 'completed' || s == 'cancelled' || s == 'done';
+      }).toList();
     }
+    if (_recent) list = list.take(10).toList();
+    if (_q.isNotEmpty) {
+      list = list.where((e) => jsonEncode(e).toLowerCase().contains(_q.toLowerCase())).toList();
+    }
+    return list;
+  }
 
-    if (!mounted) return;
-    // SAME MAP as Book Nurse - LiveNurseMap in Scaffold, no external app
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          backgroundColor: const Color(0xFF2B0718),
-          appBar: AppBar(
-            title: Text('Navigate to $cName', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
-            backgroundColor: darkPink,
-            iconTheme: const IconThemeData(color: Colors.white),
-            actions: [
-              IconButton(
-                icon: const Icon(Icons.open_in_new),
-                tooltip: 'Open in Google Maps App',
-                onPressed: () async {
-                  final uri = Uri.parse('https://www.google.com/maps/dir/?api=1&destination=$destLat,$destLng&travelmode=driving');
-                  if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
-                },
+  @override
+  Widget build(BuildContext context) {
+    final filtered = _filtered;
+    final activeCount = _offers.where((e) => ['pending', 'accepted', 'in_progress', 'confirmed', 'work_completed'].contains(_normStatus(e))).length;
+    final histCount = _offers.where((e) => ['completed', 'cancelled', 'done'].contains(_normStatus(e))).length;
+    return Scaffold(
+      backgroundColor: pinkLight,
+      appBar: AppBar(
+        backgroundColor: darkPink,
+        title: const Text('My Job Offers', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        iconTheme: const IconThemeData(color: Colors.white),
+        actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _loadAll)],
+      ),
+      body: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            color: darkPink,
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 26,
+                  backgroundColor: Colors.white24,
+                  backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null,
+                  child: ownerPhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
+                      const SizedBox(height: 2),
+                      GestureDetector(onTap: _showMyRating, child: _myRatingBadge()),
+                      Text(ownerEmail.isNotEmpty ? ownerEmail : 'Your live profile', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_isBusy)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: Colors.orange.shade100, borderRadius: BorderRadius.circular(12)),
+              child: Text('LOCKED - BUSY with ${_activeBusyBooking?['__id']} - ${_activeBusyBooking != null ? _countdownText(_activeBusyBooking!) : ''}'),
+            ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: TextField(
+              onChanged: (v) => setState(() => _q = v),
+              decoration: InputDecoration(
+                hintText: 'Search my offers...',
+                prefixIcon: const Icon(Icons.search, color: pinkPrimary),
+                filled: true,
+                fillColor: Colors.white,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                _segBtn('All', 0, _offers.length),
+                const SizedBox(width: 8),
+                _segBtn('Active', 1, activeCount),
+                const SizedBox(width: 8),
+                _segBtn('History', 2, histCount),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: filtered.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.work_off_outlined, size: 56, color: pinkPrimary),
+                        const SizedBox(height: 10),
+                        const Text('No job offers yet.', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.black)),
+                        const SizedBox(height: 12),
+                        ElevatedButton(onPressed: _loadAll, style: ElevatedButton.styleFrom(backgroundColor: pinkPrimary), child: const Text('Refresh', style: TextStyle(color: Colors.white))),
+                      ],
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: filtered.length,
+                    itemBuilder: (context, i) {
+                      return _buildCard(filtered[i]);
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _segBtn(String label, int idx, int count) {
+    final sel = _seg == idx;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => setState(() => _seg = idx),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: BoxDecoration(color: sel ? darkPink : Colors.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: pinkBorder)),
+          child: Center(child: Text('$label ($count)', style: TextStyle(color: sel ? Colors.white : Colors.black, fontWeight: FontWeight.bold))),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCard(Map o) {
+    final cName = _clientName(o);
+    final cPhoto = _clientPhoto(o);
+    final cPhone = _clientPhone(o);
+    final cLoc = _clientLocation(o);
+    final statusRaw = (o['status'] ?? 'pending').toString();
+    final status = _normStatus(o);
+    final amount = (o['amount'] ?? o['price'] ?? o['total'] ?? '').toString();
+    final started = _hasStarted(o);
+    final finished = _isPeriodFinished(o);
+    final progress = _progressOf(o);
+    return Card(
+      color: Colors.white,
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: pinkBorder)),
+      child: InkWell(
+        onTap: () => _showDetail(o),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(radius: 26, backgroundColor: pinkChip, backgroundImage: cPhoto.isNotEmpty ? NetworkImage(cPhoto) : null, child: cPhoto.isEmpty ? const Icon(Icons.person, color: darkPink) : null),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(cName == 'Client' ? 'Booking ${o['__id']}' : cName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        Text('Booking - ${o['__id'] ?? ''}', style: const TextStyle(color: Colors.black54, fontSize: 12)),
+                      ],
+                    ),
+                  ),
+                  Chip(label: Text(statusRaw.toUpperCase(), style: const TextStyle(fontSize: 10, color: Colors.white)), backgroundColor: pinkPrimary),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (cPhone.isNotEmpty) Text('Phone: $cPhone'),
+              if (cLoc.isNotEmpty) Text('Location: $cLoc'),
+              if (amount.isNotEmpty && amount != '0') Text('GHS $amount - Cash to Nurse'),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: started ? Colors.blue.shade50 : Colors.grey.shade100, borderRadius: BorderRadius.circular(10)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(started ? _countdownText(o) : 'Not Started - ${_durationText(o)}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(value: progress, backgroundColor: Colors.white, color: pinkPrimary, minHeight: 8),
+                    const SizedBox(height: 4),
+                    Text(_periodText(o), style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (status == 'pending')
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(onPressed: () => _acceptBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept', style: TextStyle(color: Colors.white))),
+                ),
+              if (status == 'accepted' || status == 'confirmed')
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(onPressed: () => _startWork(o), icon: const Icon(Icons.play_arrow), label: const Text('START WORK - I am at Client House'), style: ElevatedButton.styleFrom(backgroundColor: darkPink, foregroundColor: Colors.white)),
+                ),
+              if (status == 'in_progress')
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(onPressed: finished ? () => _markCompleted(o) : null, icon: const Icon(Icons.check_circle), label: Text(finished ? 'Work Completed' : _countdownText(o)), style: ElevatedButton.styleFrom(backgroundColor: finished ? darkPink : Colors.grey, foregroundColor: Colors.white)),
+                ),
+              if (status == 'work_completed')
+                Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(8)), child: const Text('Waiting for Client to confirm Cash Payment.', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
+              if (status == 'completed')
+                Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.teal.shade50, borderRadius: BorderRadius.circular(8)), child: const Text('COMPLETED - Cash Paid - Nurse FREE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.teal))),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showDetail(Map o) {
+    final cName = _clientName(o);
+    final cPhoto = _clientPhoto(o);
+    final cPhone = _clientPhone(o);
+    final cLoc = _clientLocation(o);
+    final status = _normStatus(o);
+    final amount = (o['amount'] ?? o['price'] ?? o['total'] ?? '').toString();
+    final started = _hasStarted(o);
+    final finished = _isPeriodFinished(o);
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(cName, style: const TextStyle(color: darkPink, fontWeight: FontWeight.bold)),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (cPhoto.isNotEmpty) Center(child: CircleAvatar(radius: 40, backgroundImage: NetworkImage(cPhoto))),
+              const SizedBox(height: 10),
+              Text('Booking ID: ${o['__id'] ?? ''}'),
+              Text('Status: ${status.toUpperCase()}'),
+              if (cPhone.isNotEmpty) Text('Client Number: $cPhone'),
+              if (cLoc.isNotEmpty) Text('Location: $cLoc'),
+              if (amount.isNotEmpty) Text('Amount: GHS $amount - Cash'),
+              const SizedBox(height: 10),
+              Text('Timer: ${_countdownText(o)}'),
+              Text(_periodText(o)),
+              Text('Duration: ${_durationText(o)}'),
+              const SizedBox(height: 14),
+              if (status == 'accepted' || status == 'confirmed')
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(onPressed: () {
+                    Navigator.pop(context);
+                    _startWork(o);
+                  }, icon: const Icon(Icons.play_arrow), label: const Text('START WORK'), style: ElevatedButton.styleFrom(backgroundColor: darkPink, foregroundColor: Colors.white)),
+                ),
+              if (status == 'in_progress')
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(onPressed: finished ? () {
+                    Navigator.pop(context);
+                    _markCompleted(o);
+                  } : null, child: Text(finished ? 'Work Completed' : 'Period Not Finished')),
+                ),
+              if (status == 'work_completed')
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(onPressed: () {
+                    Navigator.pop(context);
+                    _clientConfirmCash(o);
+                  }, style: ElevatedButton.styleFrom(backgroundColor: Colors.teal), child: Text('Client: I Have Paid Cash GHS $amount', style: const TextStyle(color: Colors.white))),
+                ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(child: ElevatedButton.icon(onPressed: cPhone.isNotEmpty ? () => _callClient(cPhone) : null, icon: const Icon(Icons.call), label: const Text('Call'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white))),
+                  const SizedBox(width: 8),
+                  Expanded(child: ElevatedButton.icon(onPressed: cPhone.isNotEmpty ? () => _whatsappClient(cPhone) : null, icon: const Icon(Icons.chat), label: const Text('WhatsApp'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF25D366), foregroundColor: Colors.white))),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(onPressed: () => _navigateToClient(o), icon: const Icon(Icons.navigation), label: const Text('Navigate to Client Home'), style: ElevatedButton.styleFrom(backgroundColor: darkPink, foregroundColor: Colors.white)),
               ),
             ],
           ),
-          body: SingleChildScrollView(
-            child: LiveNurseMap(
-              patientLat: destLat, // Client Home = destination
-              patientLng: destLng,
-              clientLat: nurseLat, // Nurse current location
-              clientLng: nurseLng,
-              searchRadiusKm: 20,
-              autoPickNearest: false, // nurse no need auto-pick another nurse
-            ),
-          ),
         ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+        ],
       ),
-    );
-  }
-
-  // ===== DETAILS SHEET =====
-  void _showDetails(Map m) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF4A0E2E),
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => DraggableScrollableSheet(
-        initialChildSize: 0.7,
-        maxChildSize: 0.95,
-        minChildSize: 0.5,
-        expand: false,
-        builder: (_, ctrl) => SingleChildScrollView(
-          controller: ctrl,
-          padding: const EdgeInsets.all(16),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(10)))),
-            const SizedBox(height: 12),
-            Text(_title(m), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
-            const SizedBox(height: 8),
-            Text('Client: ${_clientName(m)}', style: const TextStyle(color: Colors.white70)),
-            Text('Phone: ${_clientPhone(m)}', style: const TextStyle(color: Colors.white70)),
-            Text('Location: ${_clientLocation(m)}', style: const TextStyle(color: Colors.white70)),
-            Text('Patient: ${m['patientName'] ?? _clientName(m)}', style: const TextStyle(color: Colors.white70)),
-            Text('Date: ${_date(m)}', style: const TextStyle(color: Colors.white70)),
-            Text('Total: ${_total(m)}', style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.bold)),
-            Text('Start: ${m['startTime'] ?? '08:00'} - End: ${m['endTime'] ?? '17:00'}', style: const TextStyle(color: Colors.white70)),
-            Text('Care Mode: ${m['careMode'] ?? ''} x ${m['quantity'] ?? 1}', style: const TextStyle(color: Colors.white70)),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(onPressed: () => _navigateToClient(m), icon: const Icon(Icons.navigation), label: const Text('Navigate to Client Home'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B))),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(onPressed: () => _callClient(m), icon: const Icon(Icons.call), label: const Text('Call Client'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green)),
-            ),
-            const SizedBox(height: 16),
-            if (!_isAccepted(m) && !_isRejected(m))
-              Row(children: [
-                Expanded(child: ElevatedButton(onPressed: () => _accept(m), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept Job'))),
-                const SizedBox(width: 8),
-                Expanded(child: ElevatedButton(onPressed: () => _reject(m), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject Job'))),
-              ]),
-            const SizedBox(height: 20),
-          ]),
-        ),
-      ),
-    );
-  }
-
-  // ===== BUILD =====
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF2B0718),
-      appBar: AppBar(
-        title: const Text('My Job Offers', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white)),
-        backgroundColor: darkPink,
-        iconTheme: const IconThemeData(color: Colors.white),
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator(color: Colors.white))
-          : _offers.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.work_off, size: 60, color: Colors.white30),
-                      const SizedBox(height: 12),
-                      const Text('No job offers yet', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-                      const SizedBox(height: 6),
-                      const Text('When a client books you, their job will appear here.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70)),
-                      const SizedBox(height: 12),
-                      if (_loadError.isNotEmpty) Text(_loadError, style: const TextStyle(color: Colors.redAccent)),
-                    ]),
-                  ),
-                )
-              : RefreshIndicator(
-                  onRefresh: () async {
-                    _listenOffers();
-                    await Future.delayed(const Duration(seconds: 1));
-                  },
-                  child: ListView.builder(
-                    padding: const EdgeInsets.all(14),
-                    itemCount: _offers.length,
-                    itemBuilder: (context, i) {
-                      final o = _offers[i];
-                      final accepted = _isAccepted(o);
-                      final rejected = _isRejected(o);
-                      final lat = _latLngOf(o, true);
-                      final lng = _latLngOf(o, false);
-                      return GestureDetector(
-                        onTap: () => _showDetails(o),
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: accepted
-                                ? const Color(0xFF1B5E20).withOpacity(0.2)
-                                : rejected
-                                    ? Colors.red.withOpacity(0.12)
-                                    : const Color(0xFF4A0E2E),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: accepted ? Colors.green : rejected ? Colors.red : Colors.white12),
-                          ),
-                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Row(children: [
-                              Expanded(child: Text(_title(o), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15))),
-                              if (accepted)
-                                Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.green, borderRadius: BorderRadius.circular(20)), child: const Text('ACCEPTED', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)))
-                              else if (rejected)
-                                Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(20)), child: const Text('REJECTED', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)))
-                              else
-                                Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.amber, borderRadius: BorderRadius.circular(20)), child: const Text('NEW', style: TextStyle(color: Colors.black, fontSize: 10, fontWeight: FontWeight.bold))),
-                            ]),
-                            const SizedBox(height: 6),
-                            Text('Client: ${_clientName(o)}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                            Text('Location: ${_clientLocation(o)}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                            Text('Date: ${_date(o)}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                            Text('Total: ${_total(o)}', style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-                            if (lat != null && lng != null) Text('GPS: ${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)}', style: const TextStyle(color: Colors.greenAccent, fontSize: 11)),
-                            const SizedBox(height: 10),
-                            Row(children: [
-                              Expanded(
-                                child: ElevatedButton.icon(
-                                  onPressed: () => _navigateToClient(o),
-                                  icon: const Icon(Icons.navigation, size: 16),
-                                  label: const Text('Navigate to Client Home', style: TextStyle(fontSize: 12)),
-                                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 10)),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              IconButton(onPressed: () => _callClient(o), icon: const Icon(Icons.call, color: Colors.green), tooltip: 'Call Client'),
-                              IconButton(onPressed: () => _syncBooking(o), icon: const Icon(Icons.refresh, color: Colors.white70), tooltip: 'Refresh'),
-                            ]),
-                            const SizedBox(height: 8),
-                            if (!accepted && !rejected)
-                              Row(children: [
-                                Expanded(child: ElevatedButton(onPressed: () => _accept(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept'))),
-                                const SizedBox(width: 8),
-                                Expanded(child: ElevatedButton(onPressed: () => _reject(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject'))),
-                              ]),
-                            if (accepted) const Text('You accepted — client notified. Tap Navigate to go to client home.', style: TextStyle(color: Colors.greenAccent, fontSize: 12)),
-                            if (rejected) const Text('You rejected — client refund pending.', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
-                          ]),
-                        ),
-                      );
-                    },
-                  ),
-                ),
     );
   }
 }
