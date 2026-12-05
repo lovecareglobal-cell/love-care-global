@@ -19,6 +19,11 @@ import 'live_nurse_map.dart';
 /// - CEO NEVER pays nurse. 50% DELETED. Full 100% DELETED.
 /// - Saves to bookings + bookingsByClient + bookingsByNurse + nurseBookings
 /// - Nurse rejects = full 20% refund. Client cancels = CEO keeps 20%.
+/// - RATING FIX: every nurse photo shows her LIVE ratingAvg + ratingCount from nurses/ + nurseRatings.
+///   OLD BUG: card showed '${n['rating'] ?? 5}' - a fake default 5 for every nurse, and
+///   _loadNurses never merged ratingAvg. Now: _ratingOf(n) reads ratingAvg/rating/averageRating,
+///   _ratingCountOf(n) reads ratingCount, _listenLiveRatings() keeps both live, and the
+///   profile sheet + auto-picked banner show the same badge. No fake 5.
 /// - MAP FIX: No UberLiveMap embedded inside scroll (that caused double header + dark blank map).
 ///   Map only opens as full page via "System picks the nearest nurse" -> LiveNurseMap in Scaffold.
 
@@ -65,6 +70,10 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   bool _disposed = false;
   bool isPaying = false;
 
+  // LIVE ratings: nurseId -> {avg, count} from nurses/ (updated by My Bookings / rating.dart).
+  StreamSubscription<DatabaseEvent>? _ratingsSub;
+  final Map<String, Map<String, double>> _liveRatings = {};
+
   // Rates
   double hourlyRate = 50;
   double ceoRate = 50;
@@ -75,12 +84,14 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     _loadClient();
     _loadRates();
     _loadNurses();
+    _listenLiveRatings();
     _getGPS();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _ratingsSub?.cancel();
     _clientNameCtrl.dispose();
     _clientPhoneCtrl.dispose();
     _clientEmailCtrl.dispose();
@@ -100,6 +111,49 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   double _asDouble(dynamic v) {
     if (v is num) return v.toDouble();
     return double.tryParse(v?.toString() ?? '') ?? 0;
+  }
+
+  // ===== LIVE RATING - one source of truth: nurses/<id>.ratingAvg + ratingCount =====
+  double _ratingOf(Map n) {
+    final id = (n['uid'] ?? '').toString();
+    if (id.isNotEmpty && _liveRatings.containsKey(id)) return _liveRatings[id]!['avg'] ?? 0;
+    return _asDouble(n['ratingAvg'] ?? n['rating'] ?? n['averageRating'] ?? 0);
+  }
+
+  double _ratingCountOf(Map n) {
+    final id = (n['uid'] ?? '').toString();
+    if (id.isNotEmpty && _liveRatings.containsKey(id)) return _liveRatings[id]!['count'] ?? 0;
+    return _asDouble(n['ratingCount'] ?? 0);
+  }
+
+  // Badge shown beside EVERY nurse photo: stars + avg + (count). No badge if never rated.
+  Widget _ratingBadge(Map n, {double size = 12}) {
+    final avg = _ratingOf(n);
+    if (avg <= 0) return const Text('Not rated yet', style: TextStyle(color: Colors.white60, fontSize: 11));
+    final count = _ratingCountOf(n);
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      const Icon(Icons.star, color: Colors.amber, size: 14),
+      const SizedBox(width: 2),
+      Text(avg.toStringAsFixed(1), style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: size)),
+      if (count > 0) Text(' (${count.toInt()})', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+    ]);
+  }
+
+  void _listenLiveRatings() {
+    _ratingsSub = FirebaseDatabase.instance.ref('nurses').onValue.listen((e) {
+      if (e.snapshot.value is! Map) return;
+      final Map all = Map.from(e.snapshot.value as Map);
+      final Map<String, Map<String, double>> next = {};
+      all.forEach((k, v) {
+        if (v is Map) {
+          final m = _asMap(v);
+          final avg = _asDouble(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0);
+          final count = _asDouble(m['ratingCount'] ?? 0);
+          if (avg > 0 || count > 0) next[k.toString()] = {'avg': avg, 'count': count};
+        }
+      });
+      if (!_disposed && mounted) setState(() { _liveRatings.clear(); _liveRatings.addAll(next); });
+    });
   }
 
   double _haversine(double lat1, double lon1, double lat2, double lon2) {
@@ -585,6 +639,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(_autoPickedNurse!['name']?.toString() ?? 'Nurse',
                         style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                      const SizedBox(height: 2),
+                      _ratingBadge(_autoPickedNurse!),
                     Text('${_autoPickedNurse!['specialty'] ?? 'Home Nursing'} - ${_asDouble(_autoPickedNurse!['distance']).toStringAsFixed(1)} km from patient - ONLINE',
                         style: const TextStyle(color: Colors.white70, fontSize: 12)),
                   ])),
@@ -750,7 +806,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
               Container(width: 10, height: 10, decoration: const BoxDecoration(color: Colors.green, shape: BoxShape.circle)),
             ]),
             Text('${n['specialty'] ?? 'Home Nursing'} - ${_asDouble(n['distance']).toStringAsFixed(1)} km away', style: const TextStyle(color: Colors.white60, fontSize: 11)),
-            Text(' ${n['rating'] ?? 5} Verified - ONLINE', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+            Row(children: [ _ratingBadge(n), const SizedBox(width: 6), const Text('Verified - ONLINE', style: TextStyle(color: Colors.white70, fontSize: 11)) ]),
           ])),
           IconButton(icon: const Icon(Icons.play_circle_fill, color: Colors.yellow), tooltip: 'Watch Photo + Video', onPressed: () => _showNursePhotoVideoAuto(n)),
           IconButton(icon: const Icon(Icons.map, color: Colors.white70), onPressed: () => _openNurseOnMap(n)),
@@ -758,6 +814,26 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         ]),
       ),
     );
+  }
+}
+
+// Reads the same live fields as the list card. The sheet gets the nurse map from
+// the list, which already carries ratingAvg / ratingCount, so no extra fetch is needed.
+class _ProfileRatingBadge extends StatelessWidget {
+  final Map nurse;
+  const _ProfileRatingBadge({required this.nurse});
+  double _num(dynamic v) => v is num ? v.toDouble() : double.tryParse(v?.toString() ?? '') ?? 0;
+  @override
+  Widget build(BuildContext context) {
+    final avg = _num(nurse['ratingAvg'] ?? nurse['rating'] ?? nurse['averageRating'] ?? 0);
+    final count = _num(nurse['ratingCount'] ?? 0);
+    if (avg <= 0) return const Text('Not rated yet', style: TextStyle(color: Colors.white60, fontSize: 12));
+    return Row(children: [
+      const Icon(Icons.star, color: Colors.amber, size: 16),
+      const SizedBox(width: 4),
+      Text(avg.toStringAsFixed(1), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+      if (count > 0) Text(' (${count.toInt()} ratings)', style: const TextStyle(color: Colors.white60, fontSize: 12)),
+    ]);
   }
 }
 
@@ -823,6 +899,8 @@ class _AutoNurseProfileSheetState extends State<_AutoNurseProfileSheet> {
             Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(widget.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
+              const SizedBox(height: 4),
+              _ProfileRatingBadge(nurse: widget.nurse),
               Text('${widget.spec} - ${widget.distance.toStringAsFixed(1)} km from patient', style: const TextStyle(color: Colors.white70)),
               const Text('Verified - ONLINE NOW', style: TextStyle(color: Colors.greenAccent)),
             ])),
