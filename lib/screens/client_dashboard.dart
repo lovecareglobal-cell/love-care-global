@@ -2,17 +2,10 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-/// Client Dashboard - CLIENT ONLY
-/// - NEW 20/80 RULE: Client pays ONLY 20% CEO fee in app to book.
-///   Nurse cash 80% is paid CASH by client to nurse AFTER work. CEO never sends money to nurse.
-/// - 50% DELETED: 'Book Nurse 50%' button + '/book-nurse-50' route DELETED.
-/// - 'Increase Payment / Top up booking' DELETED (that was old 50% balance top-up).
-/// - Terms banner: Nurse rejects = full 20% refund. Client cancels before start = CEO keeps 20%.
-///   Client cancels after start = CEO keeps 20% + client pays nurse cash for days worked.
-/// - My Job Offer removed - na for NURSES only (kept).
+import 'live_nurse_map.dart';
 
 class ClientDashboardScreen extends StatefulWidget {
   const ClientDashboardScreen({super.key});
@@ -26,6 +19,10 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
   int myBookingsCount = 0;
   int liveNursesCount = 0;
   DateTime ghanaNow = DateTime.now().toUtc();
+  double? clientLat;
+  double? clientLng;
+  double? patientLat;
+  double? patientLng;
   bool _disposed = false;
 
   StreamSubscription<DatabaseEvent>? _bookingsSub;
@@ -39,6 +36,7 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
     _listenBookingsCountLive();
     _loadLiveNursesCount();
     _startClock();
+    _getGPS();
   }
 
   @override
@@ -127,6 +125,26 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
   }
 
   String get ghanaTime => DateFormat('EEE • MMM d, y • hh:mm:ss a').format(ghanaNow);
+
+
+  Future<void> _getGPS() async {
+    try {
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
+      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      setState(() { clientLat = pos.latitude; clientLng = pos.longitude; patientLat = pos.latitude; patientLng = pos.longitude; });
+    } catch (_) {}
+  }
+
+  Future<void> _onContinueWithNurse(Map sel) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('dashboardSelectedNurseId', (sel['id'] ?? sel['uid'] ?? '').toString());
+    await prefs.setString('dashboardSelectedNurseName', (sel['name'] ?? '').toString());
+    if (!mounted) return;
+    Navigator.pushNamed(context, '/book-nurse');
+  }
 
   Future<void> _logout() async {
     final prefs = await SharedPreferences.getInstance();
@@ -260,23 +278,73 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
     );
   }
 
-  Widget _button(String title, IconData icon, String subtitle, Color color, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
-        child: Column(
+
+  @override
+  Widget build(BuildContext context) {
+    const pink = Color(0xFFE91E63);
+    const darkPink = Color(0xFF880E4F);
+    final mapHeight = MediaQuery.of(context).size.height - 330;
+    return Scaffold(
+      backgroundColor: const Color(0xFFF5F5F5),
+      appBar: AppBar(
+        backgroundColor: pink,
+        elevation: 0,
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, color: color, size: 30),
-            const SizedBox(height: 14),
-            Text(title, style: const TextStyle(color: Colors.black, fontSize: 16, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 4),
-            Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+            Text('Hi, $clientName', style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
+            Text('$liveNursesCount ONLINE • $ghanaTime', style: const TextStyle(color: Colors.white, fontSize: 12)),
           ],
         ),
+        actions: [
+          IconButton(icon: const Icon(Icons.notifications, color: Colors.white, size: 28), onPressed: () => Navigator.pushNamed(context, '/sound-settings')),
+        ],
+      ),
+      drawer: Drawer(
+        child: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            DrawerHeader(
+              decoration: const BoxDecoration(color: pink),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CircleAvatar(radius: 28, backgroundColor: Colors.white, child: Text(clientName.isNotEmpty ? clientName[0].toUpperCase() : 'C', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: pink))),
+                  const SizedBox(height: 10),
+                  Text(clientName, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                  Text(clientPhone, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  Text('$liveNursesCount ONLINE', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                ],
+              ),
+            ),
+            ListTile(leading: const Icon(Icons.local_hospital, color: darkPink), title: const Text('Book Nurse'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/book-nurse'); }),
+            ListTile(leading: const Icon(Icons.calendar_today, color: darkPink), title: Text('My Bookings ($myBookingsCount)'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/my-bookings'); }),
+            ListTile(leading: const Icon(Icons.sos, color: Colors.red), title: const Text('SOS Emergency'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sos'); }),
+            ListTile(leading: const Icon(Icons.report_problem, color: darkPink), title: const Text('Complaint'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/client-complaint'); }),
+            ListTile(leading: const Icon(Icons.money_off, color: darkPink), title: const Text('Refund Query'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/refund-query'); }),
+            ListTile(leading: const Icon(Icons.settings, color: darkPink), title: const Text('Settings'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/client-settings'); }),
+            const Divider(),
+            ListTile(leading: const Icon(Icons.logout, color: darkPink), title: const Text('Logout'), onTap: () { Navigator.pop(context); _logout(); }),
+          ],
+        ),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: LiveNurseMap(
+              patientLat: patientLat,
+              patientLng: patientLng,
+              clientLat: clientLat,
+              clientLng: clientLng,
+              searchRadiusKm: 20,
+              autoPickNearest: true,
+              hideRoute: true,
+              mapHeight: mapHeight > 300 ? mapHeight : 360,
+              onSelect: (sel) => _onContinueWithNurse(sel),
+            ),
+          ),
+        ],
       ),
     );
   }
