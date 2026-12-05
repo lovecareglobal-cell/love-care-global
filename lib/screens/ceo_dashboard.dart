@@ -2,18 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'force_delete.dart';
 import 'sound_settings.dart'; // DIRECT - so button never falls back to Home
+import 'ceo_rating_monitor.dart'; // DIRECT - so button never falls back to Home
 
-/// CEO Dashboard - 14 Pages - + Sound Settings button - Flutter version of ceo-dashboard.html
-/// - Header: "CEO Dashboard - 14 Pages" + badge "{pending} Refunds" + badge "14 Pages" + Home -> '/home'
-/// - Info card: "CEO Control - 14 Pages"
-/// - Grid - 14 cards (13 + Sound Settings), Home Banner REMOVED (file does not exist)
+/// CEO Dashboard - 15 Pages - + Rating Monitor button - Flutter version of ceo-dashboard.html
+/// - Header: "CEO Dashboard - 15 Pages" + badge "{pending} Refunds" + badge "15 Pages" + Home -> '/home'
+/// - Info card: "CEO Control - 15 Pages"
+/// - Grid - 15 cards (14 + Rating Monitor), Home Banner REMOVED (file does not exist)
 /// - Sound Settings: card 14 + AppBar volume icon, both -> /sound-settings (see main.dart route).
+/// - Rating Monitor: card 15 -> DIRECT to ceo_rating_monitor.dart (CEORatingMonitorScreen).
+///   Direct MaterialPageRoute NEVER needs a route, so it can never go to Home.
 /// - NEW 20/80 RULE: CEO keeps ONLY 20%. Nurse cash 80% is client -> nurse CASH. CEO never pays nurse.
 ///   LIVE stats on top: CEO Kept (20%), Total Booking Value, Nurse Cash (80%), Refund Due.
 ///   Refund Due banner: tap -> /ceo-refund-management. Auto from bookings where status == rejected_by_nurse.
 ///   OLD BUG FIXED: pendingRefunds used to read 'ceoRefundManagement' (node does not exist) so always 0.
 ///   Now reads refundRequests + bookings (auto nurse-reject) + allRefundRequests.
-/// - Buttons: UNTOUCHED - same 14 pages, same order, same routes, same Force Delete / Sound Settings direct logic.
+/// - Buttons: UNTOUCHED - same 14 pages, same order, same routes, same Force Delete / Sound Settings direct logic. Only card 15 added.
 
 class CEODashboardScreen extends StatefulWidget {
   const CEODashboardScreen({super.key});
@@ -118,6 +121,7 @@ class _CEODashboardScreenState extends State<CEODashboardScreen> {
     {'num': '12', 'title': 'Bookings Progress', 'file': 'ceo-bookings-progress.html', 'desc': 'All bookings status and date time', 'route': '/ceo-bookings-progress'},
     {'num': '13', 'title': 'HR Page - GHS and USD', 'file': 'hr-page-GHS-USD.html', 'desc': 'Card Global GHS Ghana plus USD outside Ghana', 'route': '/hr-page'},
     {'num': '14', 'title': 'Sound Settings', 'file': 'sound_settings.dart', 'desc': 'Notification sounds ON / OFF', 'route': '/sound-settings'},
+    {'num': '15', 'title': 'Rating Monitor', 'file': 'ceo_rating_monitor.dart', 'desc': 'Live nurse ratings - High to Low - 5 to 1 Star groups', 'route': '/ceo-rating-monitor'},
   ];
 
   @override
@@ -125,11 +129,11 @@ class _CEODashboardScreenState extends State<CEODashboardScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFF0C0A1E),
       appBar: AppBar(
-        title: const Text('CEO Dashboard - 14 Pages', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+        title: const Text('CEO Dashboard - 15 Pages', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
         backgroundColor: const Color(0xFF1A1633),
         actions: [
           Center(child: Padding(padding: const EdgeInsets.only(right: 8), child: Chip(label: Text('$pendingRefunds Refunds', style: const TextStyle(fontSize: 10)), backgroundColor: refundDueTotal > 0 ? Colors.red : Colors.white10))),
-          const Center(child: Padding(padding: EdgeInsets.only(right: 8), child: Chip(label: Text('14 Pages', style: TextStyle(fontSize: 10, color: Color(0xFFFACC15))), backgroundColor: Color(0x14FACC15)))),
+          const Center(child: Padding(padding: EdgeInsets.only(right: 8), child: Chip(label: Text('15 Pages', style: TextStyle(fontSize: 10, color: Color(0xFFFACC15))), backgroundColor: Color(0x14FACC15)))),
           IconButton(icon: const Icon(Icons.volume_up), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SoundSettingsScreen()))),
           TextButton(onPressed: () => Navigator.pushNamed(context, '/home'), child: const Text('Home', style: TextStyle(color: Colors.white, fontSize: 11))),
         ],
@@ -145,9 +149,9 @@ class _CEODashboardScreenState extends State<CEODashboardScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('CEO Control - 14 Pages', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                  Text('CEO Control - 15 Pages', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                   SizedBox(height: 6),
-                  Text('Clean - No duplicate - Chat Room replaced with CEO Notifications - Live Monitoring removed - GHS and USD supported - No emoji - Pure English - Sound Settings added as card 14', style: TextStyle(fontSize: 11, color: Color(0xFF9A95B8))),
+                  Text('Clean - No duplicate - Chat Room replaced with CEO Notifications - Live Monitoring removed - GHS and USD supported - No emoji - Pure English - Sound Settings added as card 14 - Rating Monitor added as card 15', style: TextStyle(fontSize: 11, color: Color(0xFF9A95B8))),
                 ],
               ),
             ),
@@ -249,6 +253,12 @@ class _CEODashboardScreenState extends State<CEODashboardScreen> {
                       Navigator.push(context, MaterialPageRoute(builder: (_) => const SoundSettingsScreen()));
                       return;
                     }
+                    // Rating Monitor card 15 -> DIRECT to ceo_rating_monitor.dart
+                    // Same fix: direct route, never falls back to Home.
+                    if (p['route'] == '/ceo-rating-monitor') {
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => const CEORatingMonitorScreen()));
+                      return;
+                    }
                     Navigator.pushNamed(context, p['route']!);
                   },
                   child: Container(
@@ -256,7 +266,7 @@ class _CEODashboardScreenState extends State<CEODashboardScreen> {
                     decoration: BoxDecoration(
                       color: const Color(0xFF1A1633),
                       borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: p['num'] == '03' ? Colors.purple.withOpacity(0.25) : p['num'] == '12' ? Colors.green.withOpacity(0.2) : p['num'] == '13' ? Colors.yellow.withOpacity(0.25) : p['num'] == '11' ? Colors.red.withOpacity(0.35) : Colors.white10),
+                      border: Border.all(color: p['num'] == '03' ? Colors.purple.withOpacity(0.25) : p['num'] == '12' ? Colors.green.withOpacity(0.2) : p['num'] == '13' ? Colors.yellow.withOpacity(0.25) : p['num'] == '11' ? Colors.red.withOpacity(0.35) : p['num'] == '15' ? Colors.amber.withOpacity(0.6) : Colors.white10),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -290,12 +300,12 @@ class _CEODashboardScreenState extends State<CEODashboardScreen> {
 
   Widget _miniStat(String label, String value, Color color) => Container(
     padding: const EdgeInsets.all(10),
-    decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white10)),
+    decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(12)),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label, style: const TextStyle(fontSize: 10, color: Color(0xFF9A95B8))),
-        const SizedBox(height: 2),
+        const SizedBox(height: 4),
         Text(value, style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: color)),
       ],
     ),
