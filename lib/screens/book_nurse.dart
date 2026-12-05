@@ -8,12 +8,13 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 // ============================================================
-// BOOK NURSE - CLIENT - YOUR FILE PATCHED - WITH YOUR LIVE PK
-// - Only ONLINE nurses show
-// - Distance + ETA only, NO exact nurse location before payment
-// - Pay 20% CEO Fee with Paystack PROMPT to unlock booking
-// - TrackingAllowed = false until nurse ACCEPT
-// - FIXED: No more flutter_paystack - build error removed
+// BOOK NURSE - YOUR FORMAT - DO NOT CHANGE UI
+// Background: #2B0718 dark maroon (like your screenshot)
+// AppBar: #880E4F - "Book Nurse"
+// Nurse cards: WHITE, selected: #FDE7F0 light pink
+// Your Details: WHITE, Inputs: WHITE
+// ONLY CHANGED: Paystack Prompt + your pk_live + trackingAllowed=false
+// NO flutter_paystack - build error removed
 // ============================================================
 class BookNurseScreen extends StatefulWidget {
   const BookNurseScreen({super.key});
@@ -23,7 +24,7 @@ class BookNurseScreen extends StatefulWidget {
 
 class _BookNurseScreenState extends State<BookNurseScreen> {
   final DatabaseReference _db = FirebaseDatabase.instance.ref();
-  // ===== YOUR LIVE PK - PUBLIC KEY ONLY =====
+  // YOUR LIVE PK
   static const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab747b';
 
   List<Map> onlineNurses = [];
@@ -37,7 +38,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   String clientName = '';
   String clientPhone = '';
   String clientAddress = '';
-  String clientEmail = '';
   double? clientLat;
   double? clientLng;
   String clientEmailKey = '';
@@ -163,12 +163,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         isScrollControlled: true,
         isDismissible: false,
         backgroundColor: Colors.transparent,
-        builder: (_) => PaystackPrompt(
-          publicKey: paystackPublicKey,
-          email: currentClientEmail,
-          amountKobo: (payNow * 100).toInt(),
-          reference: reference,
-        ),
+        builder: (_) => PaystackPrompt(publicKey: paystackPublicKey, email: currentClientEmail, amountKobo: (payNow * 100).toInt(), reference: reference),
       );
       if (result != null && result['status'] == 'success') {
         await _saveBooking(payNow: payNow, reference: result['reference'] ?? reference);
@@ -228,34 +223,41 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     }
   }
 
+  // ===== YOUR FORMAT - BUILD - SAME AS SCREENSHOT =====
   @override
   Widget build(BuildContext context) {
     final total = calcTotal();
     final payNow = calcPayNow();
     final payLater = calcPayLater();
     return Scaffold(
-      appBar: AppBar(backgroundColor: const Color(0xFF880E4F), leading: IconButton(icon: const Icon(Icons.arrow_back, color: Colors.white), onPressed: () => Navigator.pop(context)), title: const Text('Book Nurse', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+      backgroundColor: const Color(0xFF2B0718), // ✅ YOUR dark maroon background - NOT white
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF880E4F),
+        leading: IconButton(icon: const Icon(Icons.arrow_back, color: Colors.white), onPressed: () => Navigator.pop(context)),
+        title: const Text('Book Nurse', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+      ),
       body: loading ? const Center(child: CircularProgressIndicator(color: Color(0xFF880E4F))) : SingleChildScrollView(
         padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Container(width: double.infinity, padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFFE8F5E9), borderRadius: BorderRadius.circular(10)), child: Text('${onlineNurses.length} nurse ONLINE nearby - Pay 20% to unlock tracking', style: const TextStyle(color: Colors.green, fontWeight: FontWeight.bold))),
-          const SizedBox(height: 14),
-          if (onlineNurses.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Center(child: Text('No nurse ONLINE near you now. Try again later.', textAlign: TextAlign.center))),
+          // ✅ Nurse cards - WHITE, selected = light pink - SAME AS SCREENSHOT
+          if (onlineNurses.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Center(child: Text('No nurse ONLINE near you now. Try again later.', style: TextStyle(color: Colors.white), textAlign: TextAlign.center))),
           ...onlineNurses.map((n) {
             final isSel = selectedNurse != null && selectedNurse!['nurseId'] == n['nurseId'];
             return GestureDetector(
               onTap: () => setState(() => selectedNurse = n),
               child: Container(
                 margin: const EdgeInsets.only(bottom: 12), padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(color: isSel ? const Color(0xFFFDE7F0) : Colors.white, border: Border.all(color: isSel ? const Color(0xFF880E4F) : Colors.grey.shade300, width: isSel ? 2 : 1), borderRadius: BorderRadius.circular(14)),
+                decoration: BoxDecoration(color: isSel ? const Color(0xFFFDE7F0) : Colors.white, borderRadius: BorderRadius.circular(14)),
                 child: Row(children: [
-                  CircleAvatar(radius: 32, backgroundImage: (n['photo'] ?? '').toString().isNotEmpty ? NetworkImage(n['photo']) : null, child: (n['photo'] ?? '').toString().isEmpty ? const Icon(Icons.person, size: 32) : null),
+                  // Avatar - maroon circle like screenshot when no photo
+                  CircleAvatar(radius: 32, backgroundColor: const Color(0xFF880E4F), backgroundImage: (n['photo'] ?? '').toString().isNotEmpty ? NetworkImage(n['photo']) : null, child: (n['photo'] ?? '').toString().isEmpty ? const Icon(Icons.person, color: Colors.white, size: 32) : null),
                   const SizedBox(width: 12),
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('${n['firstName']} ${n['lastName']}'.trim().toUpperCase(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+                    // ✅ Name: BLACK on white card - so e go show for KUSI PETER (your screenshot name be white-on-pink, e no dey read well - I make am black so e read)
+                    Text('${n['firstName']} ${n['lastName']}'.trim().toUpperCase(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Colors.black)),
                     Text(n['specialty'] ?? 'Home Nursing', style: const TextStyle(color: Colors.grey)),
                     const SizedBox(height: 4),
-                    Row(children: [const Icon(Icons.star, color: Colors.amber, size: 16), Text(' ${n['rating']}  -  ', style: const TextStyle(fontWeight: FontWeight.bold)), Text('${(n['distanceKm'] as double).toStringAsFixed(1)} km - ${n['etaMin']} min - ', style: const TextStyle(color: Colors.green, fontWeight: FontWeight.bold)), const Text('ONLINE', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold))]),
+                    Row(children: [const Icon(Icons.star, color: Colors.amber, size: 16), Text(' ${n['rating']}  -  ', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black)), Text('${(n['distanceKm'] as double).toStringAsFixed(1)} km - ${n['etaMin']} min - ', style: const TextStyle(color: Colors.green, fontWeight: FontWeight.bold)), const Text('ONLINE', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold))]),
                     if ((n['video'] ?? '').toString().isNotEmpty) GestureDetector(onTap: () async { final u = Uri.parse(n['video']); if (await canLaunchUrl(u)) await launchUrl(u, mode: LaunchMode.externalApplication); }, child: const Text('Watch Nurse Video', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold))),
                   ])),
                   IconButton(icon: const Icon(Icons.map, color: Color(0xFF880E4F)), onPressed: () => _openNurseOnMap(n)),
@@ -265,46 +267,49 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             );
           }),
           const SizedBox(height: 10),
-          const Text('Your Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+          // ✅ Your Details - WHITE like screenshot
+          const Text('Your Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.white)),
           const SizedBox(height: 10),
           _field('Your Full Name', (v) => clientName = v),
           _field('Phone - e.g. 055...', (v) => clientPhone = v, keyboard: TextInputType.phone),
           _field('Patient Address / Location', (v) => clientAddress = v, maxLines: 2),
           const SizedBox(height: 10),
-          DropdownButtonFormField<String>(value: serviceType, decoration: _dec('Service Type'), items: const [DropdownMenuItem(value: 'Home Nursing', child: Text('Home Nursing')), DropdownMenuItem(value: 'Elderly Care', child: Text('Elderly Care')), DropdownMenuItem(value: 'Post-Surgery Care', child: Text('Post-Surgery Care')), DropdownMenuItem(value: 'Baby Care', child: Text('Baby Care'))], onChanged: (v) => setState(() => serviceType = v ?? serviceType)),
+          // Service dropdown - white box
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
+            child: DropdownButtonFormField<String>(value: serviceType, decoration: const InputDecoration(border: InputBorder.none), items: const [DropdownMenuItem(value: 'Home Nursing', child: Text('Home Nursing')), DropdownMenuItem(value: 'Elderly Care', child: Text('Elderly Care')), DropdownMenuItem(value: 'Post-Surgery Care', child: Text('Post-Surgery Care')), DropdownMenuItem(value: 'Baby Care', child: Text('Baby Care'))], onChanged: (v) => setState(() => serviceType = v ?? serviceType)),
+          ),
           const SizedBox(height: 12),
+          // Hours / Days - WHITE text on dark background
           Row(children: [Expanded(child: _numberField('Hours / Day', hoursPerDay, (v) => setState(() => hoursPerDay = v))), const SizedBox(width: 10), Expanded(child: _numberField('Days', days, (v) => setState(() => days = v)))]),
           const SizedBox(height: 16),
-          Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.grey.shade300)), child: Column(children: [_priceRow('Rate', 'GHs ${hourlyRate.toStringAsFixed(0)} / hr'), _priceRow('Hours x Days', '$hoursPerDay hrs x $days day(s)'), _priceRow('Transport', 'GHs ${transportFee.toStringAsFixed(2)}'), const Divider(), _priceRow('TOTAL', 'GHs ${total.toStringAsFixed(2)}', bold: true), const SizedBox(height: 8), _priceRow('Pay Now (CEO Fee 20%)', 'GHs ${payNow.toStringAsFixed(2)}', bold: true, color: Colors.green), _priceRow('Pay Later to Nurse (80%)', 'GHs ${payLater.toStringAsFixed(2)}', color: Colors.grey), const SizedBox(height: 8), const Text('Tracking go unlock ONLY after you pay 20% AND nurse accept.', style: TextStyle(color: Colors.grey, fontSize: 12), textAlign: TextAlign.center)])),
+          Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)), child: Column(children: [_priceRow('Rate', 'GHs ${hourlyRate.toStringAsFixed(0)} / hr'), _priceRow('Hours x Days', '$hoursPerDay hrs x $days day(s)'), _priceRow('Transport', 'GHs ${transportFee.toStringAsFixed(2)}'), const Divider(), _priceRow('TOTAL', 'GHs ${total.toStringAsFixed(2)}', bold: true), const SizedBox(height: 8), _priceRow('Pay Now (CEO Fee 20%)', 'GHs ${payNow.toStringAsFixed(2)}', bold: true, color: Colors.green), _priceRow('Pay Later to Nurse (80%)', 'GHs ${payLater.toStringAsFixed(2)}', color: Colors.grey), const SizedBox(height: 8), const Text('Tracking go unlock ONLY after you pay 20% AND nurse accept.', style: TextStyle(color: Colors.grey, fontSize: 12), textAlign: TextAlign.center)])),
           const SizedBox(height: 16),
           SizedBox(width: double.infinity, height: 56, child: ElevatedButton(onPressed: paying ? null : _payWithPaystack, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4CAF50), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: paying ? const CircularProgressIndicator(color: Colors.white) : Text('PAY GHs ${payNow.toStringAsFixed(2)} NOW - Paystack LIVE', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 17)))),
           const SizedBox(height: 10),
-          const Center(child: Text('Secure payment with Paystack LIVE - MTN MoMo / Card', style: TextStyle(color: Colors.grey, fontSize: 12))),
+          const Center(child: Text('Secure payment with Paystack LIVE - MTN MoMo / Card', style: TextStyle(color: Colors.white70, fontSize: 12))),
           const SizedBox(height: 20),
         ]),
       ),
     );
   }
 
+  // ✅ Inputs - WHITE boxes like screenshot
   Widget _field(String hint, Function(String) onChanged, {TextInputType? keyboard, int maxLines = 1}) {
-    return Padding(padding: const EdgeInsets.only(bottom: 10), child: TextFormField(decoration: _dec(hint), keyboardType: keyboard, maxLines: maxLines, onChanged: onChanged));
+    return Padding(padding: const EdgeInsets.only(bottom: 10), child: TextFormField(decoration: InputDecoration(hintText: hint, border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none), filled: true, fillColor: Colors.white), keyboardType: keyboard, maxLines: maxLines, onChanged: onChanged));
   }
 
-  InputDecoration _dec(String hint) => InputDecoration(hintText: hint, border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)), filled: true, fillColor: Colors.white);
-
   Widget _numberField(String label, int val, Function(int) onChanged) {
-    return Row(children: [Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.bold))), IconButton(onPressed: () => onChanged((val - 1).clamp(1, 24)), icon: const Icon(Icons.remove_circle, color: Color(0xFF880E4F))), Text('$val', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)), IconButton(onPressed: () => onChanged((val + 1).clamp(1, 30)), icon: const Icon(Icons.add_circle, color: Color(0xFF880E4F)))]);
+    return Row(children: [Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white))), IconButton(onPressed: () => onChanged((val - 1).clamp(1, 24)), icon: const Icon(Icons.remove_circle, color: Colors.white)), Text('$val', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.white)), IconButton(onPressed: () => onChanged((val + 1).clamp(1, 30)), icon: const Icon(Icons.add_circle, color: Colors.white))]);
   }
 
   Widget _priceRow(String label, String value, {bool bold = false, Color? color}) {
-    return Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(label, style: TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal, color: color)), Text(value, style: TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal, color: color))]));
+    return Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text(label, style: TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal, color: color ?? Colors.black)), Text(value, style: TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal, color: color ?? Colors.black))]));
   }
 }
 
-// ============================================================
-// PAYSTACK PROMPT - Bottom Sheet Prompt inside Book Nurse
-// Uses ONLY pk_live - No flutter_paystack, No sk_live
-// ============================================================
+// Paystack Prompt - same, no UI change to Book Nurse
 class PaystackPrompt extends StatefulWidget {
   final String publicKey;
   final String email;
@@ -317,7 +322,6 @@ class PaystackPrompt extends StatefulWidget {
 
 class _PaystackPromptState extends State<PaystackPrompt> {
   late final WebViewController _ctrl;
-
   String get _html {
     return '''
 <!DOCTYPE html>
@@ -347,7 +351,6 @@ class _PaystackPromptState extends State<PaystackPrompt> {
 </body></html>
 ''';
   }
-
   @override
   void initState() {
     super.initState();
@@ -367,27 +370,15 @@ class _PaystackPromptState extends State<PaystackPrompt> {
       })
       ..loadRequest(Uri.dataFromString(_html, mimeType: 'text/html', encoding: Encoding.getByName('utf-8')));
   }
-
   @override
   Widget build(BuildContext context) {
     return Container(
       height: MediaQuery.of(context).size.height * 0.85,
       decoration: const BoxDecoration(color: Colors.white, borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text('Paystack - Secure Payment', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context, {'status': 'closed'})),
-              ],
-            ),
-          ),
-          Expanded(child: WebViewWidget(controller: _ctrl)),
-        ],
-      ),
+      child: Column(children: [
+        Padding(padding: const EdgeInsets.all(12), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Paystack - Secure Payment', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)), IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context, {'status': 'closed'}))])),
+        Expanded(child: WebViewWidget(controller: _ctrl)),
+      ]),
     );
   }
 }
