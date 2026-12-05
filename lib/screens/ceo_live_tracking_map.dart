@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -5,27 +6,9 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// CEO Live Tracking Map - Flutter version of ceo-live-tracking-map.html
-/// - Map: Leaflet + OpenStreetMap in HTML (center Accra 5.6037, -0.1870, zoom 11) -> Flutter: flutter_map + OSM tiles, same center/zoom
-///   Add to pubspec: flutter_map, latlong2, url_launcher
-/// - Loads: bookingPaths bookings / acceptedBookings / activeBookings / ceoBookings / ceoAcceptedBookings / bookingsFull / bookings50 / ceoBookingReceiver / allBookings
-///   Only accepted: accepted==true || isAccepted || status accepted/enRoute/arrived/inService || acceptedAt present. Merge by lastUpdate (newer wins).
-///   Nurse GPS merge: nurseLocations / nurseLiveLocations / liveNurseLocations / nurseTracking / nurses / tracking -> match by nurseId / nurse.id / nurseName, set nurseLat/nurseLng/lastUpdate
-/// - normalizeBooking: statusRaw (status/bookingStatus/trackingStatus, default accepted) -> accepted / enRoute (enroute/en_route) / arrived / inService (inservice/in_service) / completed
-///   nurseLat = nurseLat / nurse.lat / liveNurseLat ; nurseLng likewise ; clientLat = clientLat / client.lat / lat ; clientLng likewise
-///   hours default 8, bookingType default Full Payment, totalGHS/totalUSD
-/// - Distance: Haversine R=6371 (same as HTML calcDistance). ETA: calcETA 30 km/h fallback. calcSpeedETA: real speed from speedHistory (movedKm/timeH, <2km jump, <120 km/h, smoothing 0.7*old+0.3*new)
-///   distance<0.3km -> "📍 ARRIVED / CLOSE", speed>3 -> eta = distance/speed*60 min, else eta = distance/25*60 min + "*" (estimated)
-/// - Stats: "{total} Active | {accepted} Accepted | {enRoute} En Route" + Total / En Route / In Service / Active
-/// - List: search (nurseName+clientName+id) + status filter (all/accepted/enRoute/arrived/inService) + top filter (all/accepted/enRoute/arrived/inService/completed) — same as HTML renderList
-///   Card: 👩‍⚕️ nurse -> client, badge ✅ Accepted / 🚗 En Route / 📍 Arrived / 👩‍⚕️ In Service, service • hours • bookingType, ID • last GPS, distance • ETA • speed
-/// - Select: centers map on nurse (zoom 14), opens tracking info, shows selected stats "📍 Tracking: {nurse} -> {client} — GPS LIVE"
-/// - Tracking Info: Nurse LIVE GPS (lat/lng, speed, ETA, distance, last GPS, updates every 10s) + Client Location (lat/lng, distance/ETA/speed) + Call Nurse (tel:) + SOS -> /sos with {bookingId, nurseName, clientName, nurseLat, nurseLng, clientLat, clientLng, service, status, hours} + Refresh
-/// - Map markers: 👩‍⚕️ nurse (pulse) with popup (name, LIVE GPS, ID, lat/lng, speed/ETA/distance, last GPS, SOS link) + client marker + purple route line nurse->client, fitBounds when no selection
-/// - Live: attachLiveTracking — bookings / acceptedBookings / activeBookings / ceoBookings / ceoAcceptedBookings onChildChanged -> normalize, update/unshift, re-render, refresh tracking info if selected
-/// - Deep link: route args {nurseId, bookingId} from CEO Bookings Progress -> auto-select that booking (same as HTML ?nurseId=&bookingId=)
-/// - NO alert buttons — only Sound Settings.
-
+/// CEO Live Tracking Map - OSM ONLY, NO Google Map.
+/// Leaflet + OSM in HTML -> flutter_map + OSM tiles, Accra 5.6037, -0.1870, zoom 11
+/// pubspec: flutter_map, latlong2, url_launcher
 class CEOLiveTrackingMapScreen extends StatefulWidget {
   final Map<String, dynamic>? params;
   const CEOLiveTrackingMapScreen({super.key, this.params});
@@ -43,14 +26,14 @@ class _CEOLiveTrackingMapScreenState extends State<CEOLiveTrackingMapScreen> {
   final _mapCtrl = MapController();
   Map<String, Map> speedHistory = {};
   bool showSidebar = true;
+  bool _didFit = false;
+  final List<StreamSubscription<DatabaseEvent>> _subs = [];
 
   @override
   void initState() {
     super.initState();
     final args = widget.params;
-    if (args != null) {
-      if (args['bookingId'] != null) selectedBookingId = args['bookingId'].toString();
-    }
+    if (args != null && args['bookingId'] != null) selectedBookingId = args['bookingId'].toString();
     _loadAllBookings();
   }
 
@@ -58,9 +41,16 @@ class _CEOLiveTrackingMapScreenState extends State<CEOLiveTrackingMapScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final args = ModalRoute.of(context)?.settings.arguments;
-    if (args is Map && args['bookingId'] != null) {
+    if (args is Map && args['bookingId'] != null && selectedBookingId.isEmpty) {
       selectedBookingId = args['bookingId'].toString();
     }
+  }
+
+  @override
+  void dispose() {
+    for (final s in _subs) { s.cancel(); }
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   double? _calcDistance(double? lat1, double? lon1, double? lat2, double? lon2) {
@@ -111,9 +101,9 @@ class _CEOLiveTrackingMapScreenState extends State<CEOLiveTrackingMapScreen> {
     final nurseLng = (v['nurseLng'] ?? (v['nurse'] is Map ? (v['nurse'] as Map)['lng'] : null) ?? v['liveNurseLng'])?.toDouble();
     final clientLat = (v['clientLat'] ?? (v['client'] is Map ? (v['client'] as Map)['lat'] : null) ?? v['lat'])?.toDouble();
     final clientLng = (v['clientLng'] ?? (v['client'] is Map ? (v['client'] as Map)['lng'] : null) ?? v['lng'])?.toDouble();
-    final lastUpdate = (v['lastUpdate'] ?? DateTime.now().millisecondsSinceEpoch) as num;
+    final lastUpdate = (v['lastUpdate'] ?? v['updatedAt'] ?? DateTime.now().millisecondsSinceEpoch) as num;
     final live = _calcSpeedETA(id, nurseLat, nurseLng, clientLat, clientLng, lastUpdate.toInt());
-    return {'id': id, 'nurseName': v['nurseName'] ?? 'Nurse', 'nursePhone': v['nursePhone'] ?? '', 'nurseId': v['nurseId'] ?? v['nurseUid'] ?? '', 'clientName': v['clientName'] ?? 'Client', 'service': v['service'] ?? 'Nursing Care', 'bookingType': v['bookingType'] ?? 'Full Payment', 'status': status, 'nurseLat': nurseLat, 'nurseLng': nurseLng, 'clientLat': clientLat, 'clientLng': clientLng, 'distance': live['distance'], 'eta': live['eta'], 'speed': live['speed'], 'etaMin': live['etaMin'], 'hours': v['hours'] ?? '8', 'totalGHS': v['totalGHS'] ?? 0, 'totalUSD': v['totalUSD'] ?? 0, 'acceptedAt': v['acceptedAt'] ?? DateTime.now().millisecondsSinceEpoch, 'lastUpdate': lastUpdate, 'raw': v};
+    return {'id': id, 'nurseName': v['nurseName'] ?? 'Nurse', 'nursePhone': v['nursePhone'] ?? '', 'nurseId': v['nurseId'] ?? v['nurseUid'] ?? '', 'nursePhoto': v['nursePhoto'] ?? v['nurseImage'] ?? '', 'clientName': v['clientName'] ?? 'Client', 'clientPhone': v['clientPhone'] ?? '', 'service': v['service'] ?? 'Nursing Care', 'bookingType': v['bookingType'] ?? 'Full Payment', 'status': status, 'nurseLat': nurseLat, 'nurseLng': nurseLng, 'clientLat': clientLat, 'clientLng': clientLng, 'distance': live['distance'], 'eta': live['eta'], 'speed': live['speed'], 'etaMin': live['etaMin'], 'hours': v['hours'] ?? '8', 'totalGHS': v['totalGHS'] ?? 0, 'totalUSD': v['totalUSD'] ?? 0, 'acceptedAt': v['acceptedAt'] ?? DateTime.now().millisecondsSinceEpoch, 'lastUpdate': lastUpdate, 'raw': v};
   }
 
   Future<void> _loadAllBookings() async {
@@ -133,7 +123,19 @@ class _CEOLiveTrackingMapScreenState extends State<CEOLiveTrackingMapScreen> {
         });
       } catch (_) {}
     }
-    // Nurse GPS merge
+    // Nurse GPS merge - one-time + live later
+    await _mergeNurseGps(bookingMap);
+    final list = <Map>[];
+    bookingMap.forEach((id, v) { final b = _normalizeBooking(id, v); if (b != null) list.add(b); });
+    list.sort((a, b) => ((b['lastUpdate'] ?? 0) as num).compareTo((a['lastUpdate'] ?? 0) as num));
+    if (!mounted) return;
+    setState(() => activeBookings = list);
+    _attachLiveTracking();
+    _fitOnce();
+    _toast('✅ CEO Tracking: ${list.length} active — SOS → sos + GPS LIVE');
+  }
+
+  Future<void> _mergeNurseGps(Map<String, Map> bookingMap) async {
     for (final p in ['nurseLocations', 'nurseLiveLocations', 'liveNurseLocations', 'nurseTracking', 'nurses', 'tracking']) {
       try {
         final snap = await FirebaseDatabase.instance.ref(p).get();
@@ -152,38 +154,66 @@ class _CEOLiveTrackingMapScreenState extends State<CEOLiveTrackingMapScreen> {
         });
       } catch (_) {}
     }
-    final list = <Map>[];
-    bookingMap.forEach((id, v) { final b = _normalizeBooking(id, v); if (b != null) list.add(b); });
-    list.sort((a, b) => ((b['lastUpdate'] ?? 0) as num).compareTo((a['lastUpdate'] ?? 0) as num));
-    setState(() => activeBookings = list);
-    _attachLiveTracking();
-    _toast('✅ CEO Tracking: ${list.length} active — SOS → sos + GPS LIVE');
   }
 
   void _attachLiveTracking() {
+    // Cancel old to avoid duplicate
+    for (final s in _subs) { s.cancel(); } _subs.clear();
     for (final path in ['bookings', 'acceptedBookings', 'activeBookings', 'ceoBookings', 'ceoAcceptedBookings']) {
-      FirebaseDatabase.instance.ref(path).onChildChanged.listen((e) {
+      _subs.add(FirebaseDatabase.instance.ref(path).onChildChanged.listen((e) {
         if (!e.snapshot.exists) return;
         final v = Map<String, dynamic>.from(e.snapshot.value as Map);
         final nb = _normalizeBooking(e.snapshot.key!, v);
         if (nb == null) return;
         final idx = activeBookings.indexWhere((b) => b['id'] == e.snapshot.key);
+        if (!mounted) return;
         setState(() {
           if (idx >= 0) activeBookings[idx] = {...activeBookings[idx], ...nb};
           else activeBookings.insert(0, nb);
         });
-      });
+      }));
+    }
+    // ✅ LIVE nurse GPS - this is what makes dot move without Refresh
+    for (final p in ['liveNurseLocations', 'nurseLiveLocations', 'nurseLocations']) {
+      _subs.add(FirebaseDatabase.instance.ref(p).onChildChanged.listen((e) {
+        if (!e.snapshot.exists || e.snapshot.value is! Map) return;
+        final l = Map<String, dynamic>.from(e.snapshot.value as Map);
+        final lat = (l['lat'] ?? l['latitude'] ?? l['currentLat'] ?? l['liveLat'])?.toDouble();
+        final lng = (l['lng'] ?? l['longitude'] ?? l['currentLng'] ?? l['liveLng'])?.toDouble();
+        if (lat == null || lng == null) return;
+        final nurseId = e.snapshot.key!;
+        if (!mounted) return;
+        setState(() {
+          for (int i = 0; i < activeBookings.length; i++) {
+            final b = activeBookings[i];
+            if (b['nurseId'] == nurseId || (b['nurseName'] == l['nurseName'])) {
+              final nb = _normalizeBooking(b['id'], {...(b['raw'] as Map), 'nurseLat': lat, 'nurseLng': lng, 'lastUpdate': l['updatedAt'] ?? l['lastUpdate'] ?? DateTime.now().millisecondsSinceEpoch});
+              if (nb != null) activeBookings[i] = nb;
+            }
+          }
+        });
+      }));
     }
   }
 
-  void _toast(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
-
-  String _formatTime(dynamic t) {
-    if (t == null) return '';
-    final d = DateTime.fromMillisecondsSinceEpoch((t as num).toInt());
-    return '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}:${d.second.toString().padLeft(2, '0')}';
+  void _fitOnce() {
+    if (_didFit) return;
+    final pts = <LatLng>[];
+    for (final b in activeBookings) {
+      if (b['nurseLat'] != null) pts.add(LatLng(b['nurseLat'], b['nurseLng']));
+      if (b['clientLat'] != null) pts.add(LatLng(b['clientLat'], b['clientLng']));
+    }
+    if (pts.isEmpty) return;
+    _didFit = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (pts.length == 1) { _mapCtrl.move(pts.first, 14); return; }
+      final bounds = LatLngBounds.fromPoints(pts);
+      try { _mapCtrl.fitCamera(CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(60))); } catch (_) {}
+    });
   }
 
+  void _toast(String m) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m))); }
+  String _formatTime(dynamic t) { if (t == null) return ''; final d = DateTime.fromMillisecondsSinceEpoch((t as num).toInt()); return '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}:${d.second.toString().padLeft(2, '0')}'; }
   String _statusText(String s) => s == 'accepted' ? '✅ Accepted' : s == 'enRoute' ? '🚗 En Route' : s == 'arrived' ? '📍 Arrived' : s == 'inService' ? '👩‍⚕️ In Service' : s;
 
   List<Map> get filtered {
@@ -200,21 +230,25 @@ class _CEOLiveTrackingMapScreenState extends State<CEOLiveTrackingMapScreen> {
     _showTrackingInfo(b);
   }
 
+  Widget _gpsCard(String title, String body, Color c) {
+    return Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: c.withOpacity(0.12), borderRadius: BorderRadius.circular(12), border: Border.all(color: c.withOpacity(0.4))), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: TextStyle(fontWeight: FontWeight.bold, color: c, fontSize: 12)), const SizedBox(height: 4), Text(body, style: const TextStyle(fontSize: 11))]));
+  }
+
   void _showTrackingInfo(Map b) {
     showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) => SingleChildScrollView(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [CircleAvatar(child: Text((b['nurseName'] as String).isNotEmpty ? (b['nurseName'] as String)[0] : 'N')), const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${b['nurseName']} → ${b['clientName']} — GPS LIVE from My Job Offer', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)), Text('Booking ID: ${b['id']} • ${b['service']} • ${b['hours']}h', style: const TextStyle(color: Colors.white60, fontSize: 11))])), IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context))]),
       const SizedBox(height: 10),
-      Row(children: [Expanded(child: _gpsCard('👩‍⚕️ Nurse LIVE GPS', b['nurseLat'] != null ? '📍 ${b['nurseLat'].toStringAsFixed(5)}, ${b['nurseLng'].toStringAsFixed(5)}\n🏍️ ${b['speed'] ?? 0} km/h • ⏱️ ${b['eta']} • 📏 ${b['distance'] != null ? (b['distance'] as double).toStringAsFixed(1) + ' km' : ''}\n🕒 ${_formatTime(b['lastUpdate'])}\n🛰️ Updates every 10 seconds' : 'Waiting for GPS...', Colors.green)), const SizedBox(width: 8), Expanded(child: _gpsCard('👤 Client Location', b['clientLat'] != null ? '📍 ${b['clientLat'].toStringAsFixed(5)}, ${b['clientLng'].toStringAsFixed(5)}\n📏 ${b['distance'] != null ? (b['distance'] as double).toStringAsFixed(2).toString() + ' km' : ''} • ⏱️ ETA ${b['eta']} • 🏍️ ${b['speed'] ?? 0} km/h' : 'No client location', Colors.blue))]),
-      const SizedBox(height: 10),
-      Wrap(spacing: 8, children: [
-        if ((b['nursePhone'] as String).isNotEmpty) ElevatedButton(onPressed: () => launchUrl(Uri.parse('tel:${b['nursePhone']}')), child: const Text('📞 Call Nurse')),
-        ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.red), onPressed: () { Navigator.pop(context); Navigator.pushNamed(context, '/sos', arguments: {'bookingId': b['id'], 'nurseName': b['nurseName'], 'clientName': b['clientName'], 'nurseLat': b['nurseLat'], 'nurseLng': b['nurseLng'], 'clientLat': b['clientLat'], 'clientLng': b['clientLng'], 'service': b['service'], 'status': b['status'], 'hours': b['hours']}); }, child: const Text('🚨 SOS → SOS')),
-        OutlinedButton(onPressed: () { Navigator.pop(context); _loadAllBookings(); }, child: const Text('🔄 Refresh')),
+      Row(children: [Expanded(child: _gpsCard('👩‍⚕️ Nurse LIVE GPS', b['nurseLat'] != null ? '📍 ${b['nurseLat'].toStringAsFixed(5)}, ${b['nurseLng'].toStringAsFixed(5)}\n🏍️ ${b['speed'] ?? 0} km/h • ⏱️ ${b['eta']} • 📏 ${b['distance'] != null ? (b['distance'] as double).toStringAsFixed(1) + ' km' : ''}\n🕒 ${_formatTime(b['lastUpdate'])}\n🛰️ Updates every 10 seconds' : 'Waiting for GPS...', Colors.green)), const SizedBox(width: 8), Expanded(child: _gpsCard('👤 Client Location', b['clientLat'] != null ? '📍 ${b['clientLat'].toStringAsFixed(5)}, ${b['clientLng'].toStringAsFixed(5)}\n📏 ${b['distance'] != null ? (b['distance'] as double).toStringAsFixed(1) + ' km' : ''} • ⏱️ ${b['eta']}' : 'No client location', Colors.blue))]),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(child: ElevatedButton.icon(onPressed: () async { final uri = Uri.parse('tel:${b['nursePhone']}'); if (await canLaunchUrl(uri)) await launchUrl(uri); }, icon: const Icon(Icons.call), label: const Text('Call Nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green))),
+        const SizedBox(width: 8),
+        Expanded(child: ElevatedButton(onPressed: () { Navigator.pop(context); Navigator.pushNamed(context, '/sos', arguments: {'bookingId': b['id'], 'nurseName': b['nurseName'], 'clientName': b['clientName'], 'nurseLat': b['nurseLat'], 'nurseLng': b['nurseLng'], 'clientLat': b['clientLat'], 'clientLng': b['clientLng'], 'service': b['service'], 'status': b['status'], 'hours': b['hours']}); }, style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('🚨 SOS'))),
       ]),
+      const SizedBox(height: 8),
+      SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () { Navigator.pop(context); _loadAllBookings(); }, child: const Text('🔄 Refresh'))),
     ])));
   }
-
-  Widget _gpsCard(String title, String body, Color c) => Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: c.withOpacity(0.08), border: Border.all(color: c.withOpacity(0.3)), borderRadius: BorderRadius.circular(10)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: TextStyle(fontWeight: FontWeight.bold, color: c, fontSize: 11)), const SizedBox(height: 4), Text(body, style: const TextStyle(fontSize: 11))]));
 
   @override
   Widget build(BuildContext context) {
@@ -225,10 +259,13 @@ class _CEOLiveTrackingMapScreenState extends State<CEOLiveTrackingMapScreen> {
     final selected = activeBookings.firstWhere((b) => b['id'] == selectedBookingId, orElse: () => {});
     final markers = <Marker>[];
     final polylinePoints = <LatLng>[];
-    for (final b in activeBookings) {
-      if (b['nurseLat'] != null && b['nurseLng'] != null) markers.add(Marker(point: LatLng(b['nurseLat'], b['nurseLng']), width: 44, height: 44, child: GestureDetector(onTap: () => _selectBooking(b), child: const Stack(alignment: Alignment.center, children: [CircleAvatar(radius: 22, backgroundColor: Colors.purple, child: Text('👩‍⚕️', style: TextStyle(fontSize: 20))), Positioned(bottom: 0, right: 0, child: CircleAvatar(radius: 6, backgroundColor: Colors.green))]))));
+    // ✅ Only selected booking gets purple line
+    if (selected.isNotEmpty && selected['nurseLat'] != null && selected['clientLat'] != null) {
+      polylinePoints.addAll([LatLng(selected['nurseLat'], selected['nurseLng']), LatLng(selected['clientLat'], selected['clientLng'])]);
+    }
+    for (final b in filtered) {
+      if (b['nurseLat'] != null && b['nurseLng'] != null) markers.add(Marker(point: LatLng(b['nurseLat'], b['nurseLng']), width: 44, height: 44, child: GestureDetector(onTap: () => _selectBooking(b), child: Stack(alignment: Alignment.center, children: [CircleAvatar(radius: 22, backgroundColor: b['id'] == selectedBookingId ? Colors.purple : const Color(0xFFD81B60), child: Text((b['nurseName'] as String).isNotEmpty ? (b['nurseName'] as String)[0] : 'N', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), Positioned(bottom: 0, right: 0, child: CircleAvatar(radius: 6, backgroundColor: Colors.green))]))));
       if (b['clientLat'] != null && b['clientLng'] != null) markers.add(Marker(point: LatLng(b['clientLat'], b['clientLng']), width: 36, height: 36, child: const Icon(Icons.person_pin_circle, color: Colors.blue, size: 36)));
-      if (b['nurseLat'] != null && b['nurseLng'] != null && b['clientLat'] != null && b['clientLng'] != null) polylinePoints.addAll([LatLng(b['nurseLat'], b['nurseLng']), LatLng(b['clientLat'], b['clientLng'])]);
     }
     return Scaffold(
       backgroundColor: const Color(0xFF0E0A1C),
@@ -241,23 +278,34 @@ class _CEOLiveTrackingMapScreenState extends State<CEOLiveTrackingMapScreen> {
           const SizedBox(width: 8),
           ElevatedButton(onPressed: _loadAllBookings, child: const Text('🔄 Refresh')),
         ])),
-        if (selected.isNotEmpty) Container(width: double.infinity, padding: const EdgeInsets.all(10), color: Colors.purple.withOpacity(0.15), child: Text('📍 Tracking: ${selected['nurseName']} → ${selected['clientName']} — GPS LIVE\nStatus: ${selected['status']} • ${selected['distance'] != null ? (selected['distance'] as double).toStringAsFixed(1) + ' km • ⏱️ ' + selected['eta'].toString() + ' • 🏍️ ' + (selected['speed'] ?? 0).toString() + ' km/h' : ''}\nLast GPS: ${_formatTime(selected['lastUpdate'])}', style: const TextStyle(fontSize: 11))),
+        if (selected.isNotEmpty) Container(width: double.infinity, padding: const EdgeInsets.all(10), color: Colors.purple.withOpacity(0.15), child: Text('📍 Tracking: ${selected['nurseName']} → ${selected['clientName']} — GPS LIVE\nStatus: ${selected['status']} • ${selected['distance'] != null ? (selected['distance'] as double).toStringAsFixed(1) + ' km • ⏱️ ' + selected['eta'].toString() + ' • 🏍️ ' + selected['speed'].toString() + ' km/h' : ''}\nLast GPS: ${_formatTime(selected['lastUpdate'])}', style: const TextStyle(fontSize: 12))),
+        // Top filter chips
+        SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: [
+          const SizedBox(width: 10),
+          _topChip('All ($total)', 'all'), _topChip('Accepted ($accepted)', 'accepted'), _topChip('En Route ($enRoute)', 'enRoute'), _topChip('In Service ($inService)', 'inService'),
+        ])),
+        const SizedBox(height: 6),
         Expanded(child: Row(children: [
-          if (showSidebar) SizedBox(width: 340, child: Column(children: [
-            Padding(padding: const EdgeInsets.all(10), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Active: $total • En Route: $enRoute • In Service: $inService', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)), TextButton(onPressed: _loadAllBookings, child: const Text('Refresh'))])),
-            Expanded(child: filtered.isEmpty ? const Center(child: Text('No active bookings after accept\nWhen client accepts booking, nurse appears here with LIVE GPS', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, fontSize: 12))) : ListView.builder(itemCount: filtered.length, itemBuilder: (_, i) { final b = filtered[i]; return InkWell(onTap: () => _selectBooking(b), child: Container(margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: b['id'] == selectedBookingId ? Colors.purple.withOpacity(0.2) : const Color(0xFF1A1633), borderRadius: BorderRadius.circular(14), border: Border.all(color: b['id'] == selectedBookingId ? Colors.purple : Colors.white10)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text('👩‍⚕️ ${b['nurseName']} → ${b['clientName']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold))), Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.green.withOpacity(0.15), borderRadius: BorderRadius.circular(999)), child: Text(_statusText(b['status']), style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)))]), const SizedBox(height: 4), Text('${b['service']} • ${b['hours']}h • ${b['bookingType']}', style: const TextStyle(color: Colors.white60, fontSize: 11)), Text('ID: ${b['id'].toString().substring(0, b['id'].toString().length > 8 ? 8 : b['id'].toString().length)} • 🕒 ${_formatTime(b['lastUpdate'])}', style: const TextStyle(color: Colors.white60, fontSize: 10)), if (b['distance'] != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text('📏 ${(b['distance'] as double).toStringAsFixed(1)} km • ⏱️ ${b['eta']} • 🏍️ ${b['speed'] ?? 0} km/h', style: const TextStyle(fontSize: 11)))]))); })),
-          ])),
+          if (showSidebar) SizedBox(width: 300, child: ListView.builder(itemCount: filtered.length, itemBuilder: (_, i) {
+            final b = filtered[i];
+            return Card(color: b['id'] == selectedBookingId ? Colors.purple.withOpacity(0.2) : null, child: ListTile(leading: CircleAvatar(child: Text((b['nurseName'] as String).isNotEmpty ? (b['nurseName'] as String)[0] : 'N')), title: Text('👩‍⚕️ ${b['nurseName']} → ${b['clientName']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)), subtitle: Text('${_statusText(b['status'])}\n${b['service']} • ${b['hours']}h • ${b['bookingType']}\nID: ${b['id']} • Last GPS: ${_formatTime(b['lastUpdate'])}\n${b['distance'] != null ? (b['distance'] as double).toStringAsFixed(1) + ' km • ' + b['eta'].toString() + ' • ' + b['speed'].toString() + ' km/h' : ''}', style: const TextStyle(fontSize: 11)), isThreeLine: true, onTap: () => _selectBooking(b)));
+          })),
           Expanded(child: FlutterMap(
             mapController: _mapCtrl,
-            options: MapOptions(initialCenter: const LatLng(5.6037, -0.1870), initialZoom: 11),
+            options: const MapOptions(initialCenter: LatLng(5.6037, -0.1870), initialZoom: 11, maxZoom: 18, minZoom: 5),
             children: [
-              TileLayer(urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', userAgentPackageName: 'com.lovecareglobal.app'),
-              PolylineLayer(polylines: [Polyline(points: polylinePoints, color: Colors.purple, strokeWidth: 3)]),
+              TileLayer(urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', userAgentPackageName: 'com.lcg.app'),
+              if (polylinePoints.length == 2) PolylineLayer(polylines: [Polyline(points: polylinePoints, color: Colors.purple, strokeWidth: 4)]),
               MarkerLayer(markers: markers),
             ],
           )),
         ])),
       ]),
     );
+  }
+
+  Widget _topChip(String label, String val) {
+    final sel = currentFilter == val;
+    return GestureDetector(onTap: () => setState(() => currentFilter = val), child: Container(margin: const EdgeInsets.only(right: 8, bottom: 6), padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), decoration: BoxDecoration(color: sel ? const Color(0xFFD81B60) : Colors.transparent, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.white54)), child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold))));
   }
 }
