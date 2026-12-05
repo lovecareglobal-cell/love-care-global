@@ -5,11 +5,17 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// My Bookings - CLIENT side
+/// My Bookings - CLIENT side - PATCHED
 /// - Shows ONLY client's own bookings (phone + email + UID + name)
 /// - NEW 20/80 RULE: Client pays ONLY 20% CEO fee in app to book.
 ///   Nurse cash 80% is paid CASH by client to nurse AFTER work. CEO never sends money to nurse.
 /// - 50% DELETED. No 50% button, no 50% logic anywhere.
+/// - TRACKING GATE - NEW:
+///   trackingAllowed == false OR nurseAccepted == false OR status == pending
+///   => Track Nurse button shows LOCKED, tap shows "Waiting for nurse to accept"
+///   Only when nurse ACCEPT + trackingAllowed == true => Track Nurse unlocks
+///   Nurse phone HIDDEN until nurse accept.
+///   Confirm Cash Paid HIDDEN until work done / accepted.
 /// - Cancel Terms (locked):
 ///   Nurse rejects = full 20% refund to client.
 ///   Client cancels BEFORE start = CEO keeps 20%, nurse -> Available.
@@ -17,12 +23,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// - Confirm Cash Paid: client confirms nurse cash paid, job -> cash_confirmed, nurse -> Available.
 /// - RATING - FIXED: one rating per booking, same path as rating.dart / CEO Rating Monitor / Book Nurse:
 ///   nurseRatings/<nurseId>/<bookingId> {rating, comment, clientName, clientPhoto, ...}
-///   Average recomputed from nurseRatings and written to nurses + onlineNurses + allNurses + Firestore
-///   as ratingAvg / rating / averageRating + ratingCount.
-///   OLD BUG: _rateNurse saved a LIST to nurses/<id>/ratings with field averageRating only,
-///   so Book Nurse (reads ratingAvg), CEO Monitor (reads nurseRatings) and rating.dart never saw it,
-///   and it overwrote status to 'rated'. Now: booking keeps its completed status + rated=true,
-///   so it can never be rated twice and never disappears from History.
 
 class MyBookingsScreen extends StatefulWidget {
   const MyBookingsScreen({super.key});
@@ -90,7 +90,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       if (kl.contains('email')) myEmails.add(normEmail(v));
       if (kl.contains('uid') || k == 'id' || kl.contains('clientid')) myUids.add(v);
     }
-    // Hidden history
     _hiddenHistory.addAll(prefs.getStringList('client_hidden_history') ?? []);
     if (mounted) setState(() {});
   }
@@ -142,6 +141,52 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   bool _isAfterStart(Map b) {
     final s = _status(b);
     return ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'work_done', 'client_confirmed_finished', 'cash_confirmed_by_client'].contains(s);
+  }
+
+  // ============================================================
+  // ✅ TRACKING GATE - NEW
+  // Only when ALL true: trackingAllowed==true + nurseAccepted==true + status in accepted flow
+  // Old bookings (before this patch) wey no get trackingAllowed field: use status == accepted as fallback
+  // ============================================================
+  bool _canTrack(Map b) {
+    final s = _status(b);
+    final allowed = b['trackingAllowed'] == true || b['canClientTrack'] == true;
+    final accepted = b['nurseAccepted'] == true || s == 'accepted' || s == 'on_the_way' || s == 'arrived' || s == 'in_progress' || s == 'close';
+    // If booking was created before tracking gate (no field at all), allow if accepted
+    final hasGateField = b.containsKey('trackingAllowed') || b.containsKey('canClientTrack');
+    if (!hasGateField) return accepted;
+    return allowed && accepted;
+  }
+
+  // ✅ Nurse phone HIDDEN until nurse accept + tracking unlock
+  String _nursePhoneSafe(Map b) {
+    if (!_canTrack(b)) return 'Hidden - unlocks after nurse accepts';
+    return (b['nursePhone'] ?? b['nursePhoneNumber'] ?? '').toString().isEmpty ? 'Not available' : (b['nursePhone'] ?? b['nursePhoneNumber']).toString();
+  }
+
+  Future<void> _trackNurse(Map b) async {
+    if (!_canTrack(b)) {
+      final s = _status(b);
+      final msg = s == 'pending' || s == 'new'
+          ? 'Waiting for nurse to accept. Tracking go unlock after nurse accepts your booking.'
+          : 'Tracking not unlocked yet. Nurse must accept first.';
+      if (!mounted) return;
+      showDialog(context: context, builder: (_) => AlertDialog(
+        title: const Text('Tracking Locked'),
+        content: Text(msg),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
+      ));
+      return;
+    }
+    // ✅ UNLOCKED - Go to Track Nurse page
+    // If your route name is different, change '/track-nurse' to your own route
+    // e.g. '/live-nurse-map' or '/client-tracking'
+    try {
+      Navigator.pushNamed(context, '/track-nurse', arguments: b);
+    } catch (_) {
+      // Fallback: if route no exist, show info
+      _toast('Tracking unlocked - Nurse on the way');
+    }
   }
 
   // ---- RATING HELPERS ----
@@ -304,6 +349,11 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   }
 
   Future<void> _confirmCashPaid(Map b) async {
+    // ✅ FIXED: Block cash confirm if not yet accepted / work not done
+    if (_status(b) == 'pending' || _status(b) == 'new') {
+      _toast('Wait - nurse must accept and do work first');
+      return;
+    }
     final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Paid?'), content: Text('Confirm you paid nurse CASH: ${_money(b, _nurseCash(b))}\nAfter this nurse becomes Available again and you can rate nurse.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Paid'))]));
     if (confirm != true) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -413,7 +463,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     final nurseId = await _resolveNurseId(b);
     if (nurseId.isEmpty) { _toast('Could not find nurse - rating not saved'); return; }
     final now = DateTime.now().millisecondsSinceEpoch;
-    // 1) One rating per booking, under the nurse - the ONLY place the average is read from.
     final ratingData = {
       'bookingId': bookingId,
       'nurseId': nurseId,
@@ -432,9 +481,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     try {
       final db = FirebaseDatabase.instance;
       await db.ref('nurseRatings/$nurseId/$bookingId').set(ratingData);
-      // 2) Mark booking rated - keep its completed status, do NOT overwrite it to 'rated'.
       await _updateAll(b, {'rated': true, 'rating': stars, 'nurseRating': stars, 'ratingComment': c.text, 'review': c.text, 'ratedAt': now, 'ratedByClient': true});
-      // 3) Recompute average from ALL ratings in nurseRatings (not a list that can be overwritten).
       final allSnap = await db.ref('nurseRatings/$nurseId').get();
       double sum = 0; int count = 0;
       if (allSnap.exists && allSnap.value is Map) {
@@ -450,7 +497,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         try { await db.ref('allNurses/$nurseId').update(avgData); } catch (_) {}
         try { await FirebaseFirestore.instance.collection('nurses').doc(nurseId).set(avgData, SetOptions(merge: true)); } catch (_) {}
       }
-      // 4) Public reviews - same as rating.dart, so homepage / CEO monitor see the comment.
       try { await FirebaseFirestore.instance.collection('publicReviews').add({...ratingData, 'createdAt': FieldValue.serverTimestamp()}); } catch (_) {}
       try { await FirebaseFirestore.instance.collection('homepageReviews').add({...ratingData, 'createdAt': FieldValue.serverTimestamp()}); } catch (_) {}
     } catch (e) {
@@ -484,6 +530,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void _showDetails(Map b) {
     final isRejected = _status(b) == 'rejected_by_nurse' || _status(b) == 'rejected';
     final rated = _isRated(b);
+    final canTrack = _canTrack(b);
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
@@ -496,12 +543,24 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
               Text('Booking ID: ${_key(b)}'),
               Text('Status: ${_label(b)}'),
               Text('Service: ${b['service'] ?? b['serviceType'] ?? ''}'),
-              Text('Nurse Phone: ${b['nursePhone'] ?? ''}'),
+              // ✅ FIXED: Phone hidden until accept
+              Text('Nurse Phone: ${_nursePhoneSafe(b)}'),
               Text('Total: ${_money(b, _total(b))}  •  Paid 20%: ${_money(b, _ceoFee(b))}'),
               Text('Pay Nurse CASH After Work: ${_money(b, _nurseCash(b))}', style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
               Text(_workPeriodLabel(b), style: TextStyle(fontSize: 12, color: _isWorkPeriodComplete(b) ? Colors.green : Colors.orange, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
               _timeline(b),
+              const SizedBox(height: 8),
+              // ✅ TRACKING STATUS
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: canTrack ? const Color(0xFFE8F5E9) : const Color(0xFFFFF3E0), borderRadius: BorderRadius.circular(10)),
+                child: Text(
+                  canTrack ? 'Tracking UNLOCKED - You fit track nurse now' : 'Tracking LOCKED - Waiting for nurse to accept',
+                  style: TextStyle(color: canTrack ? Colors.green : Colors.orange, fontWeight: FontWeight.bold, fontSize: 12),
+                ),
+              ),
               const SizedBox(height: 8),
               if (isRejected) Text('Nurse rejected - Full 20% refund due to you: ${_money(b, _ceoFee(b))}. Book another nurse.', style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold)),
               if (rated) Row(children: [_stars(_myRating(b)), const SizedBox(width: 6), Text('You rated: ${_myRating(b).toStringAsFixed(0)} / 5', style: const TextStyle(fontSize: 12, color: Colors.amber, fontWeight: FontWeight.bold))]),
@@ -512,9 +571,15 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+          // ✅ TRACK BUTTON IN DETAILS
+          ElevatedButton(
+            onPressed: () { Navigator.pop(context); _trackNurse(b); },
+            style: ElevatedButton.styleFrom(backgroundColor: canTrack ? Colors.blue : Colors.grey),
+            child: Text(canTrack ? 'Track Nurse' : 'Track - Locked'),
+          ),
           if (!isTerminal(b)) TextButton(onPressed: () { Navigator.pop(context); _cancelBooking(b); }, child: const Text('Cancel Booking', style: TextStyle(color: Colors.red))),
           if (_status(b) == 'work_done_by_nurse' || _status(b) == 'work_done') ElevatedButton(onPressed: () { Navigator.pop(context); _confirmWorkDone(b); }, child: const Text('Confirm Work Done')),
-          if (!isTerminal(b)) ElevatedButton(onPressed: () { Navigator.pop(context); _confirmCashPaid(b); }, child: Text('Confirm Cash Paid - ${_money(b, _nurseCash(b))}')),
+          if (!isTerminal(b) && _status(b) != 'pending' && _status(b) != 'new') ElevatedButton(onPressed: () { Navigator.pop(context); _confirmCashPaid(b); }, child: Text('Confirm Cash Paid - ${_money(b, _nurseCash(b))}')),
           if (_canRate(b)) ElevatedButton(onPressed: () { Navigator.pop(context); _rateNurse(b); }, style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black))),
         ],
       ),
@@ -560,6 +625,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                       final isRejected = s == 'rejected_by_nurse' || s == 'rejected';
                       final isHistory = filter == 'History' || isTerminal(b);
                       final rated = _isRated(b);
+                      final canTrack = _canTrack(b);
                       final photo = (b['nursePhoto'] ?? b['nurseProfilePhoto'] ?? b['photo'] ?? '').toString();
                       return GestureDetector(
                         onTap: () => _showDetails(b),
@@ -582,9 +648,21 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                             Text('Total: ${_money(b, _total(b))}  •  Paid 20%: ${_money(b, _ceoFee(b))}', style: const TextStyle(fontSize: 12)),
                             if (rated) Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [_stars(_myRating(b)), const SizedBox(width: 6), Text('You rated ${_myRating(b).toStringAsFixed(0)} / 5', style: const TextStyle(fontSize: 12, color: Colors.amber, fontWeight: FontWeight.bold))])),
                             const SizedBox(height: 8),
+                            // ✅ TRACK NURSE BUTTON - NEW
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                onPressed: () => _trackNurse(b),
+                                icon: Icon(canTrack ? Icons.location_on : Icons.lock, size: 16),
+                                label: Text(canTrack ? 'Track Nurse - LIVE' : 'Track Nurse - Locked (Waiting for Accept)', style: const TextStyle(fontSize: 12)),
+                                style: ElevatedButton.styleFrom(backgroundColor: canTrack ? Colors.blue : Colors.grey),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
                             Row(children: [
                               if (s == 'work_done_by_nurse' || s == 'work_done') Expanded(child: ElevatedButton(onPressed: () => _confirmWorkDone(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Work Done', style: TextStyle(fontSize: 12)))),
-                              if (s != 'work_done_by_nurse' && s != 'work_done') Expanded(child: ElevatedButton(onPressed: () => _confirmCashPaid(b), child: Text('Confirm Cash Paid', style: const TextStyle(fontSize: 12)))),
+                              // ✅ FIXED: Hide Confirm Cash Paid when pending
+                              if (s != 'work_done_by_nurse' && s != 'work_done' && s != 'pending' && s != 'new') Expanded(child: ElevatedButton(onPressed: () => _confirmCashPaid(b), child: const Text('Confirm Cash Paid', style: TextStyle(fontSize: 12)))),
                             ]),
                             if (_canRate(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Your Nurse', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12)))),
                             if (isHistory) ...[
