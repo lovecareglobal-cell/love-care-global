@@ -210,7 +210,7 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
       final snap = await FirebaseDatabase.instance.ref('nurseRatings/$uid').get();
       if (snap.exists && snap.value is Map) {
         (snap.value as Map).forEach((_, v) { if (v is Map) reviews.add(Map<String, dynamic>.from(v)); });
-        reviews.sort((a, b) => (b['createdAt'] ?? b['timestamp'] ?? 0).toString().compareTo((a['createdAt'] ?? a['timestamp'] ?? 0).toString());
+        reviews.sort((a, b) => (b['createdAt'] ?? b['timestamp'] ?? 0).toString().compareTo((a['createdAt'] ?? a['timestamp'] ?? 0).toString()));
       }
     } catch (_) {}
     if (!mounted) return;
