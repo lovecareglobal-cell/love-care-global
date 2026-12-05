@@ -271,7 +271,6 @@ class _ClientLoginPageState extends State<ClientLoginPage> {
           const Icon(Icons.phone_android, size: 60, color: Colors.purple),
           const SizedBox(height: 10),
           const Text('Login with Phone Number', textAlign: TextAlign.center, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-          const Text('Enter phone you registered with + your password.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey)),
           const SizedBox(height: 20),
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Expanded(
