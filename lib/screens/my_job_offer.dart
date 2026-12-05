@@ -33,9 +33,6 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
   static const Color pinkBorder = Color(0xFFF48FB1);
 
   String ownerName = '';
-  // LIVE rating for THIS nurse (the logged-in nurse), from nurses/<uid>.ratingAvg + ratingCount.
-  // Updated by _applyOwner, which already listens to nurses/<uid> in Realtime DB + Firestore,
-  // so a new client rating appears beside her photo here instantly, no refresh.
   double ownerRatingAvg = 0;
   int ownerRatingCount = 0;
   String ownerPhoto = '';
@@ -148,29 +145,16 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
   void _applyOwner(Map d) {
     final n = _pickName(d);
     final pp = _pickPhoto(d);
-    // Rating: same fields Book Nurse + CEO monitor read. Never a fake 5 - 0 = not rated yet.
     final avg = double.tryParse((d['ratingAvg'] ?? d['rating'] ?? d['averageRating'] ?? 0).toString()) ?? 0;
     final cnt = int.tryParse((d['ratingCount'] ?? 0).toString()) ?? 0;
     if (avg > 0 || cnt > 0) { ownerRatingAvg = avg; ownerRatingCount = cnt; }
     final em = (d['email'] ?? '').toString();
     final ph = (d['phone'] ?? d['phoneNumber'] ?? '').toString();
     bool changed = false;
-    if (n.isNotEmpty && n != ownerName) {
-      ownerName = n;
-      changed = true;
-    }
-    if (pp.isNotEmpty && pp != ownerPhoto) {
-      ownerPhoto = pp;
-      changed = true;
-    }
-    if (em.isNotEmpty && em != ownerEmail) {
-      ownerEmail = em;
-      changed = true;
-    }
-    if (ph.isNotEmpty && ph != ownerPhone) {
-      ownerPhone = ph;
-      changed = true;
-    }
+    if (n.isNotEmpty && n != ownerName) { ownerName = n; changed = true; }
+    if (pp.isNotEmpty && pp != ownerPhoto) { ownerPhoto = pp; changed = true; }
+    if (em.isNotEmpty && em != ownerEmail) { ownerEmail = em; changed = true; }
+    if (ph.isNotEmpty && ph != ownerPhone) { ownerPhone = ph; changed = true; }
     if (!changed && !_ownerLoading) return;
     SharedPreferences.getInstance().then((p) {
       if (ownerName.isNotEmpty) p.setString('nurseName', ownerName);
@@ -182,7 +166,6 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
     _rebuildLists();
   }
 
-  // Badge shown beside the nurse's own photo in the header.
   Widget _myRatingBadge() {
     if (ownerRatingAvg <= 0) {
       return const Row(mainAxisSize: MainAxisSize.min, children: [
@@ -201,8 +184,6 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
     ]);
   }
 
-  // Tap the badge: shows her average, star group (same groups CEO monitor uses),
-  // and the latest client reviews from nurseRatings/<uid> (stars + comment).
   Future<void> _showMyRating() async {
     final uid = ownerUid.isNotEmpty ? ownerUid : FirebaseAuth.instance.currentUser?.uid ?? '';
     List<Map> reviews = [];
@@ -465,7 +446,6 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
   }
 
   bool _hasStarted(Map m) => _workStartOf(m) > 0;
-
   bool _isPeriodFinished(Map m) {
     if (!_hasStarted(m)) return false;
     return DateTime.now().millisecondsSinceEpoch >= _workEndOf(m);
@@ -512,14 +492,43 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
 
   bool get _isBusy => _activeBusyBooking != null;
 
+  // ============================================================
+  // ✅ PATCHED - _updateStatus now syncs to ALL copies
+  // Before: only bookings/$id + Firestore - Client My Bookings never saw Accept
+  // Now: bookings + bookingsByNurse + nurseBookings + bookingsByClient + ceoBookings + allBookings
+  // ============================================================
   Future<void> _updateStatus(Map o, String newStatus, {Map<String, dynamic>? extra}) async {
     final id = (o['__id'] ?? o['bookingId'] ?? '').toString();
     if (id.isEmpty) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final payload = <String, dynamic>{'status': newStatus, 'updatedAt': now};
+    final payload = <String, dynamic>{'status': newStatus, 'updatedAt': now, 'lastChangedBy': 'nurse', 'lastChangedAt': now};
     if (extra != null) payload.addAll(extra);
     try {
       await FirebaseDatabase.instance.ref('bookings/$id').update(payload);
+    } catch (_) {}
+    // ✅ SYNC to all copies - so Client My Bookings sees Accept instantly
+    try {
+      final nurseId = (o['nurseId'] ?? o['nurseUid'] ?? ownerUid).toString();
+      if (nurseId.isNotEmpty) {
+        await FirebaseDatabase.instance.ref('bookingsByNurse/$nurseId/$id').update(payload);
+        await FirebaseDatabase.instance.ref('nurseBookings/$nurseId/$id').update(payload);
+      }
+    } catch (_) {}
+    try {
+      final clientEmail = (o['clientEmail'] ?? o['email'] ?? '').toString().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+      if (clientEmail.isNotEmpty) {
+        await FirebaseDatabase.instance.ref('bookingsByClient/$clientEmail/$id').update(payload);
+        await FirebaseDatabase.instance.ref('clientBookings/$clientEmail/$id').update(payload);
+      }
+      // Also try the dot->comma key Book Nurse uses
+      final clientEmailComma = (o['clientEmail'] ?? '').toString().replaceAll('.', ',');
+      if (clientEmailComma.isNotEmpty && clientEmailComma != clientEmail) {
+        await FirebaseDatabase.instance.ref('bookingsByClient/$clientEmailComma/$id').update(payload);
+      }
+    } catch (_) {}
+    try {
+      await FirebaseDatabase.instance.ref('ceoBookings/$id').update(payload);
+      await FirebaseDatabase.instance.ref('allBookings/$id').update(payload);
     } catch (_) {}
     try {
       await FirebaseFirestore.instance.collection('bookings').doc(id).set(payload, SetOptions(merge: true));
@@ -534,13 +543,49 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
     _loadAll();
   }
 
+  // ============================================================
+  // ✅ PATCHED - ACCEPT UNLOCKS TRACKING
+  // This be the ONE line wey unlocks Client tracking in My Bookings
+  // ============================================================
   Future<void> _acceptBooking(Map o) async {
     if (_isBusy && (_activeBusyBooking?['__id'] != o['__id'])) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('You are BUSY with ${_activeBusyBooking?['__id']}. Finish it first.')));
       return;
     }
-    await _updateStatus(o, 'accepted', extra: {'acceptedAt': DateTime.now().millisecondsSinceEpoch});
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Accepted. Go to client house, then tap START WORK.')));
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await _updateStatus(o, 'accepted', extra: {
+      'acceptedAt': now,
+      'nurseAccepted': true,
+      'nurseAcceptedAt': now,
+      // ✅ TRACKING UNLOCK - Client can now track nurse
+      'trackingAllowed': true,
+      'canClientTrack': true,
+      'acceptedByNurse': true,
+      'nurseId': ownerUid.isNotEmpty ? ownerUid : (o['nurseId'] ?? ''),
+      'nurseName': ownerName,
+      'nursePhone': ownerPhone,
+    });
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Accepted. Tracking unlocked for client. Go to client house, then tap START WORK.')));
+  }
+
+  // ✅ NEW - REJECT: Lock tracking again, nurse -> Available, CEO keeps logic in My Bookings
+  Future<void> _rejectBooking(Map o) async {
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
+      title: const Text('Reject Booking?'),
+      content: const Text('Reject this job? Client go get full 20% refund. You go become Available again.'),
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep Job')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject'))],
+    ));
+    if (ok != true) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await _updateStatus(o, 'rejected_by_nurse', extra: {
+      'rejectedAt': now,
+      'rejectedByNurse': true,
+      'trackingAllowed': false,
+      'canClientTrack': false,
+      'nurseAccepted': false,
+      'refundDue': true,
+    });
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rejected. Client go get refund.')));
   }
 
   Future<void> _startWork(Map o) async {
@@ -568,6 +613,10 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
       'startedAt': now,
       'workEndTime': end,
       'endTime': end,
+      // Keep tracking unlocked during work
+      'trackingAllowed': true,
+      'canClientTrack': true,
+      'nurseAccepted': true,
     });
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Work Started! Timer dey run for ${_durationText(o)}')));
   }
@@ -898,10 +947,11 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
               ),
               const SizedBox(height: 10),
               if (status == 'pending')
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(onPressed: () => _acceptBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept', style: TextStyle(color: Colors.white))),
-                ),
+                Row(children: [
+                  Expanded(child: ElevatedButton(onPressed: () => _acceptBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept', style: TextStyle(color: Colors.white)))),
+                  const SizedBox(width: 8),
+                  Expanded(child: ElevatedButton(onPressed: () => _rejectBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white)))),
+                ]),
               if (status == 'accepted' || status == 'confirmed')
                 SizedBox(
                   width: double.infinity,
@@ -953,6 +1003,12 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
               Text(_periodText(o)),
               Text('Duration: ${_durationText(o)}'),
               const SizedBox(height: 14),
+              if (status == 'pending')
+                Row(children: [
+                  Expanded(child: ElevatedButton(onPressed: () { Navigator.pop(context); _acceptBooking(o); }, style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept', style: TextStyle(color: Colors.white)))),
+                  const SizedBox(width: 8),
+                  Expanded(child: ElevatedButton(onPressed: () { Navigator.pop(context); _rejectBooking(o); }, style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white)))),
+                ]),
               if (status == 'accepted' || status == 'confirmed')
                 SizedBox(
                   width: double.infinity,
