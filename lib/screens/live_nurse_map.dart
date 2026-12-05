@@ -7,6 +7,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
+import 'package:video_player/video_player.dart';
 
 // ===== COLORS =====
 const _darkPink = Color(0xFF880E4F);
@@ -109,6 +110,9 @@ class LiveNurseMap extends StatefulWidget {
   final double? clientLng;
   final double searchRadiusKm;
   final bool autoPickNearest;
+  final bool hideRoute;
+  final double? mapHeight;
+  final ValueChanged<Map<String, dynamic>>? onSelect;
   const LiveNurseMap({
     super.key,
     this.patientLat,
@@ -117,6 +121,9 @@ class LiveNurseMap extends StatefulWidget {
     this.clientLng,
     this.searchRadiusKm = 20,
     this.autoPickNearest = true,
+    this.hideRoute = false,
+    this.mapHeight,
+    this.onSelect,
   });
   @override
   State<LiveNurseMap> createState() => _LiveNurseMapState();
@@ -197,9 +204,15 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
       if (dist > widget.searchRadiusKm) continue;
       list.add({
         'id': uid,
+        'uid': uid,
         'name': prof['name'] ?? prof['fullName'] ?? 'Nurse',
         'photo': prof['photo'] ?? prof['photoUrl'] ?? prof['image'] ?? '',
-        'phone': prof['phone'] ?? '',
+        'photoUrl': prof['photo'] ?? prof['photoUrl'] ?? prof['image'] ?? '',
+        'video': prof['video'] ?? prof['videoUrl'] ?? prof['introVideo'] ?? '',
+        'specialty': prof['specialty'] ?? 'Home Nursing',
+        'ratingAvg': prof['ratingAvg'] ?? prof['rating'] ?? prof['averageRating'] ?? 0,
+        'ratingCount': prof['ratingCount'] ?? 0,
+        'phone': '',
         'lat': lat,
         'lng': lng,
         'distance': dist,
@@ -219,6 +232,7 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
 
   // LOGIC 6: Load road route patient -> nurse
   Future<void> _loadRoute() async {
+    if (widget.hideRoute) { if (mounted) setState(() => _route = []); return; }
     if (_selected == null) return;
     final from = LatLng(_plat, _plng);
     final to = LatLng(_asDouble(_selected!['lat']), _asDouble(_selected!['lng']));
@@ -235,6 +249,12 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
     _loadRoute();
     // Move camera to new nurse
     _mapCtrl?.animateCamera(CameraUpdate.newLatLng(LatLng(_asDouble(next['lat']), _asDouble(next['lng']))));
+  }
+
+  void _showPhotoVideo(Map sel) {
+    final photo = (sel['photo'] ?? '').toString();
+    final video = (sel['video'] ?? '').toString();
+    showModalBottomSheet(context: context, isScrollControlled: true, backgroundColor: Colors.white, shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))), builder: (_) => _NurseMediaSheet(photo: photo, video: video, name: (sel['name'] ?? 'Nurse').toString()));
   }
 
   @override
@@ -277,13 +297,13 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
         // Fixed 360 height - e get end, no endless scroll
         // Tiles need: API Key in Manifest (build.yml dey inject am) + SHA-1 match
         SizedBox(
-          height: 360,
+          height: widget.mapHeight ?? 360,
           width: double.infinity,
           child: GoogleMap(
             initialCameraPosition: CameraPosition(target: LatLng(_plat, _plng), zoom: 13),
             onMapCreated: (c) => _mapCtrl = c,
             markers: markers,
-            polylines: _route.length > 1 ? {Polyline(polylineId: const PolylineId('route'), points: _route, color: _pink, width: 5, jointType: JointType.round, startCap: Cap.roundCap, endCap: Cap.roundCap)} : {},
+            polylines: widget.hideRoute ? {} : (_route.length > 1 ? {Polyline(polylineId: const PolylineId('route'), points: _route, color: _pink, width: 5, jointType: JointType.round, startCap: Cap.roundCap, endCap: Cap.roundCap)} : {}),
             myLocationEnabled: false,
             myLocationButtonEnabled: false,
             zoomControlsEnabled: true,
@@ -304,15 +324,18 @@ class _LiveNurseMapState extends State<LiveNurseMap> {
                   Text((sel['name'] ?? 'Nurse').toString().toUpperCase(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: _textDark)),
                   const SizedBox(height: 2),
                   Text('${_asDouble(sel['distance']).toStringAsFixed(1)} km away • ${_etaMin(_asDouble(sel['distance']))} min • ONLINE', style: const TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold)),
+                  Row(children: [const Icon(Icons.star, color: Colors.amber, size: 15), const SizedBox(width: 3), Text(_asDouble(sel['ratingAvg']) > 0 ? '${_asDouble(sel['ratingAvg']).toStringAsFixed(1)} (${_asDouble(sel['ratingCount']).toInt()})' : 'Not rated yet', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: _textDark))]),
                   Text('Tap pin or Look At Another One to change', style: const TextStyle(color: _textGrey, fontSize: 11)),
                 ])),
                 const SizedBox(width: 8),
                 ElevatedButton(
-                  onPressed: () => Navigator.pop(context, Map<String, dynamic>.from(sel)),
+                  onPressed: () { final m = Map<String, dynamic>.from(sel); m.remove('phone'); if (widget.onSelect != null) { widget.onSelect!(m); } else { Navigator.pop(context, m); } },
                   style: ElevatedButton.styleFrom(backgroundColor: Colors.green, padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12)),
                   child: Text('Continue With Nurse ${(sel['name'] ?? '').toString().split(' ').first}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13))),
               ]),
               const SizedBox(height: 10),
+              SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () => _showPhotoVideo(sel), style: OutlinedButton.styleFrom(foregroundColor: _darkPink, side: const BorderSide(color: Colors.black26)), child: const Text('Watch Photo + Video'))),
+              const SizedBox(height: 8),
               SizedBox(width: double.infinity, child: OutlinedButton(onPressed: _pickNext, style: OutlinedButton.styleFrom(foregroundColor: _darkPink, side: const BorderSide(color: Colors.black26)), child: const Text('Look At Another One'))),
             ]),
           ),
@@ -432,5 +455,36 @@ class _NurseTripMapState extends State<NurseTripMap> {
         mapType: MapType.normal,
       ),
     );
+  }
+}
+
+
+class _NurseMediaSheet extends StatefulWidget {
+  final String photo; final String video; final String name;
+  const _NurseMediaSheet({required this.photo, required this.video, required this.name});
+  @override State<_NurseMediaSheet> createState() => _NurseMediaSheetState();
+}
+class _NurseMediaSheetState extends State<_NurseMediaSheet> {
+  VideoPlayerController? _ctrl; bool _failed = false;
+  @override void initState() { super.initState(); if (widget.video.isNotEmpty) { final c = VideoPlayerController.networkUrl(Uri.parse(widget.video)); c.initialize().then((_) { if (mounted) setState(() => _ctrl = c); }).catchError((_) { if (mounted) setState(() => _failed = true); }); } }
+  @override void dispose() { _ctrl?.dispose(); super.dispose(); }
+  @override Widget build(BuildContext context) {
+    return DraggableScrollableSheet(initialChildSize: 0.85, maxChildSize: 0.95, minChildSize: 0.5, expand: false, builder: (_, ctrl) => SingleChildScrollView(controller: ctrl, padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.black12, borderRadius: BorderRadius.circular(10)))),
+      const SizedBox(height: 12),
+      Text(widget.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+      const SizedBox(height: 12),
+      const Text('Photo', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      ClipRRect(borderRadius: BorderRadius.circular(14), child: widget.photo.isNotEmpty ? Image.network(widget.photo, height: 220, width: double.infinity, fit: BoxFit.cover) : Container(height: 140, color: Colors.black12, child: const Center(child: Text('No photo')))),
+      const SizedBox(height: 16),
+      const Text('Video', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      if (widget.video.isEmpty) Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: Colors.black12, borderRadius: BorderRadius.circular(12)), child: const Text('No video for this nurse.'))
+      else if (_ctrl == null && !_failed) Container(height: 220, color: Colors.black, child: const Center(child: CircularProgressIndicator(color: Colors.white)))
+      else if (_ctrl != null) Column(children: [ClipRRect(borderRadius: BorderRadius.circular(14), child: AspectRatio(aspectRatio: _ctrl!.value.aspectRatio, child: VideoPlayer(_ctrl!))), const SizedBox(height: 8), SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () => setState(() => _ctrl!.value.isPlaying ? _ctrl!.pause() : _ctrl!.play()), icon: Icon(_ctrl!.value.isPlaying ? Icons.pause : Icons.play_arrow), label: Text(_ctrl!.value.isPlaying ? 'Pause Video' : 'Play Video')))])
+      else const Text('Video could not load.'),
+      const SizedBox(height: 20),
+    ])));
   }
 }
