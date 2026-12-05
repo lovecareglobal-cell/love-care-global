@@ -1,17 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_paystack/flutter_paystack.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 // ============================================================
-// BOOK NURSE - CLIENT
+// BOOK NURSE - CLIENT - YOUR FILE PATCHED
 // - Only ONLINE nurses show
 // - Distance + ETA only, NO exact nurse location before payment
-// - Pay 20% CEO Fee with Paystack to unlock booking
+// - Pay 20% CEO Fee with Paystack PROMPT to unlock booking
 // - TrackingAllowed = false until nurse ACCEPT
+// - FIXED: No more flutter_paystack - build error removed
 // ============================================================
 class BookNurseScreen extends StatefulWidget {
   const BookNurseScreen({super.key});
@@ -21,7 +23,9 @@ class BookNurseScreen extends StatefulWidget {
 
 class _BookNurseScreenState extends State<BookNurseScreen> {
   final DatabaseReference _db = FirebaseDatabase.instance.ref();
-  final _paystack = PaystackPlugin();
+  // ===== PASTE YOUR LIVE PK HERE ONLY - NO sk_live =====
+  // Paystack Dashboard > Settings > API Keys > Public Key
+  static const String paystackPublicKey = 'pk_live_PASTE_YOUR_LIVE_KEY_HERE';
 
   List<Map> onlineNurses = [];
   Map? selectedNurse;
@@ -53,7 +57,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   @override
   void initState() {
     super.initState();
-    _paystack.initialize(publicKey: 'pk_live_YOUR_PAYSTACK_KEY');
     clientEmailKey = currentClientEmail.replaceAll('.', ',');
     _loadRates();
     _loadClientLocation();
@@ -188,14 +191,18 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       ),
     );
     return;
-    // After payment + nurse accept, tracking unlocks in My Bookings > Track Nurse
-    // DO NOT launch Google Maps with nurse lat/lng here
   }
 
   // ============================================================
-  // PAY WITH PAYSTACK - 20% CEO FEE ONLY
+  // PAY WITH PAYSTACK PROMPT - 20% CEO FEE ONLY
+  // PATCHED: No more Charge / CheckoutResponse / PaystackPlugin
+  // Uses Paystack Inline Prompt (bottom sheet) with LIVE pk only
   // ============================================================
   Future<void> _payWithPaystack() async {
+    if (paystackPublicKey.contains('PASTE_YOUR')) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paste your pk_live key for line 14 first!')));
+      return;
+    }
     if (selectedNurse == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Select a nurse first')));
       return;
@@ -208,22 +215,25 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     setState(() => paying = true);
     final payNow = calcPayNow();
     final amountKobo = (payNow * 100).toInt();
+    final reference = 'BK_${DateTime.now().millisecondsSinceEpoch}';
 
     try {
-      Charge charge = Charge()
-        ..amount = amountKobo
-        ..email = currentClientEmail
-        ..reference = 'BK_${DateTime.now().millisecondsSinceEpoch}'
-        ..currency = 'GHS';
-
-      CheckoutResponse response = await _paystack.checkout(
-        context,
-        method: CheckoutMethod.card,
-        charge: charge,
+      // Open Paystack PROMPT inside Book Nurse
+      final result = await showModalBottomSheet<Map<String, dynamic>?>(
+        context: context,
+        isScrollControlled: true,
+        isDismissible: false,
+        backgroundColor: Colors.transparent,
+        builder: (_) => PaystackPrompt(
+          publicKey: paystackPublicKey,
+          email: currentClientEmail,
+          amountKobo: amountKobo,
+          reference: reference,
+        ),
       );
 
-      if (response.status == true) {
-        await _saveBooking(payNow: payNow, reference: response.reference ?? charge.reference ?? '');
+      if (result != null && result['status'] == 'success') {
+        await _saveBooking(payNow: payNow, reference: result['reference'] ?? reference);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Payment failed / cancelled. Try again.')));
       }
@@ -256,7 +266,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'nurseName': '${nurse['firstName']} ${nurse['lastName']}'.trim(),
       'nursePhoto': nurse['photo'],
       // ✅ SECURITY: Nurse phone NOT saved for client to see before accept
-      // Nurse phone will be revealed to client only after nurse accept + tracking unlock
       // 'nursePhone': nurse['phone'], // REMOVED
       'serviceType': serviceType,
       'hoursPerDay': hoursPerDay,
@@ -313,7 +322,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   }
 
   // ============================================================
-  // UI
+  // UI - YOUR ORIGINAL UI - UNCHANGED
   // ============================================================
   @override
   Widget build(BuildContext context) {
@@ -512,6 +521,97 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         children: [
           Text(label, style: TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal, color: color)),
           Text(value, style: TextStyle(fontWeight: bold ? FontWeight.bold : FontWeight.normal, color: color)),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================
+// PAYSTACK PROMPT - Bottom Sheet Prompt inside Book Nurse
+// Uses ONLY pk_live - No flutter_paystack, No sk_live
+// ============================================================
+class PaystackPrompt extends StatefulWidget {
+  final String publicKey;
+  final String email;
+  final int amountKobo;
+  final String reference;
+  const PaystackPrompt({super.key, required this.publicKey, required this.email, required this.amountKobo, required this.reference});
+  @override
+  State<PaystackPrompt> createState() => _PaystackPromptState();
+}
+
+class _PaystackPromptState extends State<PaystackPrompt> {
+  late final WebViewController _ctrl;
+
+  String get _html {
+    return '''
+<!DOCTYPE html>
+<html><head><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script src="https://js.paystack.co/v1/inline.js"></script></head>
+<body style="font-family:sans-serif; text-align:center; padding:30px;">
+<h3 style="color:#880E4F;">LOVE CARE GLOBAL</h3>
+<p>Secure Payment - Paystack LIVE</p>
+<p>Amount: GHs ${(widget.amountKobo / 100).toStringAsFixed(2)}</p>
+<button id="payBtn" style="background:#4CAF50;color:white;border:none;padding:16px 30px;border-radius:10px;font-size:18px;font-weight:bold;">Pay Now - MTN MoMo / Card</button>
+<script>
+  function pay() {
+    var handler = PaystackPop.setup({
+      key: '${widget.publicKey}',
+      email: '${widget.email}',
+      amount: ${widget.amountKobo},
+      currency: 'GHS',
+      ref: '${widget.reference}',
+      onClose: function(){ PaystackSuccess.postMessage(JSON.stringify({status:'closed'})); },
+      callback: function(response){ PaystackSuccess.postMessage(JSON.stringify({status:'success', reference: response.reference})); }
+    });
+    handler.openIframe();
+  }
+  document.getElementById('payBtn').onclick = pay;
+  window.onload = function(){ setTimeout(pay, 800); };
+</script>
+</body></html>
+''';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..addJavaScriptChannel('PaystackSuccess', onMessageReceived: (msg) {
+        try {
+          final d = jsonDecode(msg.message);
+          if (d['status'] == 'success') {
+            Navigator.pop(context, {'status': 'success', 'reference': d['reference'] ?? widget.reference});
+          } else {
+            Navigator.pop(context, {'status': 'closed'});
+          }
+        } catch (_) {
+          Navigator.pop(context, {'status': 'closed'});
+        }
+      })
+      ..loadRequest(Uri.dataFromString(_html, mimeType: 'text/html', encoding: Encoding.getByName('utf-8')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.85,
+      decoration: const BoxDecoration(color: Colors.white, borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Paystack - Secure Payment', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context, {'status': 'closed'})),
+              ],
+            ),
+          ),
+          Expanded(child: WebViewWidget(controller: _ctrl)),
         ],
       ),
     );
