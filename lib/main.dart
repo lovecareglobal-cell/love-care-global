@@ -126,8 +126,6 @@ import 'screens/nurse_dashboard.dart';
 
 import 'screens/nurse_settings.dart';
 
-import 'screens/rating.dart';
-
 import 'screens/refund_query.dart';
 
 import 'screens/sos.dart';
@@ -626,8 +624,6 @@ class LoveCareApp extends StatelessWidget {
           '/nurse-settings': (context) => NurseSettingsScreen(),
 
           '/nurse-dashboard': (context) => NurseDashboardScreen(),
-
-          '/rating': (context) => RatingScreen(),
 
           '/refund-query': (context) => RefundQueryScreen(),
 
