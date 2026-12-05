@@ -466,7 +466,7 @@ class _NurseMediaSheet extends StatefulWidget {
 }
 class _NurseMediaSheetState extends State<_NurseMediaSheet> {
   VideoPlayerController? _ctrl; bool _failed = false;
-  @override void initState() { super.initState(); if (widget.video.isNotEmpty) { final c = VideoPlayerController.networkUrl(Uri.parse(widget.video)); c.initialize().then((_) { if (mounted) setState(() => _ctrl = c); }).catchError((_) { if (mounted) setState(() => _failed = true); }); } }
+  @override void initState() { super.initState(); if (widget.video.isNotEmpty) { final c = VideoPlayerController.network(widget.video); c.initialize().then((_) { if (mounted) setState(() => _ctrl = c); }).catchError((_) { if (mounted) setState(() => _failed = true); }); } }
   @override void dispose() { _ctrl?.dispose(); super.dispose(); }
   @override Widget build(BuildContext context) {
     return DraggableScrollableSheet(initialChildSize: 0.85, maxChildSize: 0.95, minChildSize: 0.5, expand: false, builder: (_, ctrl) => SingleChildScrollView(controller: ctrl, padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
