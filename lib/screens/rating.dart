@@ -1,276 +1,317 @@
-// lib/screens/rating.dart - English only, no translations.
-// English only - this is the real RatingScreen.
-// Only a client who booked the nurse and whose job is COMPLETED can rate.
-// Rating saves to publicReviews + homepageReviews with client photo + email + time.
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_database/firebase_database.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-class RatingScreen extends StatefulWidget {
-  const RatingScreen({super.key});
+class MyBookingsScreen extends StatefulWidget {
+  const MyBookingsScreen({super.key});
   @override
-  State<RatingScreen> createState() => _RatingScreenState();
+  State<MyBookingsScreen> createState() => _MyBookingsScreenState();
 }
 
-class _RatingScreenState extends State<RatingScreen> {
-  bool _loading = true;
-  String _error = '';
-  List<Map<String, dynamic>> _bookings = [];
-  String _targetBookingId = '';
-
-  String get _email => FirebaseAuth.instance.currentUser?.email ?? '';
-
-  bool _argsRead = false;
+class _MyBookingsScreenState extends State<MyBookingsScreen> {
+  List<Map> bookings = [];
+  List<Map> history = [];
+  bool isLoading = true;
+  String filter = 'All';
+  final Set<String> myPhones = {};
+  final Set<String> myEmails = {};
+  final Set<String> myUids = {};
+  String? myName;
+  final Set<String> _hiddenHistory = {};
+  StreamSubscription<DatabaseEvent>? _bookingsSub;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _collectIdentities().then((_) => _listenLive());
+    Future.delayed(const Duration(seconds: 8), () { if (mounted && isLoading) setState(() => isLoading = false); });
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_argsRead) return;
-    _argsRead = true;
-    // Route arguments are only available here, NOT in initState.
-    final args = ModalRoute.of(context)?.settings.arguments;
-    if (args is Map && (args['bookingId'] ?? '').toString().isNotEmpty) {
-      _targetBookingId = (args['bookingId'] ?? '').toString();
-      _load();
-    } else if (args is String && args.isNotEmpty) {
-      _targetBookingId = args;
-      _load();
+  void dispose() { _bookingsSub?.cancel(); super.dispose(); }
+
+  String normPhone(String? p) { if (p == null) return ''; var d = p.replaceAll(RegExp(r'[^0-9]'), ''); if (d.length >= 9) d = d.substring(d.length - 9); return d; }
+  String normEmail(String? e) => (e ?? '').trim().toLowerCase();
+
+  Future<void> _collectIdentities() async {
+    final prefs = await SharedPreferences.getInstance();
+    final user = FirebaseAuth.instance.currentUser;
+    _hiddenHistory.addAll(prefs.getStringList('client_hidden_history') ?? []);
+    myName = prefs.getString('clientName') ?? prefs.getString('fullName') ?? prefs.getString('userName') ?? user?.displayName;
+    if (user != null) {
+      myUids.add(user.uid);
+      if (user.email != null) myEmails.add(normEmail(user.email));
+      if (user.phoneNumber != null) myPhones.add(normPhone(user.phoneNumber));
     }
+    for (final k in prefs.getKeys()) {
+      final v = prefs.getString(k) ?? '';
+      if (v.isEmpty) continue;
+      final kl = k.toLowerCase();
+      if (kl.contains('phone')) myPhones.add(normPhone(v));
+      if (kl.contains('email')) myEmails.add(normEmail(v));
+      if (kl.contains('uid') || k == 'id' || kl.contains('clientid')) myUids.add(v);
+    }
+    if (mounted) setState(() {});
   }
 
-  bool _isCompleted(Map b) {
-    final s = (b['status'] ?? '').toString().toLowerCase();
-    return s == 'cash_received_by_nurse' || s == 'client_confirmed_finished' || s == 'completed' || s == 'done' || b['clientPaidCash'] == true || b['clientConfirmed'] == true;
+  bool _isMine(Map b) {
+    final phone = normPhone((b['clientPhone'] ?? b['phone'] ?? '').toString());
+    final email = normEmail((b['clientEmail'] ?? b['email'] ?? '').toString());
+    final uid = (b['clientId'] ?? b['clientUid'] ?? b['userId'] ?? '').toString();
+    final name = (b['clientName'] ?? b['client'] ?? '').toString().toLowerCase().trim();
+    if (phone.isNotEmpty && myPhones.contains(phone)) return true;
+    if (email.isNotEmpty && myEmails.contains(email)) return true;
+    if (uid.isNotEmpty && myUids.contains(uid)) return true;
+    if (myName != null && name.isNotEmpty && name == myName!.toLowerCase().trim()) return true;
+    return myPhones.isEmpty && myEmails.isEmpty && myUids.isEmpty;
   }
 
-  Future<void> _load() async {
+  String _status(Map b) => (b['status'] ?? '').toString().toLowerCase();
+  String _key(Map b) => (b['key'] ?? b['bookingId'] ?? b['id'] ?? '').toString();
+  double _num(dynamic x) => x is num ? x.toDouble() : double.tryParse(x.toString()) ?? 0;
+  double _total(Map b) => _num(b['totalAmount'] ?? b['total'] ?? b['amount'] ?? b['price']);
+  double _ceoFee(Map b) { final v = _num(b['ceoFee'] ?? b['onlinePaid'] ?? b['paidAmount']); return v > 0 ? v : _total(b) * 0.20; }
+  double _nurseCash(Map b) { final v = _num(b['nurseCash'] ?? b['nurseCashAmount']); return v > 0 ? v : _total(b) * 0.80; }
+  String _money(Map b, double v) => '${(b['currency'] ?? 'GHS')} ${v.toStringAsFixed(2)}';
+
+  bool isTerminal(Map b) => ['completed','done','cash_confirmed','cash_confirmed_by_client','cash_received_by_nurse','rated','cancelled_by_client','cancelled','canceled','rejected_by_nurse','rejected','refund_requested','refund_approved','refund_paid','closed_no_rebook'].contains(_status(b));
+  bool _isAfterStart(Map b) => ['accepted','on_the_way','arrived','in_progress','close','work_done_by_nurse','work_done','client_confirmed_finished','cash_confirmed_by_client'].contains(_status(b));
+  bool _isWorkPeriodComplete(Map b) { final end = _num(b['endTimeMillis'] ?? b['endMillis'] ?? b['workEndAt'] ?? 0); if (end > 0) return DateTime.now().millisecondsSinceEpoch >= end.toInt(); return _status(b) == 'work_done_by_nurse' || _status(b) == 'work_done'; }
+  String _workPeriodLabel(Map b) => _isWorkPeriodComplete(b) ? 'Work period complete' : 'Work period in progress';
+
+  int _step(Map b) {
+    final s = _status(b);
+    if (s == 'pending' || s == 'new') return 0;
+    if (s == 'accepted') return 1;
+    if (s == 'on_the_way' || s == 'arrived' || s == 'in_progress' || s == 'close') return 2;
+    if (s == 'work_done_by_nurse' || s == 'work_done') return 3;
+    if (s == 'client_confirmed_finished' || s == 'cash_confirmed_by_client') return 4;
+    if (s == 'cash_confirmed' || s == 'cash_received_by_nurse' || s == 'completed' || s == 'done' || s == 'rated') return 5;
+    return 0;
+  }
+
+  String _label(Map b) {
+    final s = _status(b);
+    if (s == 'pending' || s == 'new') return 'PENDING';
+    if (s == 'accepted') return 'ACCEPTED';
+    if (s == 'on_the_way' || s == 'arrived' || s == 'in_progress' || s == 'close') return 'IN PROGRESS';
+    if (s == 'work_done_by_nurse' || s == 'work_done') return 'WORK DONE - CONFIRM';
+    if (s == 'client_confirmed_finished' || s == 'cash_confirmed_by_client') return 'YOU CONFIRMED';
+    if (s == 'cash_confirmed' || s == 'cash_received_by_nurse' || s == 'completed' || s == 'done') return 'COMPLETED - RATE NURSE';
+    if (s == 'rated') return 'COMPLETED • RATED';
+    if (s == 'rejected_by_nurse' || s == 'rejected') return 'NURSE CANCELLED';
+    if (s == 'cancelled_by_client' || s == 'cancelled' || s == 'canceled') return 'YOU CANCELLED';
+    if (s == 'refund_requested') return 'REFUND REQUESTED';
+    if (s == 'refund_approved') return 'REFUND APPROVED';
+    if (s == 'refund_paid') return 'REFUND PAID';
+    if (s == 'closed_no_rebook') return 'CLOSED';
+    return s.toUpperCase();
+  }
+
+  Color _labelColor(Map b) {
+    final s = _status(b);
+    if (s == 'pending' || s == 'new') return Colors.orange;
+    if (s == 'accepted' || s == 'on_the_way' || s == 'arrived' || s == 'in_progress' || s == 'close') return Colors.green;
+    if (s == 'work_done_by_nurse' || s == 'work_done') return Colors.blue;
+    if (s == 'client_confirmed_finished' || s == 'cash_confirmed_by_client') return Colors.teal;
+    if (s == 'cash_confirmed' || s == 'cash_received_by_nurse' || s == 'completed' || s == 'done' || s == 'rated') return Colors.green;
+    if (s == 'rejected_by_nurse' || s == 'rejected' || s == 'cancelled_by_client' || s == 'cancelled' || s == 'canceled') return Colors.red;
+    if (s == 'refund_requested' || s == 'refund_approved' || s == 'refund_paid') return Colors.purple;
+    return Colors.grey;
+  }
+
+  void _toast(String m) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m))); }
+
+  void _listenLive() {
+    _bookingsSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((e) {
+      if (e.snapshot.value is! Map) return;
+      final Map all = Map.from(e.snapshot.value as Map);
+      final List<Map> list = []; final List<Map> hist = [];
+      all.forEach((k, v) {
+        if (v is Map) {
+          final m = Map.from(v); m['key'] = k.toString(); m['id'] ??= k.toString(); m['bookingId'] ??= k.toString();
+          if (_isMine(m) && !_hiddenHistory.contains(_key(m))) { list.add(m); if (isTerminal(m)) hist.add(m); }
+        }
+      });
+      list.sort((a, b) => _num(b['createdAt'] ?? b['time'] ?? 0).compareTo(_num(a['createdAt'] ?? a['time'] ?? 0)));
+      hist.sort((a, b) => _num(b['createdAt'] ?? b['time'] ?? 0).compareTo(_num(a['createdAt'] ?? a['time'] ?? 0)));
+      if (mounted) setState(() { bookings = list; history = hist; isLoading = false; });
+    });
+  }
+
+  Future<void> _updateAll(Map b, Map<String, dynamic> update) async {
+    final id = _key(b); if (id.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    update['lastChangedBy'] = 'client'; update['lastChangedAt'] = now; update['updatedAt'] = now;
+    final db = FirebaseDatabase.instance;
+    await db.ref('bookings/$id').update(update);
+    final nurseId = (b['nurseId'] ?? b['nurseUid'] ?? '').toString();
+    if (nurseId.isNotEmpty) { await db.ref('bookingsByNurse/$nurseId/$id').update(update); await db.ref('nurseBookings/$nurseId/$id').update(update); }
+    final emailKey = (b['clientEmail'] ?? '').toString().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+    if (emailKey.isNotEmpty) { await db.ref('bookingsByClient/$emailKey/$id').update(update); await db.ref('clientBookings/$emailKey/$id').update(update); }
     try {
-      // A specific completed booking can be passed in: Navigator.pushNamed(context, '/rating', arguments: {'bookingId': id})
-      // _targetBookingId is set in didChangeDependencies (arguments are not available in initState).
-      final prefs = await SharedPreferences.getInstance();
-      final myPhone = (prefs.getString('clientPhone') ?? prefs.getString('phone') ?? '').replaceAll(RegExp(r'[^0-9]'), '');
-      final myUid = FirebaseAuth.instance.currentUser?.uid ?? prefs.getString('lcg_client_uid') ?? prefs.getString('uid') ?? '';
-      final myEmail = _email.toLowerCase();
-      // Bookings live in RTDB (Book Nurse saves to RTDB 'bookings'), NOT Firestore - that is why nothing ever listed.
-      List<Map<String, dynamic>> found = [];
-      if (_targetBookingId.isNotEmpty) {
-        final snap = await FirebaseDatabase.instance.ref('bookings/$_targetBookingId').get();
-        if (snap.exists) { final v = Map<String, dynamic>.from(snap.value as Map); v['docId'] = _targetBookingId; found.add(v); }
-      } else {
-        final snap = await FirebaseDatabase.instance.ref('bookings').get();
-        if (snap.exists) {
-          (snap.value as Map).forEach((k, v) {
-            if (v is! Map) return;
-            final b = Map<String, dynamic>.from(v as Map);
-            b['docId'] = k.toString();
-            if (!_isCompleted(b)) return;
-            final bEmail = (b['clientEmail'] ?? b['email'] ?? '').toString().toLowerCase();
-            final bPhone = (b['clientPhone'] ?? b['phone'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
-            final bUid = (b['clientUid'] ?? b['clientId'] ?? b['uid'] ?? '').toString();
-            final matches = (myEmail.isNotEmpty && bEmail == myEmail) ||
-                (myPhone.isNotEmpty && bPhone.isNotEmpty && bPhone.endsWith(myPhone.substring(myPhone.length - 9))) ||
-                (myUid.isNotEmpty && bUid == myUid) ||
-                (myEmail.isEmpty && myPhone.isEmpty && myUid.isEmpty);
-            if (matches) found.add(b);
-          });
-        }
-      }
-      if (mounted) setState(() { _bookings = found; _loading = false; });
-    } catch (e) {
-      if (mounted) setState(() { _error = 'Failed: $e'; _loading = false; });
-    }
+      final key = db.ref('soundTriggers').push().key;
+      if (key != null) { await db.ref('soundTriggers/$key').set({'target': 'nurse', 'bookingId': id, 'status': update['status'], 'title': 'Booking ${update['status']}', 'createdAt': now}); Future.delayed(const Duration(seconds: 5), () => db.ref('soundTriggers/$key').remove()); }
+    } catch (_) {}
   }
 
-  String _str(Map<String, dynamic> d, List<String> keys) {
-    for (final k in keys) {
-      final v = d[k];
-      if (v != null && v.toString().isNotEmpty) return v.toString();
-    }
-    return '';
+  Future<void> _unlockNurse(Map b) async {
+    final nurseId = (b['nurseId'] ?? b['nurseUid'] ?? '').toString(); if (nurseId.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch; final db = FirebaseDatabase.instance;
+    await db.ref('nurses/$nurseId').update({'status': 'available', 'availability': 'available', 'updatedAt': now});
+    await db.ref('allNurses/$nurseId').update({'status': 'available', 'availability': 'available', 'updatedAt': now});
   }
 
-  Future<void> _showRateDialog(Map<String, dynamic> b, String bookingId) async {
-    int stars = 5;
-    final commentCtrl = TextEditingController();
-    final nurse = _str(b, ['nurseName', 'nurse', 'nurseEmail']);
-    final nurseEmail = _str(b, ['nurseEmail', 'nurse']);
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          title: Text('⭐ Rate ${nurse.isEmpty ? 'Your Nurse' : nurse}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('Booking: $bookingId', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                const SizedBox(height: 12),
-                const Text('Select rating', style: TextStyle(fontWeight: FontWeight.bold)),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: List.generate(5, (i) => IconButton(
-                    icon: Icon(i < stars ? Icons.star : Icons.star_border, color: Colors.amber, size: 32),
-                    onPressed: () => setD(() => stars = i + 1),
-                  )),
-                ),
-                Text(['', 'Poor - Needs improvement', 'Fair - Okay', 'Good - Satisfied', 'Very Good - Happy', 'Excellent - Outstanding!'][stars]),
-                const SizedBox(height: 12),
-                const Align(alignment: Alignment.centerLeft, child: Text('YOUR EXPERIENCE *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-                TextField(controller: commentCtrl, maxLines: 3, decoration: const InputDecoration(hintText: 'Write your experience...', border: OutlineInputBorder())),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            ElevatedButton(
-              onPressed: () async {
-                final comment = commentCtrl.text.trim();
-                if (comment.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please write your experience (comment)')));
-                  return;
-                }
-                Navigator.pop(ctx);
-                await _submit(b, bookingId, stars, comment, nurse, nurseEmail);
-              },
-              child: const Text('⭐ Submit Rating — With Photo + Email'),
-            ),
-          ],
-        ),
-      ),
-    );
+  Future<void> _confirmWorkDone(Map b) async {
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Work Done?'), content: const Text('Confirm nurse finished the work well? After this you will pay cash to nurse.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Confirm'))]));
+    if (ok != true) return;
+    await _updateAll(b, {'status': 'client_confirmed_finished', 'clientConfirmedFinished': true, 'clientConfirmedAt': DateTime.now().millisecondsSinceEpoch, 'cashConfirmedByClient': true});
+    _toast('Confirmed - Please pay cash to nurse');
   }
 
-  Future<void> _submit(Map<String, dynamic> b, String bookingId, int stars, String comment, String nurse, String nurseEmail) async {
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      String clientName = user?.displayName ?? '';
-      String clientPhoto = user?.photoURL ?? '';
-      String clientPhone = '';
-      // Try to read client profile for name / phone / photo
-      try {
-        if (_email.isNotEmpty) {
-          final doc = await FirebaseFirestore.instance.collection('clients').doc(_email).get();
-          if (doc.exists) {
-            final d = doc.data() ?? {};
-            if (clientName.isEmpty) clientName = _str(d, ['name', 'fullName', 'username']);
-            clientPhone = _str(d, ['phone', 'phoneNumber']);
-            if (clientPhoto.isEmpty) clientPhoto = _str(d, ['photo', 'photoUrl', 'profilePhoto']);
-          }
-        }
-      } catch (_) {}
-      final now = DateTime.now();
-      final data = <String, dynamic>{
-        'bookingId': bookingId,
-        'nurseName': nurse,
-        'nurseEmail': nurseEmail,
-        'rating': stars,
-        'comment': comment,
-        'clientName': clientName,
-        'clientPhone': clientPhone,
-        'clientEmail': _email,
-        'clientPhoto': clientPhoto,
-        'photo': clientPhoto,
-        'email': _email,
-        'time': now.toIso8601String(),
-        'createdAt': FieldValue.serverTimestamp(),
-        'service': _str(b, ['service', 'serviceType']),
-        'status': 'COMPLETED',
-        'nurseId': _str(b, ['nurseId', 'nurseUid', 'nurseUID']),
-        'nursePhone': _str(b, ['nursePhone', 'phone']),
-        'service': _str(b, ['service', 'serviceType']),
-      };
-      final nurseId = (data['nurseId'] ?? '').toString();
-      // 1) RTDB: one rating per booking, under the nurse - this is what Book Nurse reads for the average.
-      if (nurseId.isNotEmpty) {
-        await FirebaseDatabase.instance.ref('nurseRatings/$nurseId/$bookingId').set({...data, 'createdAt': DateTime.now().millisecondsSinceEpoch});
-        await FirebaseDatabase.instance.ref('bookings/$bookingId').update({'rated': true});
-        try { await FirebaseDatabase.instance.ref('bookingsByNurse/$nurseId/$bookingId').update({'rated': true}); } catch (_) {}
-        try { await FirebaseDatabase.instance.ref('nurseBookings/$nurseId/$bookingId').update({'rated': true}); } catch (_) {}
-        // 2) Recompute the nurse's average from ALL her RTDB ratings and store it on her profile everywhere Book Nurse reads.
-        final allSnap = await FirebaseDatabase.instance.ref('nurseRatings/$nurseId').get();
-        double sum = 0; int count = 0;
-        if (allSnap.exists) {
-          (allSnap.value as Map).forEach((_, rv) { if (rv is Map) { final rr = double.tryParse((rv['rating'] ?? 0).toString()) ?? 0; if (rr > 0) { sum += rr; count++; } } });
-        }
-        if (count > 0) {
-          final avg = sum / count;
-          final avgData = {'ratingAvg': avg, 'rating': avg, 'ratingCount': count};
-          try { await FirebaseDatabase.instance.ref('nurses/$nurseId').update(avgData); } catch (_) {}
-          try { await FirebaseDatabase.instance.ref('onlineNurses/$nurseId').update(avgData); } catch (_) {}
-          try { await FirebaseFirestore.instance.collection('nurses').doc(nurseId).set(avgData, SetOptions(merge: true)); } catch (_) {}
-        }
-      }
-      await FirebaseFirestore.instance.collection('publicReviews').add(data);
-      await FirebaseFirestore.instance.collection('homepageReviews').add(data);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('✅ Rating submitted! ⭐$stars — Client: $clientName • Email: $_email')));
-        _load();
-      }
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
-    }
+  Future<void> _confirmCashPaid(Map b) async {
+    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Paid?'), content: Text('Confirm you paid nurse CASH: ${_money(b, _nurseCash(b))}\nAfter this nurse becomes Available again and you can rate nurse.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Cash Paid'))]));
+    if (confirm != true) return;
+    await _updateAll(b, {'status': 'cash_confirmed', 'cashPaidToNurse': true, 'cashConfirmedByClient': true, 'cashConfirmedAt': DateTime.now().millisecondsSinceEpoch});
+    await _unlockNurse(b);
+    _toast('Cash confirmed - Now rate your nurse');
+  }
+
+  // ✅ NO MODAL HERE — Goes to standalone rating.dart
+  void _goRate(Map b) {
+    Navigator.pushNamed(context, '/rating', arguments: {'bookingId': _key(b)});
+  }
+
+  Future<void> _cancelBooking(Map b) async {
+    final id = _key(b); if (id.isEmpty) return;
+    final afterStart = _isAfterStart(b);
+    final reasons = ['Nurse too late', 'Nurse did not come', 'Changed my mind', 'Found another nurse', 'Emergency / No longer need', 'Price / Other'];
+    String? selected; final c = TextEditingController(); bool requestRefund = false;
+    final res = await showDialog<bool>(context: context, builder: (_) => StatefulBuilder(builder: (ctx, setS) => AlertDialog(
+      title: const Text('Cancel Booking?'),
+      content: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Text(afterStart ? 'You cancel AFTER work started.\nCEO keeps 20%: ${_money(b, _ceoFee(b))}\nYou must pay nurse CASH for days worked: ${_money(b, _nurseCash(b))}' : 'You cancel BEFORE work starts.\nCEO keeps 20% as cancellation fee: ${_money(b, _ceoFee(b))}\nNurse gets GH₵0.', style: const TextStyle(fontSize: 12)),
+        const SizedBox(height: 10),
+        const Text('Why are you cancelling?', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+        ...reasons.map((r) => RadioListTile<String>(title: Text(r, style: const TextStyle(fontSize: 13)), value: r, groupValue: selected, onChanged: (v) => setS(() => selected = v))),
+        TextField(controller: c, decoration: const InputDecoration(hintText: 'More details (optional)')),
+        CheckboxListTile(title: const Text('Request refund of 20% (CEO will review)', style: TextStyle(fontSize: 12)), value: requestRefund, onChanged: (v) => setS(() => requestRefund = v ?? false)),
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No, Keep Booking')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Yes, Cancel'))],
+    )));
+    if (res != true || selected == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await _updateAll(b, {'status': requestRefund ? 'refund_requested' : 'cancelled_by_client', 'cancelledAt': now, 'cancelledByClient': true, 'cancelReason': selected, 'cancelDetails': c.text, 'cancelTermsApplied': afterStart ? 'client_cancels_after_start_ceo_keeps_20_plus_nurse_cash_days_worked' : 'client_cancels_before_start_ceo_keeps_20', 'ceoKeepsFee': !requestRefund, 'refundCeoFee': requestRefund, 'refundRequested': requestRefund, 'refundStatus': requestRefund ? 'refund_requested' : 'no_refund_ceo_keeps_20', 'refundRequestedAt': requestRefund ? now : null, 'refundAmount': requestRefund ? _ceoFee(b) : 0, 'refundReason': requestRefund ? '$selected ${c.text}' : null, 'nurseCashDueOnCancel': _nurseCash(b)});
+    await _unlockNurse(b);
+    _toast(requestRefund ? 'Cancelled - Refund requested, CEO will review' : (afterStart ? 'Cancelled - CEO keeps 20% + Pay nurse cash for days worked' : 'Cancelled - CEO keeps 20% as fee'));
+  }
+
+  Future<void> _requestRefundNurseCancelled(Map b) async {
+    final c = TextEditingController();
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Request Refund?'), content: Column(mainAxisSize: MainAxisSize.min, children: [Text('Nurse cancelled. You paid ${_money(b, _ceoFee(b))} (20%). Request full refund?', style: const TextStyle(fontSize: 13)), const SizedBox(height: 8), TextField(controller: c, decoration: const InputDecoration(hintText: 'Reason (optional)'))]), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Request Refund'))]));
+    if (ok != true) return;
+    await _updateAll(b, {'status': 'refund_requested', 'refundRequested': true, 'refundStatus': 'refund_requested', 'refundRequestedAt': DateTime.now().millisecondsSinceEpoch, 'refundAmount': _ceoFee(b), 'refundReason': c.text, 'refundRequestedBy': 'client'});
+    _toast('Refund requested - CEO will review');
+  }
+
+  Future<void> _closeNoRebook(Map b) async {
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Do not continue?'), content: const Text('Close this booking? You will not book another nurse for this job.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep Open')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Close Booking'))]));
+    if (ok != true) return;
+    await _updateAll(b, {'status': 'closed_no_rebook', 'closedNoRebook': true, 'rebookChoice': 'no'});
+    _toast('Booking closed');
+  }
+
+  Future<void> _hideHistory(String id) async {
+    final p = await SharedPreferences.getInstance();
+    _hiddenHistory.add(id);
+    await p.setStringList('client_hidden_history', _hiddenHistory.toList());
+    if (mounted) setState(() => history.removeWhere((b) => _key(b) == id));
+  }
+
+  Widget _timeline(Map b) {
+    final labels = ['Pending', 'Accepted', 'Arrived', 'Work Done', 'You Confirm', 'Cash + Rate'];
+    final cur = _step(b); final s = _status(b);
+    if (s == 'rejected_by_nurse' || s == 'rejected') return Container(padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: Colors.red.withOpacity(0.12), borderRadius: BorderRadius.circular(10)), child: Text('NURSE CANCELLED — ${b['rejectReason'] ?? b['rejectedReason'] ?? 'Nurse rejected'} — Full 20% refund due: ${_money(b, _ceoFee(b))}', style: const TextStyle(color: Colors.redAccent, fontSize: 11, fontWeight: FontWeight.bold)));
+    if (s == 'cancelled_by_client' || s == 'cancelled' || s == 'canceled') return Container(padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: Colors.red.withOpacity(0.12), borderRadius: BorderRadius.circular(10)), child: Text('YOU CANCELLED — Reason: ${b['cancelReason'] ?? ''} — Refund: ${b['refundStatus'] ?? ''}', style: const TextStyle(color: Colors.redAccent, fontSize: 11, fontWeight: FontWeight.bold)));
+    if (s == 'refund_requested' || s == 'refund_approved' || s == 'refund_paid') return Container(padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: Colors.purple.withOpacity(0.12), borderRadius: BorderRadius.circular(10)), child: Text('REFUND: ${b['refundStatus']} — ${_money(b, _num(b['refundAmount']))} — CEO will review', style: const TextStyle(color: Colors.purpleAccent, fontSize: 11, fontWeight: FontWeight.bold)));
+    return Row(children: List.generate(labels.length, (i) { final done = i <= cur; return Expanded(child: Column(children: [Container(width: 22, height: 22, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : Colors.white24, border: Border.all(color: done ? Colors.green : Colors.white38)), child: Icon(done ? Icons.check : Icons.circle, size: 12, color: Colors.white)), const SizedBox(height: 3), Text(labels[i], textAlign: TextAlign.center, style: TextStyle(fontSize: 8, color: done ? Colors.greenAccent : Colors.white54, fontWeight: done ? FontWeight.bold : FontWeight.normal))])); }));
+  }
+
+  void _showDetails(Map b) {
+    final isRejected = _status(b) == 'rejected_by_nurse' || _status(b) == 'rejected';
+    final rated = b['rated'] == true || b['rating'] != null || b['nurseRating'] != null;
+    final canRate = ['cash_confirmed','cash_received_by_nurse','completed','done'].contains(_status(b)) && !rated;
+    showDialog(context: context, builder: (_) => AlertDialog(
+      title: Text('${b['nurseName'] ?? 'Nurse'}', style: const TextStyle(color: Color(0xFFD81B60), fontWeight: FontWeight.bold)),
+      content: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Text('Booking ID: ${_key(b)}'), Text('Status: ${_label(b)}'), Text('Service: ${b['service'] ?? b['serviceType'] ?? ''}'), Text('Nurse Phone: ${b['nursePhone'] ?? ''}'),
+        Text('Total: ${_money(b, _total(b))}  •  Paid 20%: ${_money(b, _ceoFee(b))}'),
+        Text('Pay Nurse CASH After Work: ${_money(b, _nurseCash(b))}', style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
+        Text(_workPeriodLabel(b), style: TextStyle(fontSize: 12, color: _isWorkPeriodComplete(b) ? Colors.green : Colors.orange, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8), _timeline(b), const SizedBox(height: 8),
+        if (isRejected) Text('Nurse rejected - Full 20% refund due to you: ${_money(b, _ceoFee(b))}. Book another nurse.', style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold)),
+        if (rated) Text('You rated: ${b['rating'] ?? b['nurseRating']} / 5', style: const TextStyle(fontSize: 12, color: Colors.amber, fontWeight: FontWeight.bold)),
+        if (!isRejected) const Text('Terms: Nurse rejects = full 20% refund. You cancel before start = CEO keeps 20%. You cancel after start = CEO keeps 20% + you pay nurse cash for days worked.', style: TextStyle(fontSize: 11, color: Colors.grey)),
+      ])),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+        if (!isTerminal(b)) TextButton(onPressed: () { Navigator.pop(context); _cancelBooking(b); }, child: const Text('Cancel Booking', style: TextStyle(color: Colors.red))),
+        if (_status(b) == 'work_done_by_nurse' || _status(b) == 'work_done') ElevatedButton(onPressed: () { Navigator.pop(context); _confirmWorkDone(b); }, child: const Text('Confirm Work Done')),
+        if (!isTerminal(b)) ElevatedButton(onPressed: () { Navigator.pop(context); _confirmCashPaid(b); }, child: Text('Confirm Cash Paid - ${_money(b, _nurseCash(b))}')),
+        if (canRate) ElevatedButton(onPressed: () { Navigator.pop(context); _goRate(b); }, style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('⭐ Rate Nurse', style: TextStyle(color: Colors.black))),
+      ],
+    ));
   }
 
   @override
   Widget build(BuildContext context) {
+    final list = filter == 'All' ? bookings : bookings.where((b) => _status(b) == filter.toLowerCase()).toList();
+    final showing = filter == 'History' ? history : list;
     return Scaffold(
-      backgroundColor: const Color(0xFFFCE4EC),
-      appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: const Text('RATE YOUR NURSE')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error.isNotEmpty
-              ? Center(child: Text(_error))
-              : SingleChildScrollView(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(width: double.infinity, padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)), child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text('🔒 Secure Verified Rating — With Client Photo + Email + Time', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
-                        SizedBox(height: 6),
-                        Text('Only client who booked this nurse and whose job is marked COMPLETED can rate. Your rating + photo appears on homepage index for everyone.', style: TextStyle(fontSize: 13)),
-                      ])),
-                      const SizedBox(height: 16),
-                      const Text('📅 Completed Bookings to Rate', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
-                      const SizedBox(height: 10),
-                      if (_bookings.isEmpty)
-                        const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No completed bookings to rate yet. Book a nurse first, and rate after the job is marked COMPLETED.'))),
-                      for (final doc in _bookings)
-                        Builder(builder: (_) {
-                          final b = doc;
-                          final nurse = _str(b, ['nurseName', 'nurse', 'nurseEmail']);
-                          if (b['rated'] == true) return const SizedBox.shrink();
-                          return Card(
-                            child: ListTile(
-                              title: Text(nurse.isEmpty ? 'Your Nurse' : nurse),
-                              subtitle: Text('Status: ${b['status'] ?? ''} • Service: ${_str(b, ['service', 'serviceType'])}\nBooking: ${b['docId'] ?? ''}'),
-                              isThreeLine: true,
-                              trailing: ElevatedButton(
-                                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F)),
-                                onPressed: () => _showRateDialog(b, (b['docId'] ?? '').toString()),
-                                child: const Text('⭐ Rate', style: TextStyle(color: Colors.white)),
-                              ),
-                            ),
-                          );
-                        }),
-                      const SizedBox(height: 12),
-                      const Text('You rate here → Saves to publicReviews + homepageReviews with client photo + email + time. Shows on homepage index with 4.9 AVG.', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                    ],
-                  ),
-                ),
+      appBar: AppBar(title: const Text('My Bookings'), backgroundColor: const Color(0xFFD81B60)),
+      body: Column(children: [
+        Padding(padding: const EdgeInsets.all(12), child: Row(children: ['All', 'Pending', 'Accepted', 'History'].map((f) => Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3), child: ElevatedButton(onPressed: () => setState(() => filter = f), style: ElevatedButton.styleFrom(backgroundColor: filter == f ? const Color(0xFFD81B60) : Colors.grey.shade300, foregroundColor: filter == f ? Colors.white : Colors.black, padding: const EdgeInsets.symmetric(vertical: 8)), child: Text(f, style: const TextStyle(fontSize: 12)))))).toList())),
+        Expanded(child: isLoading ? const Center(child: CircularProgressIndicator()) : showing.isEmpty ? Center(child: Padding(padding: const EdgeInsets.all(20), child: Text(filter == 'History' ? 'No history yet. Completed / Cancelled jobs will appear here.' : 'No bookings yet. Book a nurse to start.', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey)))) : ListView.builder(
+          padding: const EdgeInsets.all(12), itemCount: showing.length,
+          itemBuilder: (context, i) {
+            final b = showing[i]; final s = _status(b);
+            final isRejected = s == 'rejected_by_nurse' || s == 'rejected';
+            final isHistory = filter == 'History' || isTerminal(b);
+            final rated = b['rated'] == true || b['rating'] != null || b['nurseRating'] != null;
+            final canRate = ['cash_confirmed','cash_received_by_nurse','completed','done'].contains(s) && !rated;
+            return GestureDetector(onTap: () => _showDetails(b), child: Container(margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: _labelColor(b).withOpacity(0.4)), boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 6)]), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [Expanded(child: Text('${_key(b)} — ${b['nurseName'] ?? 'Nurse'}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13))), Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: _labelColor(b), borderRadius: BorderRadius.circular(20)), child: Text(_label(b), style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)))]),
+              const SizedBox(height: 4), Text('Service: ${b['service'] ?? b['serviceType'] ?? ''}', style: const TextStyle(color: Colors.grey, fontSize: 11)),
+              const SizedBox(height: 8), _timeline(b), const SizedBox(height: 8),
+              Text('Total: ${_money(b, _total(b))}  •  Paid 20%: ${_money(b, _ceoFee(b))}', style: const TextStyle(fontSize: 12)),
+              Text('Pay Nurse CASH After Work: ${_money(b, _nurseCash(b))}', style: const TextStyle(fontSize: 12, color: Colors.orange, fontWeight: FontWeight.bold)),
+              Text(_workPeriodLabel(b), style: TextStyle(fontSize: 11, color: _isWorkPeriodComplete(b) ? Colors.green : Colors.orange, fontWeight: FontWeight.bold)),
+              if (isRejected) Text('Nurse rejected - Full 20% refund due: ${_money(b, _ceoFee(b))}', style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold)),
+              if (rated) Text('You rated: ${b['rating'] ?? b['nurseRating']} / 5', style: const TextStyle(fontSize: 11, color: Colors.amber, fontWeight: FontWeight.bold)),
+              if (b['refundStatus'] != null && b['refundStatus'] != 'no_refund_ceo_keeps_20') Text('Refund: ${b['refundStatus']} — ${_money(b, _num(b['refundAmount']))}', style: const TextStyle(fontSize: 11, color: Colors.purple, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              if (!isTerminal(b)) Row(children: [
+                Expanded(child: OutlinedButton(onPressed: () => _cancelBooking(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red), child: const Text('Cancel', style: TextStyle(fontSize: 12)))),
+                const SizedBox(width: 8),
+                if (s == 'work_done_by_nurse' || s == 'work_done') Expanded(child: ElevatedButton(onPressed: () => _confirmWorkDone(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Work Done', style: TextStyle(fontSize: 12)))),
+                if (s != 'work_done_by_nurse' && s != 'work_done') Expanded(child: ElevatedButton(onPressed: () => _confirmCashPaid(b), child: const Text('Confirm Cash Paid', style: TextStyle(fontSize: 12)))),
+              ]),
+              if (canRate) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _goRate(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('⭐ Rate Your Nurse', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12)))),
+              if (isHistory) ...[
+                if (isRejected) ...[
+                  Row(children: [Expanded(child: ElevatedButton(onPressed: () => _requestRefundNurseCancelled(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.purple), child: const Text('Request Refund', style: TextStyle(fontSize: 12)))), const SizedBox(width: 8), Expanded(child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Book Another Nurse', style: TextStyle(fontSize: 12))))]),
+                  SizedBox(width: double.infinity, child: TextButton(onPressed: () => _closeNoRebook(b), child: const Text('I Do Not Want Another Nurse - Close', style: TextStyle(fontSize: 12, color: Colors.grey)))),
+                ],
+                if (canRate) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _goRate(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('⭐ Rate Your Nurse', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12)))),
+                if (filter == 'History' || s == 'cancelled_by_client' || s == 'refund_requested') Align(alignment: Alignment.centerRight, child: TextButton.icon(onPressed: () async { final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Delete from History?'), content: const Text('This deletes it from your phone only.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Delete'))])); if (ok == true) _hideHistory(_key(b)); }, icon: const Icon(Icons.delete, size: 16, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red, fontSize: 12)))),
+              ],
+            ]))));
+          },
+        )),
+        Padding(padding: const EdgeInsets.all(12), child: SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFACC15)), child: const Text('Book a Nurse', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))))),
+      ]),
     );
   }
-}
-
-// Alias - if any other file calls RatingPage, it still works.
-class RatingPage extends RatingScreen {
-  const RatingPage({super.key});
 }
