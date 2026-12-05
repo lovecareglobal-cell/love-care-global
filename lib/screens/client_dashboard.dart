@@ -234,8 +234,6 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
             const SizedBox(height: 12),
             Row(children: [
               Expanded(child: _button('Complaint', Icons.report_problem, 'Report issue', pink, () => Navigator.pushNamed(context, '/client-complaint'))),
-              const SizedBox(width: 12),
-              Expanded(child: _button('Rate Nurse', Icons.star, 'Rate your nurse', pink, () => Navigator.pushNamed(context, '/rating'))),
             ]),
             const SizedBox(height: 12),
             Row(children: [
