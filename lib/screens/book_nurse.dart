@@ -25,7 +25,7 @@ import 'live_nurse_map.dart';
 ///   _ratingCountOf(n) reads ratingCount, _listenLiveRatings() keeps both live, and the
 ///   profile sheet + auto-picked banner show the same badge. No fake 5.
 /// - MAP FIX: No UberLiveMap embedded inside scroll (that caused double header + dark blank map).
-///   Map only opens as full page via "System picks the nearest nurse" -> LiveNurseMap in Scaffold.
+///   NO Map / Navigation button here - map lives on Client Dashboard, navigation unlocks in My Bookings after 20% payment.
 
 class BookNurseScreen extends StatefulWidget {
   const BookNurseScreen({super.key});
@@ -311,10 +311,18 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     }
   }
 
-  void _autoSelectNearest() {
+  void _autoSelectNearest() async {
     if (onlineNurses.isEmpty) return;
     if (selectedNurseId != null) return;
-    final n = onlineNurses.first;
+    Map n = onlineNurses.first;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final want = prefs.getString('dashboardSelectedNurseId') ?? '';
+      if (want.isNotEmpty) {
+        final found = onlineNurses.where((x) => x['uid'].toString() == want);
+        if (found.isNotEmpty) n = found.first;
+      }
+    } catch (_) {}
     setState(() {
       selectedNurseId = n['uid'];
       selectedNurseName = (n['name'] ?? '').toString();
@@ -339,68 +347,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     });
   }
 
-  // ===== SYSTEM PICK - OPEN MAP AS FULL PAGE - FIXED =====
-  Future<void> _openSystemPick() async {
-    if (!_paid20) { _requirePayment(); return; }
-    if (patientLat == null || clientLat == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Still waiting for GPS. Try again.')));
-      return;
-    }
-    final selected = await Navigator.push<Map<String, dynamic>>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          backgroundColor: const Color(0xFF2B0718),
-          appBar: AppBar(
-            title: const Text('Pick Nurse On Map', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-            backgroundColor: const Color(0xFF880E4F),
-            iconTheme: const IconThemeData(color: Colors.white),
-            titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-          ),
-          body: SingleChildScrollView(
-            child: LiveNurseMap(
-              patientLat: patientLat,
-              patientLng: patientLng,
-              clientLat: clientLat,
-              clientLng: clientLng,
-              searchRadiusKm: 20,
-              autoPickNearest: true,
-            ),
-          ),
-        ),
-      ),
-    );
-    if (selected != null && mounted) {
-      setState(() {
-        selectedNurseId = (selected['id'] ?? selected['uid'])?.toString();
-        selectedNurseName = (selected['name'] ?? selected['fullName'] ?? '').toString();
-        selectedNursePhone = (selected['phone'] ?? '').toString();
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('You chose $selectedNurseName - Now pay 20% CEO fee to confirm')),
-      );
-    }
-  }
 
-  void _requirePayment() {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pay 20% first to unlock nurse location, phone and Google Map navigation.')));
-  }
 
-  Future<void> _callNurse() async {
-    if (!_paid20) { _requirePayment(); return; }
-    if (selectedNursePhone.isEmpty) return;
-    final uri = Uri.parse('tel:$selectedNursePhone');
-    if (await canLaunchUrl(uri)) await launchUrl(uri);
-  }
-
-  Future<void> _openNurseOnMap(Map n) async {
-    if (!_paid20) { _requirePayment(); return; }
-    final lat = _asDouble(n['lat']);
-    final lng = _asDouble(n['lng']);
-    if (lat == 0 && lng == 0) return;
-    final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lng');
-    if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
 
   // ===== NURSE FULL PROFILE =====
   Future<Map<String, dynamic>> _fetchFullNurse(String uid) async {
@@ -683,7 +631,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
                   Expanded(child: OutlinedButton(onPressed: _pickAnotherOne, style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)), child: const Text('Look at Another Nurse'))),
                 ]),
                 // FIXED: No UberLiveMap embedded here again - it caused double Scaffold + dark blank map.
-                // Map opens only via "System picks" button below as full page.
                 const SizedBox(height: 10),
               ]),
             ),
@@ -695,26 +642,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           const SizedBox(height: 12),
           ...onlineNurses.map((n) => _nurseCard(n)),
           const SizedBox(height: 16),
-          Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                  color: const Color(0xFFC2185B).withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFFC2185B).withOpacity(0.4))),
-              child: Column(children: [
-                SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                        onPressed: _openSystemPick,
-                        style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-                        child: Text(_paid20 ? 'System picks the nearest nurse' : 'System picks the nearest nurse - Pay 20% to open map', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)))),
-                if (selectedNurseId != null)
-                  Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text('Selected: $selectedNurseName', textAlign: TextAlign.center, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
-              ])),
           const SizedBox(height: 16),
           Container(
               padding: const EdgeInsets.all(14),
@@ -775,16 +702,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('20% PAID - Unlocked for $selectedNurseName', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
-                  Text('Phone: $selectedNursePhone', style: const TextStyle(color: Colors.white)),
+                  const Text('Phone + Google Map navigation are unlocked in My Bookings.', style: TextStyle(color: Colors.white)),
                   const SizedBox(height: 10),
-                  Row(children: [
-                    Expanded(child: ElevatedButton.icon(onPressed: () { final n = onlineNurses.firstWhere((x) => x['uid'] == selectedNurseId, orElse: () => {}); if (n.isNotEmpty) _openNurseOnMap(n); }, icon: const Icon(Icons.map), label: const Text('Google Map'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B)))),
-                    const SizedBox(width: 8),
-                    Expanded(child: ElevatedButton.icon(onPressed: _callNurse, icon: const Icon(Icons.call), label: const Text('Call Nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green))),
-                  ]),
-                  const SizedBox(height: 8),
-                  SizedBox(width: double.infinity, child: OutlinedButton(onPressed: _openSystemPick, style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)), child: const Text('Open Live Nurse Map'))),
-                  const SizedBox(height: 8),
                   SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/my-bookings'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: const Text('Go to My Bookings', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
                 ])),
           const SizedBox(height: 12),
@@ -844,7 +763,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             Row(children: [ _ratingBadge(n), const SizedBox(width: 6), const Text('Verified - ONLINE', style: TextStyle(color: Colors.white70, fontSize: 11)) ]),
           ])),
           IconButton(icon: const Icon(Icons.play_circle_fill, color: Colors.yellow), tooltip: 'Watch Photo + Video', onPressed: () => _showNursePhotoVideoAuto(n)),
-          IconButton(icon: Icon(_paid20 ? Icons.map : Icons.lock, color: Colors.white70), onPressed: () => _openNurseOnMap(n)),
           if (isSel) const Icon(Icons.check_circle, color: Colors.green),
         ]),
       ),
