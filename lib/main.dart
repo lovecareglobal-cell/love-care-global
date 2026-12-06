@@ -126,8 +126,6 @@ import 'screens/nurse_dashboard.dart';
 
 import 'screens/nurse_settings.dart';
 
-import 'screens/rating.dart';
-
 import 'screens/refund_query.dart';
 
 import 'screens/sos.dart';
@@ -652,8 +650,6 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
 
           '/nurse-dashboard': (context) => NurseDashboardScreen(),
 
-          '/rating': (context) => RatingScreen(),
-
           '/refund-query': (context) => RefundQueryScreen(),
 
           '/sos': (context) => SOSScreen(),
@@ -751,7 +747,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
 
 
 // ================= 30-MIN RESUME RULE =================
-// lcg_last_screen: 'home' | 'client_dashboard' | 'nurse_dashboard' | 'client_login' | 'nurse_login' | ...
+// lcg_last_screen: 'home' | 'client_dashboard' | 'nurse_dashboard' | 'client_login' | 'nurse_login'
 // lcg_last_active: millis when app was last in foreground / last screen saved.
 // <30 min  -> return to where user left, and they can go back to homepage (homepage saves 'home').
 // >=30 min -> homepage first. First install (no timestamp) -> homepage.
@@ -1276,7 +1272,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
           foregroundColor: Colors.white,
 
-          title: const Text('Love Care Global', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+          title: const Text('ONLINE NURSES APP', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
 
           centerTitle: false,
 
@@ -1309,7 +1305,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
                       onTap: _handleSecretTap,
 
-                      child: const Column(children: [Text('LOVE', style: TextStyle(fontSize: 28)), Text('LOVE CARE GLOBAL', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold))]),
+                      child: const Column(children: [Icon(Icons.favorite, color: Colors.white, size: 64), SizedBox(height: 8), Text('EMPOWERED BY LOVE CARE GLOBAL HOME NURSING', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))]),
 
                     ),
 
@@ -1483,11 +1479,11 @@ class _LoveCareDrawer extends StatelessWidget {
 
               children: const [
 
-                Text('LOVE', style: TextStyle(fontSize: 20)),
+                Icon(Icons.favorite, color: Colors.white, size: 40),
 
                 SizedBox(height: 6),
 
-                Text('LOVE CARE GLOBAL', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                Text('LOVE CARE GLOBAL HOME NURSING', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
 
                 SizedBox(height: 4),
 
