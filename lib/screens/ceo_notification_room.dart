@@ -28,6 +28,7 @@ class _CEONotificationRoomScreenState extends State<CEONotificationRoomScreen> {
   void initState() {
     super.initState();
     _loadAll();
+    _listenActivitySources();
     _getIds().then((_) => _startReceiverSound());
   }
 
@@ -50,20 +51,166 @@ class _CEONotificationRoomScreenState extends State<CEONotificationRoomScreen> {
     return myPhones.any((p) => bPhones.contains(p)) || myEmails.any((e) => bEmails.contains(e)) || myUids.any((u) => bUids.contains(u));
   }
 
+  int _asMillis(dynamic v) {
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v) ?? DateTime.tryParse(v)?.millisecondsSinceEpoch ?? 0;
+    return 0;
+  }
+
+  void _sortAll() {
+    all.sort((a, b) => _asMillis(b['createdAt']).compareTo(_asMillis(a['createdAt'])));
+  }
+
+  // Add or update one activity entry in-memory (no crash if createdAt is a String).
+  void _addActivity(String key, Map<String, dynamic> entry) {
+    final idx = all.indexWhere((n) => n['id'] == key);
+    if (idx == -1) {
+      all.add({...entry, 'id': key, 'source': entry['source'] ?? 'activity'});
+    } else {
+      all[idx] = {...all[idx], ...entry};
+    }
+  }
+
   void _loadAll() {
     for (final path in ['ceoNotifications', 'ceoNotificationRoom']) {
       FirebaseDatabase.instance.ref(path).limitToLast(100).onValue.listen((e) {
         if (!e.snapshot.exists) { setState(() {}); return; }
-        (e.snapshot.value as Map).forEach((k, v) {
-          final val = Map<String, dynamic>.from(v as Map);
-          final idx = all.indexWhere((n) => n['id'] == k);
-          if (idx == -1) all.add({...val, 'id': k, 'source': path});
-          else all[idx] = {...all[idx], ...val};
-        });
-        all.sort((a, b) => ((b['createdAt'] ?? 0) as num).compareTo((a['createdAt'] ?? 0) as num));
+        final raw = e.snapshot.value;
+        if (raw is Map) {
+          raw.forEach((k, v) {
+            if (v is! Map) return;
+            final val = Map<String, dynamic>.from(v);
+            final idx = all.indexWhere((n) => n['id'] == k);
+            if (idx == -1) all.add({...val, 'id': k, 'source': path});
+            else all[idx] = {...all[idx], ...val};
+          });
+        } else if (raw is List) {
+          for (var i = 0; i < raw.length; i++) {
+            final v = raw[i];
+            if (v is! Map) continue;
+            final val = Map<String, dynamic>.from(v);
+            final k = (val['id'] ?? i).toString();
+            final idx = all.indexWhere((n) => n['id'] == k);
+            if (idx == -1) all.add({...val, 'id': k, 'source': path});
+            else all[idx] = {...all[idx], ...val};
+          }
+        }
+        _sortAll();
         setState(() {});
-      });
+      }, onError: (_) {});
     }
+  }
+
+  // THE FIX: nobody writes to ceoNotifications, so build activities from the
+  // real source-of-truth nodes and ALSO write each one once to ceoNotifications
+  // so it stays collected even if this screen is closed.
+  void _listenActivitySources() {
+    // 1. Bookings - every booking, payment, accept, reject, complete, cancel
+    FirebaseDatabase.instance.ref('bookings').onValue.listen((e) {
+      if (!e.snapshot.exists || e.snapshot.value is! Map) return;
+      (e.snapshot.value as Map).forEach((k, v) {
+        if (v is! Map) return;
+        final b = Map<String, dynamic>.from(v);
+        final status = (b['status'] ?? 'booking').toString();
+        final name = (b['clientName'] ?? b['clientFullName'] ?? b['nurseName'] ?? 'Client').toString();
+        final nurse = (b['nurseName'] ?? '').toString();
+        final key = 'booking_${k}_$status';
+        final entry = {
+          'type': 'booking', 'title': 'Booking: $status',
+          'message': '$name - Booking $status. ${nurse.isNotEmpty ? 'Nurse: $nurse. ' : ''}Care: ${b['careType'] ?? b['service'] ?? ''}'.trim(),
+          'createdAt': _asMillis(b['createdAt'] ?? b['time'] ?? b['updatedAt'] ?? 0) == 0 ? DateTime.now().millisecondsSinceEpoch : _asMillis(b['createdAt'] ?? b['time'] ?? b['updatedAt']),
+          'bookingId': k.toString(), 'nurseName': nurse, 'amount': b['payNow'] ?? b['amount'] ?? b['total'] ?? b['careCost'],
+          'read': false, 'source': 'activity',
+        };
+        _addActivity(key, entry);
+        _writeOnce(key, entry);
+      });
+      _sortAll();
+      setState(() {});
+    }, onError: (_) {});
+
+    // 2. New nurse registrations waiting for CEO approval
+    for (final path in ['pending_nurses', 'nurses', 'clients']) {
+      FirebaseDatabase.instance.ref(path).onValue.listen((e) {
+        if (!e.snapshot.exists || e.snapshot.value is! Map) return;
+        (e.snapshot.value as Map).forEach((k, v) {
+          if (v is! Map) return;
+          final p = Map<String, dynamic>.from(v);
+          final name = (p['name'] ?? p['fullName'] ?? 'Unknown').toString();
+          final label = path == 'pending_nurses' ? 'New nurse registration - waiting for CEO approval'
+              : path == 'nurses' ? 'Nurse registered'
+              : 'New client registered';
+          final key = '${path}_$k';
+          final entry = {
+            'type': 'booking', 'title': label, 'message': '$name - $label.',
+            'createdAt': _asMillis(p['createdAt'] ?? p['registeredAt'] ?? p['time']) == 0 ? DateTime.now().millisecondsSinceEpoch : _asMillis(p['createdAt'] ?? p['registeredAt'] ?? p['time']),
+            'nurseName': path == 'clients' ? '' : name, 'read': false, 'source': 'activity',
+          };
+          _addActivity(key, entry);
+          _writeOnce(key, entry);
+        });
+        _sortAll();
+        setState(() {});
+      }, onError: (_) {});
+    }
+
+    // 3. Withdrawals / payouts
+    for (final path in ['withdrawals', 'withdrawalRequests', 'payouts']) {
+      FirebaseDatabase.instance.ref(path).onValue.listen((e) {
+        if (!e.snapshot.exists || e.snapshot.value is! Map) return;
+        (e.snapshot.value as Map).forEach((k, v) {
+          if (v is! Map) return;
+          final w = Map<String, dynamic>.from(v);
+          final key = 'withdrawal_$k';
+          final entry = {
+            'type': 'withdrawal', 'title': 'Withdrawal: ${w['status'] ?? 'requested'}',
+            'message': '${w['nurseName'] ?? w['name'] ?? 'Nurse'} requested withdrawal.',
+            'createdAt': _asMillis(w['createdAt'] ?? w['time']) == 0 ? DateTime.now().millisecondsSinceEpoch : _asMillis(w['createdAt'] ?? w['time']),
+            'withdrawalId': k.toString(), 'nurseName': (w['nurseName'] ?? '').toString(), 'amount': w['amount'], 'read': false, 'source': 'activity',
+          };
+          _addActivity(key, entry);
+          _writeOnce(key, entry);
+        });
+        _sortAll();
+        setState(() {});
+      }, onError: (_) {});
+    }
+
+    // 4. Complaints
+    for (final path in ['complaints', 'clientComplaints', 'nurseComplaints']) {
+      FirebaseDatabase.instance.ref(path).onValue.listen((e) {
+        if (!e.snapshot.exists || e.snapshot.value is! Map) return;
+        (e.snapshot.value as Map).forEach((k, v) {
+          if (v is! Map) return;
+          final c = Map<String, dynamic>.from(v);
+          final key = 'complaint_$k';
+          final entry = {
+            'type': 'booking', 'title': 'Complaint: ${c['subject'] ?? c['type'] ?? ''}'.trim(),
+            'message': (c['message'] ?? c['details'] ?? 'A complaint was submitted.').toString(),
+            'createdAt': _asMillis(c['createdAt'] ?? c['time']) == 0 ? DateTime.now().millisecondsSinceEpoch : _asMillis(c['createdAt'] ?? c['time']),
+            'read': false, 'source': 'activity',
+          };
+          _addActivity(key, entry);
+          _writeOnce(key, entry);
+        });
+        _sortAll();
+        setState(() {});
+      }, onError: (_) {});
+    }
+  }
+
+  // Write each activity ONCE to ceoNotifications so it is collected permanently.
+  // Guard: never write entries that already came from ceoNotifications itself.
+  final Set<String> _written = {};
+  Future<void> _writeOnce(String key, Map<String, dynamic> entry) async {
+    if (_written.contains(key)) return;
+    _written.add(key);
+    try {
+      final ref = FirebaseDatabase.instance.ref('ceoNotifications/$key');
+      final snap = await ref.get();
+      if (snap.exists) return;
+      await ref.set({...entry, 'id': key, 'read': false});
+    } catch (_) {}
   }
 
   void _startReceiverSound() {
@@ -184,7 +331,7 @@ class _CEONotificationRoomScreenState extends State<CEONotificationRoomScreen> {
             const SizedBox(height: 4),
             Text(n['message'] ?? '', style: const TextStyle(fontSize: 12)),
             const SizedBox(height: 8),
-            Text('${n['createdAt'] != null ? DateTime.fromMillisecondsSinceEpoch((n['createdAt'] as num).toInt()) : ''} - ID: ${n['bookingId'] ?? n['withdrawalId'] ?? (n['id'] as String).length > 8 ? (n['id'] as String).substring((n['id'] as String).length - 8) : n['id']}${n['nurseName'] != null ? ' - Nurse: ${n['nurseName']}' : ''}${n['amount'] != null ? ' - Amount: GHS ${n['amount']}' : ''}', style: const TextStyle(fontSize: 10, color: Colors.white60)),
+            Text('${_asMillis(n['createdAt']) != 0 ? DateTime.fromMillisecondsSinceEpoch(_asMillis(n['createdAt'])) : ''} - ID: ${n['bookingId'] ?? n['withdrawalId'] ?? (n['id'] as String).length > 8 ? (n['id'] as String).substring((n['id'] as String).length - 8) : n['id']}${n['nurseName'] != null ? ' - Nurse: ${n['nurseName']}' : ''}${n['amount'] != null ? ' - Amount: GHS ${n['amount']}' : ''}', style: const TextStyle(fontSize: 10, color: Colors.white60)),
             const SizedBox(height: 10),
             Row(children: [OutlinedButton(onPressed: () => _markRead(n), child: const Text('Read', style: TextStyle(fontSize: 11))), const SizedBox(width: 6), OutlinedButton(onPressed: () => _deleteOne(n), child: const Text('Delete', style: TextStyle(fontSize: 11, color: Colors.red)))]),
           ]));
