@@ -61,6 +61,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void dispose() {
     _bookingsSub?.cancel();
     _historySub?.cancel();
+    for (final s in _extraSubs) { s.cancel(); }
     super.dispose();
   }
 
@@ -288,46 +289,99 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
   }
 
+  // Book Nurse can save to bookings, bookingsByClient, clientBookings,
+  // ceoBookings, allBookings - so listen to ALL of them and merge by booking ID.
+  // Bookings under MY OWN bookingsByClient/<my-email> key are mine by construction,
+  // so they show even if phone/uid stored on the booking differs from this login.
+  final Map<String, Map> _merged = {};
+  final List<StreamSubscription<DatabaseEvent>> _extraSubs = [];
+
+  void _rebuildFromMerged() {
+    final list = _merged.values.map((m) => Map<String, dynamic>.from(m as Map)).toList();
+    list.sort((a, b) => _num(b['createdAt'] ?? b['time'] ?? 0).compareTo(_num(a['createdAt'] ?? a['time'] ?? 0)));
+    final hist = list.where((m) => isTerminal(m) && !_hiddenHistory.contains(_key(m))).toList();
+    if (!mounted) return;
+    setState(() { bookings = list; history = hist; isLoading = false; });
+  }
+
+  void _ingest(String source, Map all, {bool onlyMineByKey = false}) {
+    var changed = false;
+    all.forEach((k, v) {
+      if (v is! Map) return;
+      final m = Map.from(v);
+      m['key'] = k.toString();
+      m['id'] ??= k.toString();
+      m['bookingId'] ??= k.toString();
+      // bookingsByClient / clientBookings: the parent key IS the client, so
+      // every booking under my own email key is mine - no phone/uid check needed.
+      if (onlyMineByKey || _isMine(m)) {
+        final id = _key(m);
+        final prev = _merged[id];
+        if (prev == null) { _merged[id] = Map<String, dynamic>.from(m); changed = true; }
+        else {
+          // Merge: keep newest non-empty fields from either copy
+          final merged = Map<String, dynamic>.from(prev);
+          m.forEach((kk, vv) { if (vv != null && vv.toString().isNotEmpty) merged[kk] = vv; });
+          _merged[id] = merged; changed = true;
+        }
+      }
+    });
+    if (changed) _rebuildFromMerged();
+  }
+
+  String _emailKey(String email, String mode) {
+    final e = email.trim().toLowerCase();
+    if (mode == 'underscore') return e.replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+    if (mode == 'comma') return e.replaceAll('.', ',');
+    if (mode == 'at') return e.replaceAll('@', '_at_').replaceAll('.', '_');
+    return e;
+  }
+
   void _listenLive() {
+    // 1. Main node - with identity check
     _bookingsSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((e) {
       if (e.snapshot.value is! Map) return;
-      final Map all = Map.from(e.snapshot.value as Map);
-      final List<Map> list = [];
-      all.forEach((k, v) {
-        if (v is Map) {
-          final m = Map.from(v);
-          m['key'] = k.toString();
-          m['id'] ??= k.toString();
-          m['bookingId'] ??= k.toString();
-          if (_isMine(m)) list.add(m);
-        }
-      });
-      list.sort((a, b) => _num(b['createdAt'] ?? b['time'] ?? 0).compareTo(_num(a['createdAt'] ?? a['time'] ?? 0)));
-      if (!mounted) return;
-      setState(() {
-        bookings = list;
-        isLoading = false;
-      });
+      _ingest('bookings', Map.from(e.snapshot.value as Map));
     });
+    // 2. Per-client nodes - under MY email keys only, no identity check needed
+    final emailKeys = <String>{};
+    for (final em in myEmails) {
+      for (final mode in ['underscore', 'comma', 'at', 'raw']) emailKeys.add(_emailKey(em, mode));
+    }
+    // Also try name-based keys Book Nurse sometimes uses
+    if (myName != null && myName!.isNotEmpty) emailKeys.add(_emailKey(myName!, 'underscore'));
+    for (final parent in ['bookingsByClient', 'clientBookings']) {
+      for (final key in emailKeys) {
+        final sub = FirebaseDatabase.instance.ref('$parent/$key').onValue.listen((e) {
+          if (e.snapshot.value is! Map) return;
+          _ingest(parent, Map.from(e.snapshot.value as Map), onlyMineByKey: true);
+        }, onError: (_) {});
+        _extraSubs.add(sub);
+      }
+    }
+    // 3. CEO / all copies - with identity check (fallback if Book Nurse wrote there only)
+    for (final parent in ['ceoBookings', 'allBookings']) {
+      final sub = FirebaseDatabase.instance.ref(parent).onValue.listen((e) {
+        if (e.snapshot.value is! Map) return;
+        _ingest(parent, Map.from(e.snapshot.value as Map));
+      }, onError: (_) {});
+      _extraSubs.add(sub);
+    }
+    // 4. Per-client under UID key
+    for (final parent in ['bookingsByClient', 'clientBookings']) {
+      for (final uid in myUids) {
+        final sub = FirebaseDatabase.instance.ref('$parent/$uid').onValue.listen((e) {
+          if (e.snapshot.value is! Map) return;
+          _ingest(parent, Map.from(e.snapshot.value as Map), onlyMineByKey: true);
+        }, onError: (_) {});
+        _extraSubs.add(sub);
+      }
+    }
   }
 
   void _loadHistory() {
-    _historySub = FirebaseDatabase.instance.ref('bookings').onValue.listen((e) {
-      if (e.snapshot.value is! Map) return;
-      final Map all = Map.from(e.snapshot.value as Map);
-      final List<Map> list = [];
-      all.forEach((k, v) {
-        if (v is Map) {
-          final m = Map.from(v);
-          m['key'] = k.toString();
-          m['id'] ??= k.toString();
-          m['bookingId'] ??= k.toString();
-          if (_isMine(m) && isTerminal(m) && !_hiddenHistory.contains(_key(m))) list.add(m);
-        }
-      });
-      list.sort((a, b) => _num(b['createdAt'] ?? b['time'] ?? 0).compareTo(_num(a['createdAt'] ?? a['time'] ?? 0)));
-      if (mounted) setState(() => history = list);
-    });
+    // History is now derived from the merged list in _rebuildFromMerged.
+    // Kept for compatibility - no separate listener needed.
   }
 
   Future<void> _updateAll(Map b, Map<String, dynamic> update) async {
