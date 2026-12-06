@@ -62,6 +62,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     _bookingsSub?.cancel();
     _historySub?.cancel();
     for (final s in _extraSubs) { s.cancel(); }
+    for (final s in _fsSubs) { s.cancel(); }
     super.dispose();
   }
 
@@ -293,6 +294,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   int _scanned = 0;
   int _matched = 0;
   final List<StreamSubscription<DatabaseEvent>> _extraSubs = [];
+  final List<StreamSubscription> _fsSubs = [];
   void _rebuildFromMerged() {
     final list = _merged.values.map((m) => Map<String, dynamic>.from(m as Map)).toList();
     list.sort((a, b) => _num(b['createdAt'] ?? b['time'] ?? 0).compareTo(_num(a['createdAt'] ?? a['time'] ?? 0)));
@@ -355,11 +357,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         if (e.snapshot.value is! Map) return;
         (e.snapshot.value as Map).forEach((outerKey, inner) {
           if (inner is! Map) return;
-          if (inner.containsKey('status') || inner.containsKey('clientName') || inner.containsKey('nurseName')) {
-            _ingest({outerKey: inner});
-          } else {
-            _ingest(Map.from(inner));
-          }
+          if (inner.containsKey('status') || inner.containsKey('clientName') || inner.containsKey('nurseName')) { _ingest({outerKey: inner}); } else { _ingest(Map.from(inner)); }
         });
       }, onError: (_) {}));
     }
@@ -369,6 +367,21 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         _ingest(Map.from(e.snapshot.value as Map));
       }, onError: (_) {}));
     }
+    // FIRESTORE - where Book Nurse / nurse side actually save. RTDB alone gave Scanned: 0.
+    for (final col in ['bookings', 'bookingsByClient', 'clientBookings', 'job_offers', 'jobOffers', 'ceoBookings', 'allBookings']) {
+      _fsSubs.add(FirebaseFirestore.instance.collection(col).snapshots().listen((snap) {
+        final map = <String, dynamic>{};
+        for (final d in snap.docs) { final data = d.data(); map[d.id] = {...data, 'key': d.id, 'id': d.id, 'bookingId': data['bookingId'] ?? d.id}; }
+        _ingest(map);
+      }, onError: (_) {}));
+    }
+    try {
+      _fsSubs.add(FirebaseFirestore.instance.collectionGroup('bookings').snapshots().listen((snap) {
+        final map = <String, dynamic>{};
+        for (final d in snap.docs) { map[d.id] = {...d.data(), 'key': d.id}; }
+        _ingest(map);
+      }, onError: (_) {}));
+    } catch (_) {}
   }
   void _loadHistory() {}
   Future<void> _updateAll(Map b, Map<String, dynamic> update) async {
@@ -693,7 +706,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
                     Text('My email: ${myEmails.isEmpty ? '-' : myEmails.join(', ')}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
                     Text('My name: ${myName ?? '-'}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
                     const SizedBox(height: 8),
-                    const Text('If Scanned = 0, Book Nurse did not save the booking. If Matched = 0, the booking was made with a different phone / email / account.', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.grey)),
+                    const Text('If Scanned = 0, no booking reached any database. If Matched = 0, booking was made with a different phone / email / account.', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.grey)),
                   ])))
                 : ListView.builder(
                     padding: const EdgeInsets.all(12),
