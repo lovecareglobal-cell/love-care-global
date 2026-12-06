@@ -289,13 +289,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
   }
 
-  // Book Nurse can save to bookings, bookingsByClient, clientBookings,
-  // ceoBookings, allBookings - so listen to ALL of them and merge by booking ID.
-  // Bookings under MY OWN bookingsByClient/<my-email> key are mine by construction,
-  // so they show even if phone/uid stored on the booking differs from this login.
   final Map<String, Map> _merged = {};
+  int _scanned = 0;
+  int _matched = 0;
   final List<StreamSubscription<DatabaseEvent>> _extraSubs = [];
-
   void _rebuildFromMerged() {
     final list = _merged.values.map((m) => Map<String, dynamic>.from(m as Map)).toList();
     list.sort((a, b) => _num(b['createdAt'] ?? b['time'] ?? 0).compareTo(_num(a['createdAt'] ?? a['time'] ?? 0)));
@@ -303,23 +300,21 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (!mounted) return;
     setState(() { bookings = list; history = hist; isLoading = false; });
   }
-
-  void _ingest(String source, Map all, {bool onlyMineByKey = false}) {
+  void _ingest(Map all, {bool onlyMineByKey = false}) {
     var changed = false;
     all.forEach((k, v) {
       if (v is! Map) return;
+      _scanned++;
       final m = Map.from(v);
       m['key'] = k.toString();
       m['id'] ??= k.toString();
       m['bookingId'] ??= k.toString();
-      // bookingsByClient / clientBookings: the parent key IS the client, so
-      // every booking under my own email key is mine - no phone/uid check needed.
       if (onlyMineByKey || _isMine(m)) {
+        _matched++;
         final id = _key(m);
         final prev = _merged[id];
         if (prev == null) { _merged[id] = Map<String, dynamic>.from(m); changed = true; }
         else {
-          // Merge: keep newest non-empty fields from either copy
           final merged = Map<String, dynamic>.from(prev);
           m.forEach((kk, vv) { if (vv != null && vv.toString().isNotEmpty) merged[kk] = vv; });
           _merged[id] = merged; changed = true;
@@ -328,7 +323,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     });
     if (changed) _rebuildFromMerged();
   }
-
   String _emailKey(String email, String mode) {
     final e = email.trim().toLowerCase();
     if (mode == 'underscore') return e.replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
@@ -336,54 +330,47 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (mode == 'at') return e.replaceAll('@', '_at_').replaceAll('.', '_');
     return e;
   }
-
   void _listenLive() {
-    // 1. Main node - with identity check
     _bookingsSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((e) {
       if (e.snapshot.value is! Map) return;
-      _ingest('bookings', Map.from(e.snapshot.value as Map));
+      _ingest(Map.from(e.snapshot.value as Map));
     });
-    // 2. Per-client nodes - under MY email keys only, no identity check needed
     final emailKeys = <String>{};
-    for (final em in myEmails) {
-      for (final mode in ['underscore', 'comma', 'at', 'raw']) emailKeys.add(_emailKey(em, mode));
-    }
-    // Also try name-based keys Book Nurse sometimes uses
+    for (final em in myEmails) { for (final mode in ['underscore', 'comma', 'at', 'raw']) emailKeys.add(_emailKey(em, mode)); }
     if (myName != null && myName!.isNotEmpty) emailKeys.add(_emailKey(myName!, 'underscore'));
     for (final parent in ['bookingsByClient', 'clientBookings']) {
       for (final key in emailKeys) {
-        final sub = FirebaseDatabase.instance.ref('$parent/$key').onValue.listen((e) {
+        _extraSubs.add(FirebaseDatabase.instance.ref('$parent/$key').onValue.listen((e) {
           if (e.snapshot.value is! Map) return;
-          _ingest(parent, Map.from(e.snapshot.value as Map), onlyMineByKey: true);
-        }, onError: (_) {});
-        _extraSubs.add(sub);
+          _ingest(Map.from(e.snapshot.value as Map), onlyMineByKey: true);
+        }, onError: (_) {}));
       }
-    }
-    // 3. CEO / all copies - with identity check (fallback if Book Nurse wrote there only)
-    for (final parent in ['ceoBookings', 'allBookings']) {
-      final sub = FirebaseDatabase.instance.ref(parent).onValue.listen((e) {
-        if (e.snapshot.value is! Map) return;
-        _ingest(parent, Map.from(e.snapshot.value as Map));
-      }, onError: (_) {});
-      _extraSubs.add(sub);
-    }
-    // 4. Per-client under UID key
-    for (final parent in ['bookingsByClient', 'clientBookings']) {
       for (final uid in myUids) {
-        final sub = FirebaseDatabase.instance.ref('$parent/$uid').onValue.listen((e) {
+        _extraSubs.add(FirebaseDatabase.instance.ref('$parent/$uid').onValue.listen((e) {
           if (e.snapshot.value is! Map) return;
-          _ingest(parent, Map.from(e.snapshot.value as Map), onlyMineByKey: true);
-        }, onError: (_) {});
-        _extraSubs.add(sub);
+          _ingest(Map.from(e.snapshot.value as Map), onlyMineByKey: true);
+        }, onError: (_) {}));
       }
+      _extraSubs.add(FirebaseDatabase.instance.ref(parent).onValue.listen((e) {
+        if (e.snapshot.value is! Map) return;
+        (e.snapshot.value as Map).forEach((outerKey, inner) {
+          if (inner is! Map) return;
+          if (inner.containsKey('status') || inner.containsKey('clientName') || inner.containsKey('nurseName')) {
+            _ingest({outerKey: inner});
+          } else {
+            _ingest(Map.from(inner));
+          }
+        });
+      }, onError: (_) {}));
+    }
+    for (final parent in ['ceoBookings', 'allBookings']) {
+      _extraSubs.add(FirebaseDatabase.instance.ref(parent).onValue.listen((e) {
+        if (e.snapshot.value is! Map) return;
+        _ingest(Map.from(e.snapshot.value as Map));
+      }, onError: (_) {}));
     }
   }
-
-  void _loadHistory() {
-    // History is now derived from the merged list in _rebuildFromMerged.
-    // Kept for compatibility - no separate listener needed.
-  }
-
+  void _loadHistory() {}
   Future<void> _updateAll(Map b, Map<String, dynamic> update) async {
     final id = _key(b);
     if (id.isEmpty) return;
@@ -697,7 +684,17 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
             child: isLoading
               ? const Center(child: CircularProgressIndicator())
               : showing.isEmpty
-                ? const Center(child: Text('No bookings yet'))
+                ? Center(child: Padding(padding: const EdgeInsets.all(20), child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const Text('No bookings yet', style: TextStyle(fontSize: 16)),
+                    const SizedBox(height: 12),
+                    Text('Scanned: $_scanned - Matched yours: $_matched', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                    const SizedBox(height: 6),
+                    Text('My phone: ${myPhones.isEmpty ? '-' : myPhones.join(', ')}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                    Text('My email: ${myEmails.isEmpty ? '-' : myEmails.join(', ')}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                    Text('My name: ${myName ?? '-'}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                    const SizedBox(height: 8),
+                    const Text('If Scanned = 0, Book Nurse did not save the booking. If Matched = 0, the booking was made with a different phone / email / account.', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.grey)),
+                  ])))
                 : ListView.builder(
                     padding: const EdgeInsets.all(12),
                     itemCount: showing.length,
