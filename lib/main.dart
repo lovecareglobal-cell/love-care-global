@@ -126,6 +126,8 @@ import 'screens/nurse_dashboard.dart';
 
 import 'screens/nurse_settings.dart';
 
+import 'screens/rating.dart';
+
 import 'screens/refund_query.dart';
 
 import 'screens/sos.dart';
@@ -431,9 +433,34 @@ void main() async {
 
 
 
-class LoveCareApp extends StatelessWidget {
-
+class LoveCareApp extends StatefulWidget {
   const LoveCareApp({super.key});
+  @override
+  State<LoveCareApp> createState() => _LoveCareAppState();
+}
+
+class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // App closed / backgrounded -> stamp the time. StartupGate reads this on next open.
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached || state == AppLifecycleState.hidden) {
+      _touchResume();
+    }
+  }
+
+  @override
 
   @override
 
@@ -625,6 +652,8 @@ class LoveCareApp extends StatelessWidget {
 
           '/nurse-dashboard': (context) => NurseDashboardScreen(),
 
+          '/rating': (context) => RatingScreen(),
+
           '/refund-query': (context) => RefundQueryScreen(),
 
           '/sos': (context) => SOSScreen(),
@@ -720,6 +749,27 @@ class LoveCareApp extends StatelessWidget {
 
 
 
+
+// ================= 30-MIN RESUME RULE =================
+// lcg_last_screen: 'home' | 'client_dashboard' | 'nurse_dashboard' | 'client_login' | 'nurse_login' | ...
+// lcg_last_active: millis when app was last in foreground / last screen saved.
+// <30 min  -> return to where user left, and they can go back to homepage (homepage saves 'home').
+// >=30 min -> homepage first. First install (no timestamp) -> homepage.
+Future<void> _saveResume(String screen) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('lcg_last_screen', screen);
+    await prefs.setInt('lcg_last_active', DateTime.now().millisecondsSinceEpoch);
+  } catch (_) {}
+}
+
+Future<void> _touchResume() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('lcg_last_active', DateTime.now().millisecondsSinceEpoch);
+  } catch (_) {}
+}
+
 // ================= STARTUP GATE =================
 
 class StartupGate extends StatelessWidget {
@@ -733,6 +783,16 @@ class StartupGate extends StatelessWidget {
       final user = FirebaseAuth.instance.currentUser;
 
       final prefs = await SharedPreferences.getInstance();
+
+      // 30-MIN RULE: homepage first unless user closed <30 min ago and left somewhere else.
+      final lastActive = prefs.getInt('lcg_last_active') ?? 0;
+      final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
+      final minsSinceClose = lastActive == 0 ? 999999 : DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(lastActive)).inMinutes;
+      if (lastActive == 0 || minsSinceClose >= 30 || lastScreen == 'home') {
+        await _saveResume('home');
+        return LoveCareHomePage();
+      }
+      // <30 min: fall through to the normal decide logic below -> dashboard / login = where user left.
 
       final clientPending = prefs.getBool('client_pending_verification') == true;
 
@@ -794,10 +854,12 @@ class StartupGate extends StatelessWidget {
 
             await prefs.setBool('client_pending_verification', false);
 
+            await _saveResume('client_dashboard');
             return ClientDashboardScreen();
 
           } else {
 
+            await _saveResume('client_login');
             return ClientLoginPage();
 
           }
@@ -818,17 +880,19 @@ class StartupGate extends StatelessWidget {
 
           if (fresh.emailVerified && d['isApproved'] == true) {
 
+            await _saveResume('nurse_dashboard');
             return NurseDashboardScreen();
 
           }
 
+          await _saveResume('nurse_login');
           return NurseLoginPage();
 
         }
 
       } catch (_) {}
 
-      if (fresh.emailVerified) return ClientLoginPage();
+      if (fresh.emailVerified) { await _saveResume('client_login'); return ClientLoginPage(); }
 
       return LoveCareHomePage();
 
@@ -1124,67 +1188,15 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
     super.initState();
 
+    _saveResume('home');
     WidgetsBinding.instance.addPostFrameCallback((_) {
-
       if (Uri.base.queryParameters['ceo'] == 'true') {
-
         Navigator.pushNamed(context, '/lc-ceo-9x7k2q-2026');
-
-      } else {
-
-        _showWelcomePopup();
-
       }
-
     });
 
   }
 
-  void _showWelcomePopup() {
-
-    showDialog(
-
-      context: context,
-
-      barrierDismissible: false,
-
-      builder: (context) => AlertDialog(
-
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-
-        title: const Text('Welcome', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold)),
-
-        content: const Column(
-
-          mainAxisSize: MainAxisSize.min,
-
-          children: [
-
-            Text('Trusted Care, With Love', textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold)),
-
-            SizedBox(height: 12),
-
-            Text('Nurses are verified by CEO before they can care for you.\nClients verify email and login immediately - No CEO approval for Clients.', textAlign: TextAlign.center, style: TextStyle(fontSize: 13)),
-
-            SizedBox(height: 10),
-
-            Text('WARNING:  Not for emergencies. For emergency, call 112 / Ambulance immediately.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold)),
-
-          ],
-
-        ),
-
-        actions: [
-
-          Center(child: ElevatedButton(onPressed: () => Navigator.pop(context), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 12)), child: const Text('Start [Client] ', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
-
-        ],
-
-      ),
-
-    );
-
-  }
 
   void _showAboutPopup() {
 
@@ -1264,7 +1276,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
           foregroundColor: Colors.white,
 
-          title: const Text('ONLINE NURSES APP', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+          title: const Text('Love Care Global', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
 
           centerTitle: false,
 
@@ -1297,7 +1309,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
                       onTap: _handleSecretTap,
 
-                      child: const Column(children: [Icon(Icons.favorite, color: Colors.white, size: 64), SizedBox(height: 8), Text('EMPOWERED BY LOVE CARE GLOBAL HOME NURSING', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))]),
+                      child: const Column(children: [Text('LOVE', style: TextStyle(fontSize: 28)), Text('LOVE CARE GLOBAL', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold))]),
 
                     ),
 
@@ -1471,11 +1483,11 @@ class _LoveCareDrawer extends StatelessWidget {
 
               children: const [
 
-                Icon(Icons.favorite, color: Colors.white, size: 40),
+                Text('LOVE', style: TextStyle(fontSize: 20)),
 
                 SizedBox(height: 6),
 
-                Text('LOVE CARE GLOBAL HOME NURSING', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                Text('LOVE CARE GLOBAL', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
 
                 SizedBox(height: 4),
 
