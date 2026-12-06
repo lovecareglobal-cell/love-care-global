@@ -67,7 +67,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   String normPhone(String? p) {
     if (p == null) return '';
     var d = p.replaceAll(RegExp(r'[^0-9]'), '');
-    if (d.length > 9 && d.startsWith('233')) d = '0${d.substring(3)}';
+    if (d.startsWith('233')) d = d.substring(3);
+    if (d.startsWith('0')) d = d.substring(1);
+    if (d.length > 9) d = d.substring(d.length - 9);
     return d;
   }
 
@@ -76,7 +78,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   Future<void> _collectIdentities() async {
     final prefs = await SharedPreferences.getInstance();
     final user = FirebaseAuth.instance.currentUser;
-    myName = prefs.getString('userName') ?? user?.displayName;
+    myName = prefs.getString('userName') ?? prefs.getString('clientName') ?? prefs.getString('fullName') ?? prefs.getString('name') ?? user?.displayName;
     if (user != null) {
       myUids.add(user.uid);
       if (user.email != null) myEmails.add(normEmail(user.email));
@@ -106,7 +108,33 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     return myPhones.isEmpty && myEmails.isEmpty && myUids.isEmpty;
   }
 
-  String _status(Map b) => (b['status'] ?? '').toString().toLowerCase();
+  // Normalise every status word the nurse / CEO / other screens can write,
+  // so the timeline + label + filters + History never lose a booking mid-journey.
+  String _status(Map b) {
+    var s = (b['status'] ?? b['bookingStatus'] ?? b['state'] ?? '').toString().toLowerCase().trim();
+    s = s.replaceAll(' ', '_').replaceAll('-', '_');
+    if (['', 'new_booking', 'created', 'awaiting_nurse', 'awaiting_acceptance', 'waiting'].contains(s)) return 'pending';
+    if (['nurse_accepted', 'approved', 'confirmed', 'accept', 'nurse_confirmed', 'accepted_by_nurse'].contains(s)) return 'accepted';
+    if (['nurse_on_the_way', 'on_the_way_to_patient', 'en_route', 'heading', 'on_way', 'traveling', 'travelling', 'nurse_started'].contains(s)) return 'on_the_way';
+    if (['nurse_arrived', 'nurse_reached', 'reached', 'arrival'].contains(s)) return 'arrived';
+    if (['started', 'work_started', 'working', 'started_work', 'in_progress_by_nurse', 'care_started', 'nurse_started_work', 'inprogress'].contains(s)) return 'in_progress';
+    if (['close', 'closing', 'almost_done', 'finishing'].contains(s)) return 'close';
+    if (['finished', 'done_by_nurse', 'nurse_finished', 'work_completed', 'nurse_done', 'work_finished', 'completed_by_nurse'].contains(s)) return 'work_done_by_nurse';
+    if (['confirmed_finished', 'finished_by_client', 'client_confirmed', 'confirmed_by_client', 'work_confirmed'].contains(s)) return 'client_confirmed_finished';
+    if (['cash_paid', 'paid_cash', 'cash_received', 'cash_paid_to_nurse', 'cash_confirmed_by_client'].contains(s)) return 'cash_confirmed';
+    if (['cash_received_by_nurse', 'nurse_received_cash', 'nurse_confirmed_cash'].contains(s)) return 'cash_received_by_nurse';
+    if (['complete', 'completed', 'done', 'finished_fully', 'closed'].contains(s)) return 'completed';
+    if (['nurse_rejected', 'declined', 'declined_by_nurse', 'reject', 'nurse_declined', 'rejected_by_nurse'].contains(s)) return 'rejected_by_nurse';
+    if (['cancelled_by_nurse', 'nurse_cancelled', 'nurse_canceled'].contains(s)) return 'rejected_by_nurse';
+    if (['cancelled_by_client', 'canceled_by_client', 'client_cancelled', 'client_canceled'].contains(s)) return 'cancelled_by_client';
+    if (['cancelled', 'canceled', 'cancel'].contains(s)) return 'cancelled';
+    if (['rejected', 'reject'].contains(s)) return 'rejected_by_nurse';
+    if (['refund_requested', 'refund', 'refund_pending'].contains(s)) return 'refund_requested';
+    if (['refund_approved', 'refund_accepted'].contains(s)) return 'refund_approved';
+    if (['refund_paid', 'refunded', 'refund_completed'].contains(s)) return 'refund_paid';
+    if (['closed_no_rebook', 'closed', 'no_rebook'].contains(s)) return 'closed_no_rebook';
+    return s;
+  }
   String _key(Map b) => (b['key'] ?? b['bookingId'] ?? b['id'] ?? '').toString();
 
   double _num(dynamic x) {
@@ -588,7 +616,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final list = filter == 'All' ? bookings : bookings.where((b) => _status(b) == filter.toLowerCase()).toList();
+    final list = filter == 'All' ? bookings : filter == 'Accepted' ? bookings.where((b) => ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'work_done', 'client_confirmed_finished'].contains(_status(b))).toList() : filter == 'Pending' ? bookings.where((b) => ['pending', 'new'].contains(_status(b))).toList() : bookings.where((b) => _status(b) == filter.toLowerCase()).toList();
     final showing = filter == 'History' ? history : list;
     return Scaffold(
       appBar: AppBar(title: const Text('My Bookings'), backgroundColor: const Color(0xFFD81B60)),
