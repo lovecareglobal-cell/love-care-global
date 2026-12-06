@@ -394,7 +394,51 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
     return 0;
   }
 
-  String _normStatus(Map m) => (m['status'] ?? '').toString().toLowerCase().trim();
+  // Same canonical statuses as client My Bookings - so both sides never disagree.
+  String _normStatus(Map m) {
+    var s = (m['status'] ?? m['bookingStatus'] ?? m['state'] ?? '').toString().toLowerCase().trim().replaceAll(' ', '_').replaceAll('-', '_');
+    if (['', 'new_booking', 'created', 'awaiting_nurse', 'awaiting_acceptance', 'waiting'].contains(s)) return 'pending';
+    if (['nurse_accepted', 'approved', 'confirmed', 'accept', 'nurse_confirmed', 'accepted_by_nurse'].contains(s)) return 'accepted';
+    if (['nurse_on_the_way', 'on_the_way_to_patient', 'en_route', 'heading', 'on_way', 'traveling', 'travelling', 'nurse_started'].contains(s)) return 'on_the_way';
+    if (['nurse_arrived', 'nurse_reached', 'reached', 'arrival'].contains(s)) return 'arrived';
+    if (['started', 'work_started', 'working', 'started_work', 'in_progress_by_nurse', 'care_started', 'nurse_started_work', 'inprogress'].contains(s)) return 'in_progress';
+    if (['close', 'closing', 'almost_done', 'finishing'].contains(s)) return 'close';
+    if (['work_completed', 'finished', 'done_by_nurse', 'nurse_finished', 'work_finished', 'completed_by_nurse'].contains(s)) return 'work_done_by_nurse';
+    if (['confirmed_finished', 'finished_by_client', 'client_confirmed', 'confirmed_by_client', 'work_confirmed'].contains(s)) return 'client_confirmed_finished';
+    if (['cash_paid', 'paid_cash', 'cash_received', 'cash_paid_to_nurse', 'cash_confirmed_by_client'].contains(s)) return 'cash_confirmed';
+    if (['cash_received_by_nurse', 'nurse_received_cash', 'nurse_confirmed_cash'].contains(s)) return 'cash_received_by_nurse';
+    if (['complete', 'completed', 'done', 'finished_fully', 'closed'].contains(s)) return 'completed';
+    if (['nurse_rejected', 'declined', 'declined_by_nurse', 'reject', 'nurse_declined', 'rejected_by_nurse'].contains(s)) return 'rejected_by_nurse';
+    if (['cancelled_by_nurse', 'nurse_cancelled', 'nurse_canceled'].contains(s)) return 'rejected_by_nurse';
+    if (['cancelled_by_client', 'canceled_by_client', 'client_cancelled', 'client_canceled'].contains(s)) return 'cancelled_by_client';
+    if (['cancelled', 'canceled', 'cancel'].contains(s)) return 'cancelled';
+    if (['rejected', 'reject'].contains(s)) return 'rejected_by_nurse';
+    if (['refund_requested', 'refund', 'refund_pending'].contains(s)) return 'refund_requested';
+    if (['refund_approved', 'refund_accepted'].contains(s)) return 'refund_approved';
+    if (['refund_paid', 'refunded', 'refund_completed'].contains(s)) return 'refund_paid';
+    if (['closed_no_rebook', 'closed', 'no_rebook'].contains(s)) return 'closed_no_rebook';
+    return s;
+  }
+
+  // Every nurse action is reported to CEO Notifications - same keys the CEO room reads.
+  Future<void> _reportToCEO(Map o, String newStatus, Map<String, dynamic> payload) async {
+    final id = (o['__id'] ?? o['bookingId'] ?? '').toString();
+    if (id.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final nurse = ownerName.isNotEmpty ? ownerName : (o['nurseName'] ?? 'Nurse').toString();
+    final client = _clientName(o);
+    final key = 'booking_${id}_$newStatus';
+    final entry = {
+      'type': 'booking', 'title': 'Booking: $newStatus',
+      'message': 'Nurse $nurse - $newStatus. Client: $client. Booking: $id.',
+      'createdAt': now, 'bookingId': id, 'nurseName': nurse, 'clientName': client,
+      'amount': o['total'] ?? o['amount'] ?? o['price'] ?? o['careCost'],
+      'status': newStatus, 'read': false, 'lastChangedBy': 'nurse',
+    };
+    try { await FirebaseDatabase.instance.ref('ceoNotifications/$key').set(entry); } catch (_) {}
+    try { await FirebaseDatabase.instance.ref('ceoNotificationRoom/$key').set(entry); } catch (_) {}
+    try { await FirebaseDatabase.instance.ref('ceoBookings/$id').update(payload); } catch (_) {}
+  }
 
   int _parseTime(dynamic v) {
     if (v == null) return 0;
@@ -482,8 +526,8 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
   Map<String, dynamic>? get _activeBusyBooking {
     for (final o in _offers) {
       final s = _normStatus(o);
-      if (s == 'accepted' || s == 'in_progress' || s == 'confirmed' || s == 'work_completed') {
-        if (s == 'work_completed') return o;
+      if (s == 'accepted' || s == 'on_the_way' || s == 'arrived' || s == 'in_progress' || s == 'close' || s == 'work_done_by_nurse') {
+        if (s == 'work_done_by_nurse') return o;
         if (!_isPeriodFinished(o)) return o;
       }
     }
@@ -533,6 +577,7 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
     try {
       await FirebaseFirestore.instance.collection('bookings').doc(id).set(payload, SetOptions(merge: true));
     } catch (_) {}
+    await _reportToCEO(o, newStatus, payload);
     final idx = _offers.indexWhere((e) => (e['__id'] ?? '') == id);
     if (idx >= 0) {
       setState(() {
@@ -586,6 +631,18 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
       'refundDue': true,
     });
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rejected. Client go get refund.')));
+  }
+
+  Future<void> _onTheWay(Map o) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await _updateStatus(o, 'on_the_way', extra: {'onTheWayAt': now, 'trackingAllowed': true, 'canClientTrack': true, 'nurseAccepted': true});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('On The Way. Client can track you.'))); 
+  }
+
+  Future<void> _arrived(Map o) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await _updateStatus(o, 'arrived', extra: {'arrivedAt': now, 'trackingAllowed': true, 'canClientTrack': true, 'nurseAccepted': true});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Arrived at client house. Tap START WORK.')));
   }
 
   Future<void> _startWork(Map o) async {
@@ -642,7 +699,7 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
       ),
     );
     if (confirm != true) return;
-    await _updateStatus(o, 'work_completed', extra: {'workCompletedAt': DateTime.now().millisecondsSinceEpoch, 'paymentStatus': 'awaiting_client_confirmation', 'paymentMethod': 'cash'});
+    await _updateStatus(o, 'work_done_by_nurse', extra: {'workCompletedAt': DateTime.now().millisecondsSinceEpoch, 'paymentStatus': 'awaiting_client_confirmation', 'paymentMethod': 'cash'});
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Marked Completed. Waiting for client cash confirm.')));
   }
 
@@ -655,11 +712,11 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Cannot confirm yet. ${_countdownText(o)}')));
       return;
     }
-    if (_normStatus(o) != 'work_completed') {
+    if (_normStatus(o) != 'work_done_by_nurse') {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Nurse must mark Work Completed first.')));
       return;
     }
-    await _updateStatus(o, 'completed', extra: {'paymentStatus': 'paid_cash', 'paidAt': DateTime.now().millisecondsSinceEpoch, 'completedAt': DateTime.now().millisecondsSinceEpoch});
+    await _updateStatus(o, 'cash_confirmed', extra: {'paymentStatus': 'paid_cash', 'paidAt': DateTime.now().millisecondsSinceEpoch, 'completedAt': DateTime.now().millisecondsSinceEpoch});
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cash Confirmed. Booking Completed. Nurse FREE.')));
   }
 
@@ -756,12 +813,12 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
     } else if (_seg == 1) {
       list = _offers.where((e) {
         final s = _normStatus(e);
-        return s == 'pending' || s == 'accepted' || s == 'in_progress' || s == 'confirmed' || s == 'work_completed';
+        return ['pending', 'accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed'].contains(s);
       }).toList();
     } else {
       list = _offers.where((e) {
         final s = _normStatus(e);
-        return s == 'completed' || s == 'cancelled' || s == 'done';
+        return ['completed', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'rejected', 'refund_requested', 'refund_approved', 'refund_paid', 'closed_no_rebook', 'rated'].contains(s);
       }).toList();
     }
     if (_recent) list = list.take(10).toList();
@@ -774,8 +831,8 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
   @override
   Widget build(BuildContext context) {
     final filtered = _filtered;
-    final activeCount = _offers.where((e) => ['pending', 'accepted', 'in_progress', 'confirmed', 'work_completed'].contains(_normStatus(e))).length;
-    final histCount = _offers.where((e) => ['completed', 'cancelled', 'done'].contains(_normStatus(e))).length;
+    final activeCount = _offers.where((e) => ['pending', 'accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed'].contains(_normStatus(e))).length;
+    final histCount = _offers.where((e) => ['completed', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'rejected', 'refund_requested', 'refund_approved', 'refund_paid', 'closed_no_rebook', 'rated'].contains(_normStatus(e))).length;
     return Scaffold(
       backgroundColor: pinkLight,
       appBar: AppBar(
@@ -922,7 +979,7 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
                       ],
                     ),
                   ),
-                  Chip(label: Text(statusRaw.toUpperCase(), style: const TextStyle(fontSize: 10, color: Colors.white)), backgroundColor: pinkPrimary),
+                  Chip(label: Text(status.toUpperCase(), style: const TextStyle(fontSize: 10, color: Colors.white)), backgroundColor: pinkPrimary),
                 ],
               ),
               const SizedBox(height: 8),
@@ -952,7 +1009,17 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
                   const SizedBox(width: 8),
                   Expanded(child: ElevatedButton(onPressed: () => _rejectBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white)))),
                 ]),
-              if (status == 'accepted' || status == 'confirmed')
+              if (status == 'accepted')
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(onPressed: () => _onTheWay(o), icon: const Icon(Icons.directions_car), label: const Text('ON THE WAY'), style: ElevatedButton.styleFrom(backgroundColor: darkPink, foregroundColor: Colors.white)),
+                ),
+              if (status == 'on_the_way')
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(onPressed: () => _arrived(o), icon: const Icon(Icons.location_on), label: const Text('ARRIVED AT CLIENT HOUSE'), style: ElevatedButton.styleFrom(backgroundColor: darkPink, foregroundColor: Colors.white)),
+                ),
+              if (status == 'arrived')
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(onPressed: () => _startWork(o), icon: const Icon(Icons.play_arrow), label: const Text('START WORK - I am at Client House'), style: ElevatedButton.styleFrom(backgroundColor: darkPink, foregroundColor: Colors.white)),
@@ -962,9 +1029,9 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
                   width: double.infinity,
                   child: ElevatedButton.icon(onPressed: finished ? () => _markCompleted(o) : null, icon: const Icon(Icons.check_circle), label: Text(finished ? 'Work Completed' : _countdownText(o)), style: ElevatedButton.styleFrom(backgroundColor: finished ? darkPink : Colors.grey, foregroundColor: Colors.white)),
                 ),
-              if (status == 'work_completed')
+              if (status == 'work_done_by_nurse')
                 Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(8)), child: const Text('Waiting for Client to confirm Cash Payment.', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-              if (status == 'completed')
+              if (status == 'cash_confirmed' || status == 'completed')
                 Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.teal.shade50, borderRadius: BorderRadius.circular(8)), child: const Text('COMPLETED - Cash Paid - Nurse FREE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.teal))),
             ],
           ),
@@ -1009,7 +1076,11 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
                   const SizedBox(width: 8),
                   Expanded(child: ElevatedButton(onPressed: () { Navigator.pop(context); _rejectBooking(o); }, style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white)))),
                 ]),
-              if (status == 'accepted' || status == 'confirmed')
+              if (status == 'accepted')
+                SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () { Navigator.pop(context); _onTheWay(o); }, icon: const Icon(Icons.directions_car), label: const Text('ON THE WAY'), style: ElevatedButton.styleFrom(backgroundColor: darkPink, foregroundColor: Colors.white))),
+              if (status == 'on_the_way')
+                SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () { Navigator.pop(context); _arrived(o); }, icon: const Icon(Icons.location_on), label: const Text('ARRIVED'), style: ElevatedButton.styleFrom(backgroundColor: darkPink, foregroundColor: Colors.white))),
+              if (status == 'arrived')
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(onPressed: () {
@@ -1025,7 +1096,7 @@ class _MyJobOfferPageState extends State<MyJobOfferScreen> {
                     _markCompleted(o);
                   } : null, child: Text(finished ? 'Work Completed' : 'Period Not Finished')),
                 ),
-              if (status == 'work_completed')
+              if (status == 'work_done_by_nurse')
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(onPressed: () {
