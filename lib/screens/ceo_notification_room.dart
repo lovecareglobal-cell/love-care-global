@@ -197,6 +197,81 @@ class _CEONotificationRoomScreenState extends State<CEONotificationRoomScreen> {
         setState(() {});
       }, onError: (_) {});
     }
+
+    // 5. Ratings - client rates nurse (does NOT change booking status, so bookings listener misses it)
+    for (final path in ['nurseRatings', 'ratings', 'clientRatings', 'nurseReviews']) {
+      FirebaseDatabase.instance.ref(path).onValue.listen((e) {
+        if (!e.snapshot.exists || e.snapshot.value is! Map) return;
+        (e.snapshot.value as Map).forEach((nurseId, perNurse) {
+          if (perNurse is! Map) return;
+          perNurse.forEach((bookingId, v) {
+            if (v is! Map) return;
+            final r = Map<String, dynamic>.from(v);
+            final key = 'rating_${nurseId}_$bookingId';
+            final entry = {
+              'type': 'booking', 'title': 'Rating: ${r['rating'] ?? r['stars'] ?? ''} / 5',
+              'message': '${r['clientName'] ?? 'Client'} rated nurse ${r['nurseName'] ?? ''} - ${r['rating'] ?? ''}/5. ${r['comment'] ?? r['review'] ?? ''}'.trim(),
+              'createdAt': _asMillis(r['createdAt'] ?? r['time']) == 0 ? DateTime.now().millisecondsSinceEpoch : _asMillis(r['createdAt'] ?? r['time']),
+              'bookingId': bookingId.toString(), 'nurseName': (r['nurseName'] ?? '').toString(), 'read': false, 'source': 'activity',
+            };
+            _addActivity(key, entry);
+            _writeOnce(key, entry);
+          });
+        });
+        _sortAll();
+        setState(() {});
+      }, onError: (_) {});
+    }
+
+    // 6. Chats / messages - nurse-client + group chat
+    for (final path in ['chats', 'messages', 'groupChat', 'group_chat', 'conversations', 'chatMessages']) {
+      FirebaseDatabase.instance.ref(path).onValue.listen((e) {
+        if (!e.snapshot.exists || e.snapshot.value is! Map) return;
+        void handleMsg(String key, Map m) {
+          final entry = {
+            'type': 'booking', 'title': 'Message: ${m['senderName'] ?? m['sender'] ?? 'User'}',
+            'message': (m['text'] ?? m['message'] ?? m['content'] ?? 'Sent a message').toString(),
+            'createdAt': _asMillis(m['createdAt'] ?? m['timestamp'] ?? m['time']) == 0 ? DateTime.now().millisecondsSinceEpoch : _asMillis(m['createdAt'] ?? m['timestamp'] ?? m['time']),
+            'nurseName': (m['nurseName'] ?? m['senderName'] ?? '').toString(), 'read': false, 'source': 'activity',
+          };
+          _addActivity(key, entry);
+          _writeOnce(key, entry);
+        }
+        (e.snapshot.value as Map).forEach((k1, v1) {
+          if (v1 is Map && (v1['text'] != null || v1['message'] != null)) {
+            handleMsg('msg_${path}_$k1', Map<String, dynamic>.from(v1));
+          } else if (v1 is Map) {
+            v1.forEach((k2, v2) {
+              if (v2 is Map) handleMsg('msg_${path}_${k1}_$k2', Map<String, dynamic>.from(v2));
+            });
+          }
+        });
+        _sortAll();
+        setState(() {});
+      }, onError: (_) {});
+    }
+
+    // 7. Payments / transactions (if stored outside bookings)
+    for (final path in ['payments', 'transactions', 'paystackPayments']) {
+      FirebaseDatabase.instance.ref(path).onValue.listen((e) {
+        if (!e.snapshot.exists || e.snapshot.value is! Map) return;
+        (e.snapshot.value as Map).forEach((k, v) {
+          if (v is! Map) return;
+          final p = Map<String, dynamic>.from(v);
+          final key = 'payment_$k';
+          final entry = {
+            'type': 'booking', 'title': 'Payment: ${p['status'] ?? 'paid'}',
+            'message': '${p['clientName'] ?? p['name'] ?? 'Client'} - Payment ${p['status'] ?? ''}. Booking: ${p['bookingId'] ?? ''}.',
+            'createdAt': _asMillis(p['createdAt'] ?? p['time']) == 0 ? DateTime.now().millisecondsSinceEpoch : _asMillis(p['createdAt'] ?? p['time']),
+            'bookingId': (p['bookingId'] ?? '').toString(), 'amount': p['amount'], 'read': false, 'source': 'activity',
+          };
+          _addActivity(key, entry);
+          _writeOnce(key, entry);
+        });
+        _sortAll();
+        setState(() {});
+      }, onError: (_) {});
+    }
   }
 
   // Write each activity ONCE to ceoNotifications so it is collected permanently.
