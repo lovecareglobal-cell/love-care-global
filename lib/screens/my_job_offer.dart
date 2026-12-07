@@ -6,10 +6,10 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// My Job Offers - NURSE - OWNER HEADER - FULL CORRECTED FILE
-/// Top: Nurse owner photo + name + rating + email + phone
-/// Card: Client photo + Client name + phone + location + cash
-/// Class name = MyJobOfferScreen (singular) to match main.dart
+/// My Job Offers - NURSE - MIRRORED + TIMER + 3-WAY CANCEL
+/// Start Work -> Timer start, Nurse LOCKED, WorkDone/Cash/Rating LOCKED till timer finish
+/// Cancel during timer: Nurse Request -> Client Agree -> CEO Approve
+/// Arrival = System, no confirm
 
 class MyJobOfferScreen extends StatefulWidget {
   const MyJobOfferScreen({super.key});
@@ -40,7 +40,6 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   String ownerPhone = '';
   double ownerRatingAvg = 0;
   int ownerRatingCount = 0;
-
   final Map<String, Map<String, dynamic>> _clientProfiles = {};
 
   StreamSubscription<DatabaseEvent>? _liveRtSub;
@@ -205,6 +204,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     }
   }
 
+  // SAME canonical statuses as client side
   String _normStatus(Map m) {
     var s = (m['status'] ?? m['bookingStatus'] ?? '').toString().toLowerCase().trim().replaceAll(' ', '_').replaceAll('-', '_');
     if (['', 'new_booking', 'created', 'awaiting_nurse', 'waiting'].contains(s)) return 'pending';
@@ -221,11 +221,58 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     if (['nurse_rejected', 'declined', 'rejected_by_nurse'].contains(s)) return 'rejected_by_nurse';
     if (['cancelled_by_client', 'client_cancelled'].contains(s)) return 'cancelled_by_client';
     if (['cancelled', 'canceled'].contains(s)) return 'cancelled';
+    if (['cancel_requested_by_client', 'cancel_requested_by_nurse', 'cancel_requested'].contains(s)) return 'cancel_requested';
+    if (['cancel_pending_ceo', 'cancel_waiting_ceo'].contains(s)) return 'cancel_pending_ceo';
     if (['refund_requested'].contains(s)) return 'refund_requested';
     if (['refund_approved'].contains(s)) return 'refund_approved';
     if (['refund_paid', 'refunded'].contains(s)) return 'refund_paid';
     if (['closed_no_rebook'].contains(s)) return 'closed_no_rebook';
     return s;
+  }
+
+  double _num(dynamic x) {
+    if (x == null) return 0;
+    if (x is num) return x.toDouble();
+    return double.tryParse(x.toString()) ?? 0;
+  }
+
+  // TIMER - same as client side
+  int _days(Map m) {
+    final d = _num(m['days'] ?? m['durationDays'] ?? 1);
+    return d <= 0 ? 1 : d.toInt();
+  }
+
+  int _startAt(Map m) {
+    final v = m['startWorkAt'] ?? m['workStartedAt'] ?? 0;
+    if (v is int) return v;
+    return int.tryParse(v.toString()) ?? 0;
+  }
+
+  int _endAt(Map m) {
+    final v = m['expectedEndAt'] ?? 0;
+    if (v is int && v > 0) return v;
+    final s = _startAt(m);
+    if (s > 0) return s + (_days(m) * 24 * 60 * 60 * 1000);
+    return 0;
+  }
+
+  bool _timerStarted(Map m) => _startAt(m) > 0;
+  bool _timerDone(Map m) {
+    final e = _endAt(m);
+    if (e <= 0) return false;
+    return DateTime.now().millisecondsSinceEpoch >= e;
+  }
+
+  String _remainingText(Map m) {
+    final e = _endAt(m);
+    if (e <= 0) return '';
+    final diff = e - DateTime.now().millisecondsSinceEpoch;
+    if (diff <= 0) return 'Time reached - Work Done now open';
+    final days = diff ~/ (24 * 60 * 60 * 1000);
+    final hours = (diff % (24 * 60 * 60 * 1000)) ~/ (60 * 60 * 1000);
+    final mins = (diff % (60 * 60 * 1000)) ~/ (60 * 1000);
+    if (days > 0) return '$days d $hours h $mins m remaining';
+    return '$hours h $mins m remaining';
   }
 
   bool _isMine(Map m) {
@@ -296,9 +343,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
       if (doc.exists && doc.data() != null) _applyOwner(doc.data()!);
     });
     _ownerRtSub = FirebaseDatabase.instance.ref('nurses/$uid').onValue.listen((e) {
-      if (e.snapshot.exists && e.snapshot.value is Map) {
-        _applyOwner(Map<String, dynamic>.from(e.snapshot.value as Map));
-      }
+      if (e.snapshot.exists && e.snapshot.value is Map) _applyOwner(Map<String, dynamic>.from(e.snapshot.value as Map));
     });
   }
 
@@ -321,13 +366,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     List<Map<String, dynamic>> rtOffers = [];
     try {
       final db = FirebaseDatabase.instance;
-      final results = await Future.wait([
-        db.ref('bookings').get(),
-        db.ref('job_offers').get(),
-        db.ref('jobOffers').get(),
-        db.ref('bookingsByNurse/$uid').get(),
-        db.ref('nurseBookings/$uid').get(),
-      ]);
+      final results = await Future.wait([db.ref('bookings').get(), db.ref('job_offers').get(), db.ref('jobOffers').get(), db.ref('bookingsByNurse/$uid').get(), db.ref('nurseBookings/$uid').get()]);
       for (int idx = 0; idx < results.length; idx++) {
         final snap = results[idx];
         if (!snap.exists) continue;
@@ -355,10 +394,7 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     _rebuildLists();
     try {
       final fs = FirebaseFirestore.instance;
-      final snaps = await Future.wait([
-        fs.collection('job_offers').limit(100).get().catchError((e) => null),
-        fs.collection('bookings').limit(100).get().catchError((e) => null),
-      ]);
+      final snaps = await Future.wait([fs.collection('job_offers').limit(100).get().catchError((e) => null), fs.collection('bookings').limit(100).get().catchError((e) => null)]);
       List<Map<String, dynamic>> fsOffers = [];
       List<Map<String, dynamic>> fsBooked = [];
       for (final s in snaps) {
@@ -394,26 +430,9 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
 
   Widget _myRatingBadge() {
     if (ownerRatingAvg <= 0) {
-      return const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.star_border, color: Colors.white70, size: 14),
-          SizedBox(width: 2),
-          Text('Not rated yet', style: TextStyle(color: Colors.white70, fontSize: 12)),
-        ],
-      );
+      return const Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.star_border, color: Colors.white70, size: 14), SizedBox(width: 2), Text('Not rated yet', style: TextStyle(color: Colors.white70, fontSize: 12))]);
     }
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Icon(Icons.star, color: Colors.amber, size: 15),
-        const SizedBox(width: 2),
-        Text(ownerRatingAvg.toStringAsFixed(1), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-        if (ownerRatingCount > 0) Text(' ($ownerRatingCount)', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        const SizedBox(width: 4),
-        const Text('Tap to see reviews', style: TextStyle(color: Colors.white70, fontSize: 11, decoration: TextDecoration.underline)),
-      ],
-    );
+    return Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.star, color: Colors.amber, size: 15), const SizedBox(width: 2), Text(ownerRatingAvg.toStringAsFixed(1), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)), if (ownerRatingCount > 0) Text(' ($ownerRatingCount)', style: const TextStyle(color: Colors.white70, fontSize: 12)), const SizedBox(width: 4), const Text('Tap to see reviews', style: TextStyle(color: Colors.white70, fontSize: 11, decoration: TextDecoration.underline))]);
   }
 
   Future<void> _showMyRating() async {
@@ -428,36 +447,13 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
       }
     } catch (_) {}
     if (!mounted) return;
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('My Reviews'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: reviews.isEmpty
-              ? const Text('No reviews yet')
-              : ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: reviews.length,
-                  itemBuilder: (_, i) {
-                    final r = reviews[i];
-                    final cn = (r['clientName'] ?? 'C').toString();
-                    return ListTile(
-                      leading: CircleAvatar(child: Text(cn.isEmpty ? 'C' : cn[0])),
-                      title: Text('${r['rating'] ?? ''} stars - $cn'),
-                      subtitle: Text((r['comment'] ?? '').toString()),
-                    );
-                  },
-                ),
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
-      ),
-    );
+    showDialog(context: context, builder: (_) => AlertDialog(title: const Text('My Reviews'), content: SizedBox(width: double.maxFinite, child: reviews.isEmpty ? const Text('No reviews yet') : ListView.builder(shrinkWrap: true, itemCount: reviews.length, itemBuilder: (_, i) {
+      final r = reviews[i];
+      final cn = (r['clientName'] ?? 'C').toString();
+      return ListTile(leading: CircleAvatar(child: Text(cn.isEmpty ? 'C' : cn[0])), title: Text('${r['rating'] ?? ''} stars - $cn'), subtitle: Text((r['comment'] ?? '').toString()));
+    })), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))]));
   }
 
-  String _countdownText(Map o) => '';
-
-  // FIXED - was Map payload (dynamic), now Map<String,dynamic>
   Future<void> _reportToCEO(Map o, String newStatus, Map<String, dynamic> payload) async {
     try {
       await FirebaseDatabase.instance.ref('ceoBookings/${o['__id']}').update(Map<String, Object?>.from(payload));
@@ -488,6 +484,11 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
       }
       final comma = (o['clientEmail'] ?? '').toString().replaceAll('.', ',');
       if (comma.isNotEmpty) await FirebaseDatabase.instance.ref('bookingsByClient/$comma/$id').update(Map<String, Object?>.from(payload));
+      final cuid = (o['clientId'] ?? '').toString();
+      if (cuid.isNotEmpty) {
+        await FirebaseDatabase.instance.ref('bookingsByClient/$cuid/$id').update(Map<String, Object?>.from(payload));
+        await FirebaseDatabase.instance.ref('clientBookings/$cuid/$id').update(Map<String, Object?>.from(payload));
+      }
     } catch (_) {}
     try {
       await FirebaseDatabase.instance.ref('ceoBookings/$id').update(Map<String, Object?>.from(payload));
@@ -507,6 +508,15 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     _loadAll();
   }
 
+  Future<void> _setNurseBusy(String nurseId, bool busy) async {
+    if (nurseId.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await FirebaseDatabase.instance.ref('nurses/$nurseId').update({'status': busy ? 'busy' : 'available', 'availability': busy ? 'busy' : 'available', 'isBusy': busy, 'updatedAt': now});
+      await FirebaseDatabase.instance.ref('onlineNurses/$nurseId').update({'status': busy ? 'busy' : 'available', 'isBusy': busy});
+    } catch (_) {}
+  }
+
   Future<void> _acceptBooking(Map o) async {
     if (_isBusy && (_activeBusyBooking?['__id'] != o['__id'])) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('You are BUSY with ${_activeBusyBooking?['__id']}. Finish it first.')));
@@ -518,31 +528,78 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
   }
 
   Future<void> _rejectBooking(Map o) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Reject Booking?'),
-        content: const Text('Reject this job? Client go get full 20% refund. You go become Available again.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep Job')),
-          ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject')),
-        ],
-      ),
-    );
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Reject Booking?'), content: const Text('Reject this job? Client go get full 20% refund. You go become Available again.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep Job')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject'))]));
     if (ok != true) return;
     await _updateStatus(o, 'rejected_by_nurse', extra: {'nurseAccepted': false, 'trackingAllowed': false, 'canClientTrack': false});
   }
 
-  Future<void> _startWork(Map o) async => await _updateStatus(o, 'in_progress', extra: {'workStartedAt': DateTime.now().millisecondsSinceEpoch});
-  Future<void> _arrived(Map o) async => await _updateStatus(o, 'arrived');
-  Future<void> _workDone(Map o) async => await _updateStatus(o, 'work_done_by_nurse', extra: {'workDoneAt': DateTime.now().millisecondsSinceEpoch});
+  Future<void> _onTheWay(Map o) async => await _updateStatus(o, 'on_the_way', extra: {'onTheWayAt': DateTime.now().millisecondsSinceEpoch});
+  Future<void> _arrived(Map o) async => await _updateStatus(o, 'arrived', extra: {'arrivedAt': DateTime.now().millisecondsSinceEpoch, 'arrivedBySystem': true});
+
+  // START WORK - TIMER START + NURSE LOCKED
+  Future<void> _startWork(Map o) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final days = _days(o);
+    final end = now + (days * 24 * 60 * 60 * 1000);
+    await _updateStatus(o, 'in_progress', extra: {'workStartedAt': now, 'startWorkAt': now, 'expectedEndAt': end, 'durationDays': days, 'nurseBusy': true, 'isBusy': true});
+    await _setNurseBusy(ownerUid.isNotEmpty ? ownerUid : (o['nurseId'] ?? '').toString(), true);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Work started - Timer: $days day(s). You are LOCKED until timer finish.')));
+  }
+
+  // WORK DONE - LOCKED till timer finish
+  Future<void> _workDone(Map o) async {
+    if (_timerStarted(o) && !_timerDone(o)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Timer never finish yet - ${_remainingText(o)}. Work Done LOCKED. You fit only Request Cancel (Need Client + CEO).')));
+      return;
+    }
+    await _updateStatus(o, 'work_done_by_nurse', extra: {'workDoneAt': DateTime.now().millisecondsSinceEpoch});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Work Done sent - Waiting client confirm')));
+  }
+
+  Future<void> _confirmCashReceived(Map o) async {
+    if (_timerStarted(o) && !_timerDone(o)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Timer never finish yet - ${_remainingText(o)}')));
+      return;
+    }
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Received?'), content: const Text('Confirm client paid you CASH? After this, client go rate you and you go become Available again.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Yes, Received'))]));
+    if (ok != true) return;
+    await _updateStatus(o, 'cash_received_by_nurse', extra: {'cashReceivedByNurse': true, 'cashReceivedAt': DateTime.now().millisecondsSinceEpoch});
+    await _setNurseBusy(ownerUid.isNotEmpty ? ownerUid : (o['nurseId'] ?? '').toString(), false);
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cash received - Waiting client rating. You are Available again.')));
+  }
+
+  // 3-WAY CANCEL - NURSE side
+  Future<void> _requestCancel(Map o) async {
+    final s = _normStatus(o);
+    if (!_timerStarted(o) && s == 'pending') {
+      // Before Accept - nurse fit reject alone
+      await _rejectBooking(o);
+      return;
+    }
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Request Cancel?'), content: Text('Timer dey run - ${_remainingText(o)}. Cancel need Client agree + CEO approve.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Yes, Request Cancel'))]));
+    if (ok != true) return;
+    await _updateStatus(o, 'cancel_requested', extra: {'cancelRequestedBy': 'nurse', 'cancelRequestedAt': DateTime.now().millisecondsSinceEpoch});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cancel requested - Waiting Client agree + CEO approve')));
+  }
+
+  Future<void> _agreeClientCancel(Map o) async {
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Agree to Cancel?'), content: const Text('Client want cancel. You agree? Go to CEO for final approve.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Agree'))]));
+    if (ok != true) return;
+    await _updateStatus(o, 'cancel_pending_ceo', extra: {'nurseAgreedCancel': true, 'cancelAgreedAt': DateTime.now().millisecondsSinceEpoch});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You agree - Waiting CEO approve')));
+  }
+
+  Future<void> _rejectCancelRequest(Map o) async {
+    await _updateStatus(o, 'in_progress', extra: {'cancelRequestedBy': '', 'cancelRejectedBy': 'nurse'});
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You reject cancel - Work continue, timer still dey run')));
+  }
 
   @override
   Widget build(BuildContext context) {
-    final activeCount = _offers.where((e) => ['pending', 'accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed'].contains(_normStatus(e))).length;
+    final activeCount = _offers.where((e) => ['pending', 'accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed', 'cancel_requested', 'cancel_pending_ceo'].contains(_normStatus(e))).length;
     final histCount = _offers.where((e) => ['completed', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_requested', 'refund_approved', 'refund_paid', 'closed_no_rebook', 'rated'].contains(_normStatus(e))).length;
     final filtered = _offers.where((o) {
-      if (_seg == 1 && !['pending', 'accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed'].contains(_normStatus(o))) return false;
+      if (_seg == 1 && !['pending', 'accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed', 'cancel_requested', 'cancel_pending_ceo'].contains(_normStatus(o))) return false;
       if (_seg == 2 && !['completed', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_requested', 'refund_approved', 'refund_paid', 'closed_no_rebook', 'rated'].contains(_normStatus(o))) return false;
       if (_q.isNotEmpty) {
         final q = _q.toLowerCase();
@@ -553,103 +610,20 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     return Scaffold(
       backgroundColor: pinkLight,
       appBar: AppBar(backgroundColor: darkPink, title: const Text('My Job Offers', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), iconTheme: const IconThemeData(color: Colors.white), actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _loadAll)]),
-      body: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(14),
-            color: darkPink,
-            child: Row(
-              children: [
-                CircleAvatar(radius: 26, backgroundColor: Colors.white24, backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null, child: ownerPhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
-                      const SizedBox(height: 2),
-                      GestureDetector(onTap: _showMyRating, child: _myRatingBadge()),
-                      Text(ownerEmail.isNotEmpty ? ownerEmail : 'Your live profile', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                      if (ownerPhone.isNotEmpty) Text(ownerPhone, style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                      const Text('You - Nurse Owner of this page', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (_isBusy)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.all(12),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(color: Colors.orange.shade100, borderRadius: BorderRadius.circular(12)),
-              child: Text('LOCKED - BUSY with ${_activeBusyBooking?['__id']}'),
-            ),
-          // FIXED - Icon no be const again, because pinkPrimary na static const now e fit be const, but we leave am non-const to be safe
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: TextField(
-              onChanged: (v) => setState(() => _q = v),
-              decoration: InputDecoration(
-                hintText: 'Search my offers...',
-                prefixIcon: Icon(Icons.search, color: pinkPrimary),
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
-                _segBtn('All', 0, _offers.length),
-                const SizedBox(width: 8),
-                _segBtn('Active', 1, activeCount),
-                const SizedBox(width: 8),
-                _segBtn('History', 2, histCount),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-          Expanded(
-            child: filtered.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.work_off_outlined, size: 56, color: pinkPrimary),
-                        const SizedBox(height: 10),
-                        const Text('No job offers yet.', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.black)),
-                        const SizedBox(height: 12),
-                        ElevatedButton(onPressed: _loadAll, style: ElevatedButton.styleFrom(backgroundColor: pinkPrimary), child: const Text('Refresh', style: TextStyle(color: Colors.white))),
-                      ],
-                    ),
-                  )
-                : ListView.builder(
-                    itemCount: filtered.length,
-                    itemBuilder: (context, i) => _buildCard(filtered[i]),
-                  ),
-          ),
-        ],
-      ),
+      body: Column(children: [
+        Container(width: double.infinity, padding: const EdgeInsets.all(14), color: darkPink, child: Row(children: [CircleAvatar(radius: 26, backgroundColor: Colors.white24, backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null, child: ownerPhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null), const SizedBox(width: 12), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)), const SizedBox(height: 2), GestureDetector(onTap: _showMyRating, child: _myRatingBadge()), Text(ownerEmail.isNotEmpty ? ownerEmail : 'Your live profile', style: const TextStyle(color: Colors.white70, fontSize: 12)), if (ownerPhone.isNotEmpty) Text(ownerPhone, style: const TextStyle(color: Colors.white70, fontSize: 12)), const Text('You - Nurse Owner', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold))]))])),
+        if (_isBusy) Container(width: double.infinity, margin: const EdgeInsets.all(12), padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.orange.shade100, borderRadius: BorderRadius.circular(12)), child: Text('LOCKED - BUSY with ${_activeBusyBooking?['__id']}')),
+        Padding(padding: const EdgeInsets.all(12), child: TextField(onChanged: (v) => setState(() => _q = v), decoration: InputDecoration(hintText: 'Search my offers...', prefixIcon: Icon(Icons.search, color: pinkPrimary), filled: true, fillColor: Colors.white, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none)))),
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [_segBtn('All', 0, _offers.length), const SizedBox(width: 8), _segBtn('Active', 1, activeCount), const SizedBox(width: 8), _segBtn('History', 2, histCount)])),
+        const SizedBox(height: 10),
+        Expanded(child: filtered.isEmpty ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.work_off_outlined, size: 56, color: pinkPrimary), const SizedBox(height: 10), const Text('No job offers yet.', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.black)), const SizedBox(height: 12), ElevatedButton(onPressed: _loadAll, style: ElevatedButton.styleFrom(backgroundColor: pinkPrimary), child: const Text('Refresh', style: TextStyle(color: Colors.white)))])) : ListView.builder(itemCount: filtered.length, itemBuilder: (context, i) => _buildCard(filtered[i]))),
+      ]),
     );
   }
 
   Widget _segBtn(String label, int idx, int count) {
     final sel = _seg == idx;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() => _seg = idx),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: BoxDecoration(color: sel ? darkPink : Colors.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: pinkBorder)),
-          child: Center(child: Text('$label ($count)', style: TextStyle(color: sel ? Colors.white : Colors.black, fontWeight: FontWeight.bold))),
-        ),
-      ),
-    );
+    return Expanded(child: GestureDetector(onTap: () => setState(() => _seg = idx), child: Container(padding: const EdgeInsets.symmetric(vertical: 10), decoration: BoxDecoration(color: sel ? darkPink : Colors.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: pinkBorder)), child: Center(child: Text('$label ($count)', style: TextStyle(color: sel ? Colors.white : Colors.black, fontWeight: FontWeight.bold))))));
   }
 
   Widget _buildCard(Map o) {
@@ -660,55 +634,34 @@ class _MyJobOfferScreenState extends State<MyJobOfferScreen> {
     final status = _normStatus(o);
     final amount = (o['amount'] ?? o['price'] ?? o['total'] ?? o['totalAmount'] ?? '').toString();
     final cash = (o['nurseCash'] ?? o['nurseCashAmount'] ?? '').toString();
+    final timerRunning = _timerStarted(o) && !_timerDone(o);
+    final cancelByClient = (o['cancelRequestedBy'] ?? '').toString() == 'client';
+    final cancelByNurse = (o['cancelRequestedBy'] ?? '').toString() == 'nurse';
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: pinkBorder)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              CircleAvatar(radius: 24, backgroundImage: cPhoto.isNotEmpty ? NetworkImage(cPhoto) : null, child: cPhoto.isEmpty ? const Icon(Icons.person) : null),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(cName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                    Text('Booking ${o['__id'] ?? ''}', style: const TextStyle(color: Colors.grey, fontSize: 11)),
-                    Text(cPhone, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                  ],
-                ),
-              ),
-              Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: darkPink, borderRadius: BorderRadius.circular(20)), child: Text(status.toUpperCase(), style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text('Location: $cLoc', style: const TextStyle(fontSize: 12)),
-          Text('Total: $amount  •  Your Cash (80%): $cash', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 10),
-          if (status == 'pending')
-            Row(
-              children: [
-                Expanded(child: ElevatedButton(onPressed: () => _acceptBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept', style: TextStyle(color: Colors.white)))),
-                const SizedBox(width: 8),
-                Expanded(child: ElevatedButton(onPressed: () => _rejectBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white)))),
-              ],
-            ),
-          if (status == 'accepted')
-            Row(
-              children: [
-                Expanded(child: ElevatedButton(onPressed: () => _arrived(o), child: const Text('Arrived'))),
-                const SizedBox(width: 8),
-                Expanded(child: ElevatedButton(onPressed: () => _startWork(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Start Work', style: TextStyle(color: Colors.white)))),
-              ],
-            ),
-          if (status == 'in_progress' || status == 'arrived')
-            SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _workDone(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.blue), child: const Text('Work Done', style: TextStyle(color: Colors.white)))),
-          if (status == 'work_done_by_nurse') const Text('Waiting for client to confirm work done + pay cash', style: TextStyle(color: Colors.orange, fontSize: 12)),
-        ],
-      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [CircleAvatar(radius: 24, backgroundImage: cPhoto.isNotEmpty ? NetworkImage(cPhoto) : null, child: cPhoto.isEmpty ? const Icon(Icons.person) : null), const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(cName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)), Text('Booking ${o['__id'] ?? ''}', style: const TextStyle(color: Colors.grey, fontSize: 11)), Text(cPhone, style: const TextStyle(color: Colors.grey, fontSize: 12))])), Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: darkPink, borderRadius: BorderRadius.circular(20)), child: Text(status.toUpperCase(), style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)))]),
+        const SizedBox(height: 8),
+        Text('Location: $cLoc', style: const TextStyle(fontSize: 12)),
+        Text('Total: $amount  -  Your Cash (80%): $cash  -  ${_days(o)} day(s)', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+        if (_timerStarted(o)) Padding(padding: const EdgeInsets.only(top: 8), child: Container(width: double.infinity, padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: timerRunning ? Colors.orange.shade50 : Colors.green.shade50, borderRadius: BorderRadius.circular(8)), child: Row(children: [Icon(timerRunning ? Icons.timer : Icons.check_circle, size: 16, color: timerRunning ? Colors.orange : Colors.green), const SizedBox(width: 6), Expanded(child: Text(timerRunning ? 'WORKING - ${_remainingText(o)} - You are LOCKED' : 'TIME REACHED - Work Done now open', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)))]))),
+        if (status == 'cancel_requested') Padding(padding: const EdgeInsets.only(top: 8), child: Container(width: double.infinity, padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(8)), child: Text(cancelByClient ? 'Client want cancel - Agree or Reject? Waiting CEO after you agree.' : cancelByNurse ? 'You requested cancel - Waiting Client agree + CEO approve.' : 'Cancel requested', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.purple)))),
+        if (status == 'cancel_pending_ceo') const Padding(padding: EdgeInsets.only(top: 8), child: Text('Both agree - Waiting CEO final approve', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.purple))),
+        const SizedBox(height: 10),
+        if (status == 'pending') Row(children: [Expanded(child: ElevatedButton(onPressed: () => _acceptBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept', style: TextStyle(color: Colors.white)))), const SizedBox(width: 8), Expanded(child: ElevatedButton(onPressed: () => _rejectBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white))))]),
+        if (status == 'accepted') Row(children: [Expanded(child: ElevatedButton(onPressed: () => _onTheWay(o), child: const Text('On The Way'))), const SizedBox(width: 8), Expanded(child: ElevatedButton(onPressed: () => _arrived(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.blue), child: const Text('Arrived (System)', style: TextStyle(color: Colors.white))))]),
+        if (status == 'on_the_way') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _arrived(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.blue), child: const Text('Arrived at Client Home (System)', style: TextStyle(color: Colors.white)))),
+        if (status == 'arrived') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _startWork(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Start Work - Timer Start + Lock', style: TextStyle(color: Colors.white)))),
+        if (status == 'in_progress') Column(children: [SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _workDone(o), style: ElevatedButton.styleFrom(backgroundColor: timerRunning ? Colors.grey : Colors.blue), child: Text(timerRunning ? 'Work Done LOCKED - ${_remainingText(o)}' : 'Work Done', style: const TextStyle(color: Colors.white)))), const SizedBox(height: 8), SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () => _requestCancel(o), style: OutlinedButton.styleFrom(foregroundColor: Colors.red), child: const Text('Request Cancel (Need Client + CEO)')))]),
+        if (status == 'cancel_requested' && cancelByClient) Row(children: [Expanded(child: ElevatedButton(onPressed: () => _agreeClientCancel(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.purple), child: const Text('Agree Cancel', style: TextStyle(color: Colors.white)))), const SizedBox(width: 8), Expanded(child: ElevatedButton(onPressed: () => _rejectCancelRequest(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Reject - Continue', style: TextStyle(color: Colors.white))))]),
+        if (status == 'work_done_by_nurse') const Text('Waiting for client to confirm work done + pay cash', style: TextStyle(color: Colors.orange, fontSize: 12)),
+        if (status == 'client_confirmed_finished') const Text('Client confirmed - Waiting cash', style: TextStyle(color: Colors.green, fontSize: 12)),
+        if (status == 'cash_confirmed') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmCashReceived(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Cash Received', style: TextStyle(color: Colors.white)))),
+        if (status == 'cash_received_by_nurse') const Text('Cash received - Waiting client rating. You are Available again.', style: TextStyle(color: Colors.green, fontSize: 12)),
+        if (status == 'accepted' || status == 'on_the_way') SizedBox(width: double.infinity, child: TextButton(onPressed: () => _requestCancel(o), child: const Text('Request Cancel', style: TextStyle(color: Colors.red)))),
+      ]),
     );
   }
 }
