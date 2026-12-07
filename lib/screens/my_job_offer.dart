@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
-import '../providers/auth_provider.dart';
-import '../widgets/custom_drawer.dart';
 
 class MyJobOffersScreen extends StatefulWidget {
   const MyJobOffersScreen({super.key});
@@ -46,8 +44,7 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
   Future<void> _loadOffers() async {
     setState(() => _loading = true);
     try {
-      final auth = Provider.of<AuthProvider>(context, listen: false);
-      final uid = auth.currentUser?.uid ?? '';
+      final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
       if (uid.isEmpty) {
         setState(() => _loading = false);
         return;
@@ -72,8 +69,8 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
       }
       // Newest first
       list.sort((a, b) {
-        final at = (a['createdAt'] ?? 0) as num;
-        final bt = (b['createdAt'] ?? 0) as num;
+        final at = _num(a['createdAt']);
+        final bt = _num(b['createdAt']);
         return bt.compareTo(at);
       });
 
@@ -86,6 +83,12 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
     } catch (e) {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  num _num(dynamic v) {
+    if (v == null) return 0;
+    if (v is num) return v;
+    return num.tryParse(v.toString()) ?? 0;
   }
 
   List<Map<String, dynamic>> _filtered(String status) {
@@ -183,7 +186,31 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      drawer: const CustomDrawer(),
+      drawer: Drawer(
+        backgroundColor: const Color(0xFFFCE4EC),
+        child: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            const DrawerHeader(
+              decoration: BoxDecoration(color: Color(0xFF880E4F)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.favorite, color: Colors.white, size: 40),
+                  SizedBox(height: 6),
+                  Text('LOVE CARE GLOBAL HOME NURSING', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                  SizedBox(height: 4),
+                  Text('Trusted Care, With Love\nAccra, Ghana', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                ],
+              ),
+            ),
+            ListTile(leading: const Icon(Icons.home, color: Color(0xFF880E4F)), title: const Text('Home'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/home'); }),
+            ListTile(leading: const Icon(Icons.dashboard, color: Color(0xFF880E4F)), title: const Text('Nurse Dashboard'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-dashboard'); }),
+            ListTile(leading: const Icon(Icons.work, color: Color(0xFF880E4F)), title: const Text('My Job Offers'), onTap: () => Navigator.pop(context)),
+            ListTile(leading: const Icon(Icons.settings, color: Color(0xFF880E4F)), title: const Text('Nurse Settings'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-settings'); }),
+          ],
+        ),
+      ),
       appBar: AppBar(
         title: const Text('My Job Offers'),
         bottom: TabBar(
