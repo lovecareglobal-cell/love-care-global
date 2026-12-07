@@ -424,7 +424,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     );
   }
 
-  Widget _nurseCard(Map n) {
+  Widget _nurseCard(Map<String, dynamic> n) {
     final id = (n['nurseId'] ?? n['id'] ?? '').toString();
     final selected = _selectedNurse != null && (_selectedNurse!['nurseId'] ?? _selectedNurse!['id']) == id;
     final rating = _num(n['ratingAvg'] ?? n['rating'] ?? n['averageRating'] ?? 0);
@@ -444,7 +444,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         title: Text(nurseName, style: const TextStyle(fontWeight: FontWeight.bold)),
         subtitle: Text('⭐ $rating • $_currency ${rate.toStringAsFixed(0)}/day • ${n['location'] ?? ''}'),
         trailing: selected ? const Icon(Icons.check_circle, color: Colors.green) : const Icon(Icons.radio_button_unchecked),
-        onTap: () => setState(() => _selectedNurse = n),
+        onTap: () => setState(() => _selectedNurse = Map<String, dynamic>.from(n)),
       ),
     );
   }
