@@ -27,7 +27,6 @@ dependencies:
   google_maps_flutter: ^2.10.0
 
   # KEEP FOR NOW - CEO Live Tracking Map still uses flutter_map
-  # We go convert am to Google later, but if we remove am now, build go fail
   flutter_map: ^8.2.1
   latlong2: ^0.9.1
 
@@ -52,9 +51,9 @@ dependencies:
   path_provider: ^2.1.5
   webview_flutter: ^4.10.0
 
-  # PAYSTACK - Real pk_live checkout for Book Nurse 20%
-  # Book Nurse uses: import 'package:flutter_paystack/flutter_paystack.dart';
-  flutter_paystack: ^1.0.7
+  # PAYSTACK - NO flutter_paystack package - we use Paystack Inline via webview_flutter + http
+  # Reason: flutter_paystack needs intl ^0.17.0, your app needs intl ^0.20.2 - version solving fails
+  # Book Nurse now uses _PaystackWebViewScreen below with your pk_live
 
 dependency_overrides:
   firebase_auth_web: ^5.13.0
