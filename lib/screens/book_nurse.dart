@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -8,23 +9,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
-import 'package:flutter_paystack/flutter_paystack.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'live_nurse_map.dart';
 
 // ===== PAYSTACK - PUBLIC KEY ONLY - LIVE =====
 const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab747b';
 
-/// Book Nurse - FULL FILE - REAL PAYSTACK + TIMER + 80% CASH + RATING
+/// Book Nurse - FULL FILE - PAYSTACK INLINE WEBVIEW + TIMER + 80% CASH + RATING
+/// - NO flutter_paystack package - uses webview_flutter (already in pubspec)
 /// - ONLY ONLINE NURSES show
-/// - CEO Live Rates: config/rates + ceoPricing + pricing - SAME shape as CEO Control Pricing
-///   config/rates = { GHS:{hourly}, NGN:{hourly}, USD:{hourly}, ZAR:{hourly}, KES:{hourly}... }
+/// - CEO Live Rates: config/rates + ceoPricing + pricing
 /// - Currencies: GHS, NGN, USD, ZAR, KES, UGX, TZS, XOF, GMD, RWF, ZMW, EGP - NO CONVERSION
-///   KES pays KES only. If CEO never set that currency -> BLOCK.
-/// - 20% via REAL Paystack pk_live. NO booking ID before 20%.
+/// - 20% via REAL Paystack pk_live Inline. NO booking ID before 20%.
 /// - After 20%: booking ID BK_... born, status pending, timer starts.
 /// - Timer 08:00-17:00 inside booking ID. Nurse CANNOT confirm 80% before timer finish.
 /// - After timer: Nurse Confirm 80% Cash Received -> status completed -> Rating opens.
-/// - Rating uses same booking ID.
 
 class BookNurseScreen extends StatefulWidget {
   const BookNurseScreen({super.key});
@@ -539,7 +538,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     _workLeft = left0.isNegative ? Duration.zero : left0;
   }
 
-  // ===== REAL PAYSTACK - pk_live - NO FAKE DIALOG =====
+  // ===== REAL PAYSTACK INLINE - WEBVIEW - NO flutter_paystack package =====
   Future<void> _payWithPaystack() async {
     if (selectedNurseId == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Select a nurse first')));
@@ -559,27 +558,24 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter client email for Paystack receipt')));
       return;
     }
-
     final payNow = calc['payNow'] as double;
+    final reference = 'PSK_${DateTime.now().millisecondsSinceEpoch}';
     setState(() => isPaying = true);
     try {
-      final amountMinor = (payNow * 100).round();
-      final plugin = PaystackPlugin();
-      await plugin.initialize(publicKey: paystackPublicKey);
-
-      final charge = Charge()
-        ..amount = amountMinor
-        ..currency = currency
-        ..email = email
-        ..reference = 'PSK_${DateTime.now().millisecondsSinceEpoch}'
-        ..putCustomField('nurse', selectedNurseName)
-        ..putCustomField('currency', currency)
-        ..putCustomField('nurseId', selectedNurseId ?? '');
-
-      final response = await plugin.checkout(context, charge: charge, method: CheckoutMethod.card, fullscreen: false);
-
-      if (response.status == true) {
-        await _saveBooking(response.reference ?? 'PSK_${DateTime.now().millisecondsSinceEpoch}', calc);
+      final result = await Navigator.push<String?>(
+        context,
+        MaterialPageRoute(builder: (_) => _PaystackWebViewScreen(
+          publicKey: paystackPublicKey,
+          email: email,
+          amountMinor: (payNow * 100).round(),
+          currency: currency,
+          reference: reference,
+          nurseName: selectedNurseName,
+        )),
+      );
+      if (result != null && result.isNotEmpty) {
+        // Paystack Inline success -> NOW booking ID is born
+        await _saveBooking(result, calc);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paystack payment cancelled / failed - No booking ID created')));
       }
@@ -636,7 +632,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'currency': currency,
       'paymentCurrency': currency,
       'paystackCurrency': currency,
-      'paymentMethod': 'paystack_20',
+      'paymentMethod': 'paystack_20_inline',
       'paymentType': '20_percent_ceo_fee',
       'paystackRef': paystackRef,
       'status': 'pending',
@@ -891,6 +887,82 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text((n['name'] ?? 'Nurse').toString(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), _ratingBadge(n), Text(rateForCard > 0 ? '${_asDouble(n['distance']).toStringAsFixed(1)} km away - $currency $rateForCard /hr' : '${_asDouble(n['distance']).toStringAsFixed(1)} km away - CEO has not set $currency', style: const TextStyle(color: Colors.white70, fontSize: 12))])),
         ]),
       ),
+    );
+  }
+}
+
+// ===== PAYSTACK INLINE WEBVIEW - uses PaystackPop.js =====
+class _PaystackWebViewScreen extends StatefulWidget {
+  final String publicKey;
+  final String email;
+  final int amountMinor;
+  final String currency;
+  final String reference;
+  final String nurseName;
+  const _PaystackWebViewScreen({required this.publicKey, required this.email, required this.amountMinor, required this.currency, required this.reference, required this.nurseName});
+  @override
+  State<_PaystackWebViewScreen> createState() => _PaystackWebViewScreenState();
+}
+
+class _PaystackWebViewScreenState extends State<_PaystackWebViewScreen> {
+  late final WebViewController _controller;
+  bool _done = false;
+
+  String get _html {
+    // Paystack Inline: amount in minor units, currency same as selected (KES stays KES)
+    return '''
+<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://js.paystack.co/v1/inline.js"></script>
+<style>body{background:#2B0718;color:#fff;font-family:sans-serif;text-align:center;padding:40px 20px}button{background:#C2185B;color:#fff;border:0;padding:16px 24px;border-radius:12px;font-size:16px;font-weight:bold;width:100%}</style>
+</head><body>
+<h3>LOVE CARE GLOBAL</h3>
+<p>Pay 20% CEO Fee for Nurse ${widget.nurseName}</p>
+<p>${widget.currency} ${(widget.amountMinor / 100).toStringAsFixed(2)} - Ref: ${widget.reference}</p>
+<button onclick="pay()">Pay Now via Paystack</button>
+<p style="font-size:12px;opacity:.7">Secure Paystack Checkout - Card / Bank / USSD</p>
+<script>
+function pay(){
+  var handler = PaystackPop.setup({
+    key: '${widget.publicKey}',
+    email: '${widget.email}',
+    amount: ${widget.amountMinor},
+    currency: '${widget.currency}',
+    ref: '${widget.reference}',
+    onClose: function(){ PaystackChannel.postMessage('CLOSED'); },
+    callback: function(response){ PaystackChannel.postMessage('SUCCESS:' + response.reference); }
+  });
+  handler.openIframe();
+}
+window.onload = pay;
+</script></body></html>
+''';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..addJavaScriptChannel('PaystackChannel', onMessageReceived: (msg) {
+        if (_done) return;
+        final m = msg.message;
+        if (m.startsWith('SUCCESS:')) {
+          _done = true;
+          Navigator.pop(context, m.replaceFirst('SUCCESS:', ''));
+        } else if (m == 'CLOSED') {
+          if (!_done) Navigator.pop(context, null);
+        }
+      })
+      ..setNavigationDelegate(NavigationDelegate(onPageFinished: (_) {}))
+      ..loadRequest(Uri.dataFromString(_html, mimeType: 'text/html', encoding: utf8));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF2B0718),
+      appBar: AppBar(title: const Text('Pay 20% via Paystack', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white)),
+      body: WebViewWidget(controller: _controller),
     );
   }
 }
