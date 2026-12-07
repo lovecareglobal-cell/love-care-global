@@ -63,3 +63,14 @@ await Firebase.initializeApp(
 
 ```dart
 '/ceo-dashboard': (context) => const CeoDashboardPage(),
+---
+
+## 🧹 CLEANUP - For Testing Only
+
+| What to Clear | Link to Open |
+|---|---|
+| Clear RTDB - Fresh Test | [Open Clear RTDB](https://lovecareglobal-cell.github.io/love-care-global/clear-rtdb.html) |
+| Clear Storage - Later Use | [Open Clear Storage](https://lovecareglobal-cell.github.io/love-care-global/clear-storage.html) |
+
+> Clear RTDB = deletes bookings, nurses, pricing. Auth remains.
+> Clear Storage = deletes photos/videos only. Auth + RTDB remain.
