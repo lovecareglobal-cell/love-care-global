@@ -1,33 +1,14 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:math' as math;
-import 'package:flutter/material.dart';
-import 'package:firebase_database/firebase_database.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_database/firebase_database.dart';
+import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:geocoding/geocoding.dart';
-import 'package:url_launcher/url_launcher.dart';
-import 'package:video_player/video_player.dart';
-import 'package:webview_flutter/webview_flutter.dart';
-import 'live_nurse_map.dart';
 
-// ===== PAYSTACK - PUBLIC KEY ONLY - LIVE =====
-const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab747b';
-
-/// Book Nurse - FULL FILE - GPS + GEOCODING + PAYSTACK INLINE + TIMER + 80% CASH + RATING
-/// - CLIENT: live GPS auto (Geolocator)
-/// - PATIENT: If Same Location = ON -> patient = client GPS
-///            If Same Location = OFF (booking for someone else) -> type patient location text
-///            -> Geocoding converts text to patientLat / patientLng for map
-/// - ONLY ONLINE NURSES show
-/// - CEO Live Rates: config/rates + ceoPricing + pricing
-/// - Currencies: GHS, NGN, USD, ZAR, KES, UGX, TZS, XOF, GMD, RWF, ZMW, EGP - NO CONVERSION
-/// - 20% via REAL Paystack pk_live Inline WebView. NO booking ID before 20%.
-/// - After 20%: booking ID BK_... born, status pending, timer starts.
-/// - Timer 08:00-17:00 inside booking ID. Nurse CANNOT confirm 80% before timer finish.
-/// - After timer: Nurse Confirm 80% Cash Received -> status completed -> Rating opens.
+/// Book Nurse - PUBLIC
+/// Every client can see nurses and book.
+/// Reads: onlineNurses (public), nurses (public), ceoPricing (public)
+/// Saves: bookingsByClient (private) + bookingsByNurse (selected nurse only) + ceoBookings (CEO only)
+/// NO timer, NO rating, NO cancel, NO cash confirm, NO tracking here.
 
 class BookNurseScreen extends StatefulWidget {
   const BookNurseScreen({super.key});
@@ -36,1069 +17,431 @@ class BookNurseScreen extends StatefulWidget {
 }
 
 class _BookNurseScreenState extends State<BookNurseScreen> {
+  // ===== PUBLIC NURSES LIST =====
+  List<Map<String, dynamic>> _nurses = [];
+  Map<String, dynamic>? _selectedNurse;
+  bool _loadingNurses = true;
+
+  // ===== FORM =====
   final _clientNameCtrl = TextEditingController();
   final _clientPhoneCtrl = TextEditingController();
   final _clientEmailCtrl = TextEditingController();
-  final _clientLocCtrl = TextEditingController();
   final _patientNameCtrl = TextEditingController();
-  final _patientPhoneCtrl = TextEditingController();
-  final _patientLocCtrl = TextEditingController();
-  String patientRelationship = 'Self';
-  bool sameLocation = true;
+  final _patientLocationCtrl = TextEditingController();
+  final _notesCtrl = TextEditingController();
+  String _serviceType = 'Home Care';
+  int _days = 1;
+  String _currency = 'GHS';
 
-  String currency = 'GHS';
-  double transport = 0;
-  String startTime = '08:00';
-  String endTime = '17:00';
-  String careMode = 'Daily';
-  int quantity = 1;
-
-  static const List<Map<String, String>> paystackCurrencies = [
-    {'code': 'GHS', 'label': 'Ghana - Cedis (GHS)'},
-    {'code': 'NGN', 'label': 'Nigeria - Naira (NGN)'},
-    {'code': 'USD', 'label': 'USA / International - Dollars (USD)'},
-    {'code': 'ZAR', 'label': 'South Africa - Rand (ZAR)'},
-    {'code': 'KES', 'label': 'Kenya - Shilling (KES)'},
-    {'code': 'UGX', 'label': 'Uganda - Shilling (UGX)'},
-    {'code': 'TZS', 'label': 'Tanzania - Shilling (TZS)'},
-    {'code': 'XOF', 'label': 'West Africa - CFA (XOF)'},
-    {'code': 'GMD', 'label': 'Gambia - Dalasi (GMD)'},
-    {'code': 'RWF', 'label': 'Rwanda - Franc (RWF)'},
-    {'code': 'ZMW', 'label': 'Zambia - Kwacha (ZMW)'},
-    {'code': 'EGP', 'label': 'Egypt - Pound (EGP)'},
-  ];
-
-  double? clientLat;
-  double? clientLng;
-  double? patientLat;
-  double? patientLng;
-  double searchRadius = 20;
-
-  List<Map> onlineNurses = [];
-  String? selectedNurseId;
-  String selectedNurseName = '';
-  String selectedNursePhone = '';
-  String _loadError = '';
-  bool _disposed = false;
-  bool isPaying = false;
-  bool _paid20 = false;
-  String _paidBookingId = '';
-
-  // ===== TIMER + 80% CASH =====
-  DateTime? _workStartAt;
-  DateTime? _workEndAt;
-  Timer? _workTimer;
-  Duration _workLeft = Duration.zero;
-  bool get _workFinished => _workLeft.inSeconds <= 0;
-  bool _cash80Confirmed = false;
-
-  StreamSubscription<DatabaseEvent>? _ratingsSub;
-  final Map<String, Map<String, double>> _liveRatings = {};
-
-  Map<String, double> ceoRates = {};
-  double get hourlyRate => ceoRates[currency] ?? 0;
-  double get ceoRate => hourlyRate;
-  StreamSubscription<DatabaseEvent>? _ratesSub;
-  StreamSubscription<DatabaseEvent>? _ratesSub2;
-  StreamSubscription<DatabaseEvent>? _ratesSub3;
+  // ===== RATES FROM CEO - PUBLIC =====
+  double _ratePerDay = 0;
+  double _ceoFeePercent = 20; // 20% CEO, 80% Nurse
+  bool _paying = false;
 
   @override
   void initState() {
     super.initState();
-    _loadClient();
-    _loadRates();
-    _loadNurses();
-    _listenLiveRatings();
-    _getGPS();
+    _loadClientInfo();
+    _loadPublicNurses();
+    _loadPublicRates();
   }
 
   @override
   void dispose() {
-    _disposed = true;
-    _ratingsSub?.cancel();
-    _ratesSub?.cancel();
-    _ratesSub2?.cancel();
-    _ratesSub3?.cancel();
-    _workTimer?.cancel();
     _clientNameCtrl.dispose();
     _clientPhoneCtrl.dispose();
     _clientEmailCtrl.dispose();
-    _clientLocCtrl.dispose();
     _patientNameCtrl.dispose();
-    _patientPhoneCtrl.dispose();
-    _patientLocCtrl.dispose();
+    _patientLocationCtrl.dispose();
+    _notesCtrl.dispose();
     super.dispose();
   }
 
-  Map<String, dynamic> _asMap(dynamic v) {
-    if (v is Map) return Map<String, dynamic>.from(v);
-    return {};
+  Future<void> _loadClientInfo() async {
+    final prefs = await SharedPreferences.getInstance();
+    final user = FirebaseAuth.instance.currentUser;
+    _clientNameCtrl.text = prefs.getString('name') ?? user?.displayName ?? '';
+    _clientPhoneCtrl.text = prefs.getString('phone') ?? user?.phoneNumber ?? '';
+    _clientEmailCtrl.text = prefs.getString('email') ?? user?.email ?? '';
+    if (mounted) setState(() {});
   }
 
-  double _asDouble(dynamic v) {
-    if (v is num) return v.toDouble();
-    return double.tryParse(v?.toString() ?? '') ?? 0;
-  }
+  // ===== READ PUBLIC - EVERY CLIENT SEE SAME NURSES =====
+  Future<void> _loadPublicNurses() async {
+    setState(() => _loadingNurses = true);
+    final Map<String, Map<String, dynamic>> merged = {};
 
-  double _ratingOf(Map n) {
-    final id = (n['uid'] ?? '').toString();
-    if (id.isNotEmpty && _liveRatings.containsKey(id)) return _liveRatings[id]!['avg'] ?? 0;
-    return _asDouble(n['ratingAvg'] ?? n['rating'] ?? n['averageRating'] ?? 0);
-  }
-
-  double _ratingCountOf(Map n) {
-    final id = (n['uid'] ?? '').toString();
-    if (id.isNotEmpty && _liveRatings.containsKey(id)) return _liveRatings[id]!['count'] ?? 0;
-    return _asDouble(n['ratingCount'] ?? 0);
-  }
-
-  Widget _ratingBadge(Map n, {double size = 12}) {
-    final avg = _ratingOf(n);
-    if (avg <= 0) return const Text('Not rated yet', style: TextStyle(color: Colors.white60, fontSize: 11));
-    final count = _ratingCountOf(n);
-    return Row(mainAxisSize: MainAxisSize.min, children: [
-      const Icon(Icons.star, color: Colors.amber, size: 14),
-      const SizedBox(width: 2),
-      Text(avg.toStringAsFixed(1), style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: size)),
-      if (count > 0) Text(' (${count.toInt()})', style: const TextStyle(color: Colors.white60, fontSize: 11)),
-    ]);
-  }
-
-  void _listenLiveRatings() {
-    _ratingsSub = FirebaseDatabase.instance.ref('nurses').onValue.listen((e) {
-      if (e.snapshot.value is! Map) return;
-      final Map all = Map.from(e.snapshot.value as Map);
-      final Map<String, Map<String, double>> next = {};
-      all.forEach((k, v) {
-        if (v is Map) {
-          final m = _asMap(v);
-          final avg = _asDouble(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0);
-          final count = _asDouble(m['ratingCount'] ?? 0);
-          if (avg > 0 || count > 0) next[k.toString()] = {'avg': avg, 'count': count};
-        }
-      });
-      if (!_disposed && mounted) setState(() { _liveRatings.clear(); _liveRatings.addAll(next); });
-    });
-  }
-
-  double _haversine(double lat1, double lon1, double lat2, double lon2) {
-    const r = 6371;
-    final dLat = (lat2 - lat1) * math.pi / 180;
-    final dLon = (lon2 - lon1) * math.pi / 180;
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(lat1 * math.pi / 180) * math.cos(lat2 * math.pi / 180) *
-            math.sin(dLon / 2) * math.sin(dLon / 2);
-    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
-    return r * c;
-  }
-
-  String _firstName(String full) {
-    final parts = full.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
-    if (parts.isEmpty) return 'Nurse';
-    final f = parts.first.toLowerCase();
-    return f[0].toUpperCase() + f.substring(1);
-  }
-
-  String _mediaFromMap(Map n, bool isVideo) {
-    if (isVideo) return (n['video'] ?? n['videoUrl'] ?? n['introVideo'] ?? '').toString();
-    return (n['photo'] ?? n['photoUrl'] ?? n['photoURL'] ?? n['image'] ?? n['profilePhoto'] ?? '').toString();
-  }
-
-  Map<String, dynamic>? get _autoPickedNurse {
-    if (selectedNurseId == null) return null;
-    try {
-      return Map<String, dynamic>.from(onlineNurses.firstWhere((x) => x['uid'] == selectedNurseId));
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _loadClient() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final user = FirebaseAuth.instance.currentUser;
-      _clientNameCtrl.text = prefs.getString('clientName') ?? user?.displayName ?? '';
-      _clientPhoneCtrl.text = prefs.getString('clientPhone') ?? user?.phoneNumber ?? '';
-      _clientEmailCtrl.text = prefs.getString('clientEmail') ?? user?.email ?? '';
-      _clientLocCtrl.text = prefs.getString('clientLoc') ?? '';
-      _patientNameCtrl.text = _clientNameCtrl.text;
-      _patientPhoneCtrl.text = _clientPhoneCtrl.text;
-      if (mounted) setState(() {});
-    } catch (_) {}
-  }
-
-  // ===== CEO LIVE RATES - GENERIC, NO CONVERSION =====
-  Future<void> _loadRates() async {
-    _listenCeoRates();
-  }
-
-  void _listenCeoRates() {
-    void applyConfigRates(Map v) {
-      bool changed = false;
-      v.forEach((k, val) {
-        final code = k.toString().toUpperCase();
-        if (val is Map) {
-          final m = _asMap(val);
-          final r = _asDouble(m['hourly'] ?? m['rate'] ?? m['perHour'] ?? m['price']);
-          if (r > 0 && ceoRates[code] != r) { ceoRates[code] = r; changed = true; }
-        } else if (val is num) {
-          final r = _asDouble(val);
-          if (r > 0 && ceoRates[code] != r) { ceoRates[code] = r; changed = true; }
-        }
-      });
-      if (changed && mounted) setState(() {});
-    }
-
-    void applySimplePricing(Map v) {
-      bool changed = false;
-      final ghs = _asDouble(v['cedis'] ?? v['cedisPerHour'] ?? v['ghs'] ?? v['GHS']);
-      final usd = _asDouble(v['dollars'] ?? v['dollarsPerHour'] ?? v['usd'] ?? v['USD']);
-      if (ghs > 0 && ceoRates['GHS'] != ghs) { ceoRates['GHS'] = ghs; changed = true; }
-      if (usd > 0 && ceoRates['USD'] != usd) { ceoRates['USD'] = usd; changed = true; }
-      for (final e in v.entries) {
-        final code = e.key.toString().toUpperCase();
-        if (code.length == 3 && e.value is num) {
-          final r = _asDouble(e.value);
-          if (r > 0 && code != 'GHS' && code != 'USD' && ceoRates[code] != r) {
-            ceoRates[code] = r; changed = true;
-          }
-        }
-      }
-      for (final e in v.entries) {
-        final code = e.key.toString().toUpperCase();
-        if (code.length == 3 && e.value is Map) {
-          final r = _asDouble(_asMap(e.value)['hourly'] ?? _asMap(e.value)['rate']);
-          if (r > 0 && ceoRates[code] != r) { ceoRates[code] = r; changed = true; }
-        }
-      }
-      if (changed && mounted) setState(() {});
-    }
-
-    try {
-      _ratesSub = FirebaseDatabase.instance.ref('config/rates').onValue.listen((e) {
-        if (e.snapshot.exists && e.snapshot.value is Map) applyConfigRates(_asMap(e.snapshot.value));
-      });
-      _ratesSub2 = FirebaseDatabase.instance.ref('ceoPricing').onValue.listen((e) {
-        if (e.snapshot.exists && e.snapshot.value is Map) applySimplePricing(_asMap(e.snapshot.value));
-      });
-      _ratesSub3 = FirebaseDatabase.instance.ref('pricing').onValue.listen((e) {
-        if (e.snapshot.exists && e.snapshot.value is Map) applySimplePricing(_asMap(e.snapshot.value));
-      });
-    } catch (_) {}
-  }
-
-  // ===== CLIENT LIVE GPS =====
-  Future<void> _getGPS() async {
-    try {
-      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return;
-      LocationPermission perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied) {
-        perm = await Geolocator.requestPermission();
-        if (perm == LocationPermission.denied) return;
-      }
-      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 10));
-      if (_disposed || !mounted) return;
-      setState(() {
-        clientLat = pos.latitude;
-        clientLng = pos.longitude;
-        // If patient = client, patient GPS = client GPS
-        if (sameLocation) {
-          patientLat = pos.latitude;
-          patientLng = pos.longitude;
-        }
-      });
-      _loadNurses();
-    } catch (_) {}
-  }
-
-  // ===== PATIENT LOCATION - SAME vs SOMEONE ELSE =====
-  void _onSameLocationChanged(bool v) {
-    setState(() {
-      sameLocation = v;
-      if (v && clientLat != null) {
-        patientLat = clientLat;
-        patientLng = clientLng;
-        _patientLocCtrl.text = _clientLocCtrl.text;
-      } else if (!v) {
-        // Booking for someone else - clear patient GPS, user go type location text
-        // patientLat / patientLng go be set by _geocodePatientLocation() before payment
-        patientLat = null;
-        patientLng = null;
-        if (_patientLocCtrl.text == _clientLocCtrl.text) _patientLocCtrl.text = '';
-      }
-    });
-  }
-
-  // ===== GEOCODING - Patient text -> lat/lng for map =====
-  Future<void> _geocodePatientLocation() async {
-    if (sameLocation) {
-      // Patient = Client, use client GPS
-      if (clientLat != null) {
-        patientLat = clientLat;
-        patientLng = clientLng;
-      }
-      return;
-    }
-    // Booking for someone else - convert typed text to lat/lng
-    final text = _patientLocCtrl.text.trim();
-    if (text.isEmpty) return;
-    // If user type "5.6, -0.18" directly, use am
-    final parts = text.split(',');
-    if (parts.length == 2) {
-      final la = double.tryParse(parts[0].trim());
-      final lo = double.tryParse(parts[1].trim());
-      if (la != null && lo != null) {
-        patientLat = la;
-        patientLng = lo;
-        return;
-      }
-    }
-    try {
-      final locs = await locationFromAddress(text);
-      if (locs.isNotEmpty) {
-        patientLat = locs.first.latitude;
-        patientLng = locs.first.longitude;
-        if (mounted) setState(() {});
-      }
-    } catch (_) {
-      // If geocoding fail, keep patientLat null - nurse go use text address
-    }
-  }
-
-  Future<void> _loadNurses() async {
-    if (clientLat == null || clientLng == null) return;
+    // RTDB public - onlineNurses
     try {
       final snap = await FirebaseDatabase.instance.ref('onlineNurses').get();
-      final nurseSnap = await FirebaseDatabase.instance.ref('nurses').get();
-      final locSnap = await FirebaseDatabase.instance.ref('nurseLocations').get();
-      if (_disposed || !mounted) return;
-      final Set<String> onlineIds = {};
-      if (snap.exists && snap.value != null) {
-        if (snap.value is Map) {
-          onlineIds.addAll((snap.value as Map).keys.map((k) => k.toString()));
-        } else if (snap.value is List) {
-          for (final x in (snap.value as List)) {
-            if (x != null) onlineIds.add(x.toString());
+      if (snap.exists && snap.value is Map) {
+        (snap.value as Map).forEach((k, v) {
+          if (v is Map) {
+            final m = Map<String, dynamic>.from(v);
+            m['id'] = k.toString();
+            m['nurseId'] = k.toString();
+            merged[k.toString()] = m;
           }
-        }
+        });
       }
-      final nursesMap = _asMap(nurseSnap.exists ? nurseSnap.value : null);
-      final locMap = _asMap(locSnap.exists ? locSnap.value : null);
-      List<Map> list = [];
-      for (final entry in nursesMap.entries) {
-        try {
-          final uid = entry.key.toString();
-          if (!onlineIds.contains(uid)) continue;
-          if (entry.value is! Map) continue;
-          final n = Map<String, dynamic>.from(entry.value as Map);
-          final locRaw = locMap[uid];
-          double nLat = 0, nLng = 0;
-          if (locRaw is Map) {
-            nLat = _asDouble(locRaw['lat'] ?? locRaw['latitude']);
-            nLng = _asDouble(locRaw['lng'] ?? locRaw['longitude']);
-          } else {
-            nLat = _asDouble(n['lat'] ?? n['latitude']);
-            nLng = _asDouble(n['lng'] ?? n['longitude']);
+    } catch (_) {}
+
+    // RTDB public - nurses (for nurses not online but approved)
+    try {
+      final snap = await FirebaseDatabase.instance.ref('nurses').get();
+      if (snap.exists && snap.value is Map) {
+        (snap.value as Map).forEach((k, v) {
+          if (v is Map) {
+            final m = Map<String, dynamic>.from(v);
+            m['id'] = k.toString();
+            m['nurseId'] = k.toString();
+            if (!merged.containsKey(k.toString())) merged[k.toString()] = m;
+            else merged[k.toString()]!.addAll(m);
           }
-          if (nLat == 0 && nLng == 0) continue;
-          // Nurses are searched around PATIENT location if patient is someone else, else client
-          final searchLat = patientLat ?? clientLat!;
-          final searchLng = patientLng ?? clientLng!;
-          final dist = _haversine(searchLat, searchLng, nLat, nLng);
-          if (dist > searchRadius) continue;
-          n['uid'] = uid;
-          n['lat'] = nLat;
-          n['lng'] = nLng;
-          n['distance'] = dist;
-          list.add(n);
-        } catch (_) {}
+        });
       }
-      list.sort((a, b) => _asDouble(a['distance']).compareTo(_asDouble(b['distance'])));
-      setState(() {
-        onlineNurses = list;
-        _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
-        if (list.isNotEmpty && selectedNurseId == null) {
-          selectedNurseId = list.first['uid'];
-          selectedNurseName = (list.first['name'] ?? '').toString();
-          selectedNursePhone = (list.first['phone'] ?? '').toString();
-        }
-      });
-    } catch (e) {
-      if (mounted) setState(() => _loadError = 'Failed to load nurses: $e');
-    }
+    } catch (_) {}
+
+    // Firestore public - nurses + approved_nurses
+    try {
+      final fs = FirebaseFirestore.instance;
+      final s1 = await fs.collection('nurses').get();
+      for (final d in s1.docs) {
+        final m = Map<String, dynamic>.from(d.data());
+        m['id'] = d.id;
+        m['nurseId'] = d.id;
+        if (!merged.containsKey(d.id)) merged[d.id] = m;
+        else merged[d.id]!.addAll(m);
+      }
+      final s2 = await fs.collection('approved_nurses').get();
+      for (final d in s2.docs) {
+        final m = Map<String, dynamic>.from(d.data());
+        m['id'] = d.id;
+        m['nurseId'] = d.id;
+        if (!merged.containsKey(d.id)) merged[d.id] = m;
+        else merged[d.id]!.addAll(m);
+      }
+    } catch (_) {}
+
+    // Only show available / online / approved nurses
+    _nurses = merged.values.where((n) {
+      final status = (n['status'] ?? '').toString().toLowerCase();
+      final avail = (n['availability'] ?? '').toString().toLowerCase();
+      final isBusy = n['isBusy'] == true;
+      if (isBusy) return false;
+      if (status == 'busy') return false;
+      if (status == 'suspended' || status == 'blocked') return false;
+      if (avail == 'offline') return false;
+      return true;
+    }).toList();
+
+    _nurses.sort((a, b) => (_num(b['ratingAvg'] ?? b['rating'] ?? 0)).compareTo(_num(a['ratingAvg'] ?? a['rating'] ?? 0)));
+
+    if (mounted) setState(() => _loadingNurses = false);
   }
 
-  Future<void> _openSystemPick() async {
-    if (!_paid20) { _requirePayment(); return; }
-    // Use patient location for map - if booking for someone else, map go point to patient
-    final mapLat = patientLat ?? clientLat;
-    final mapLng = patientLng ?? clientLng;
-    if (mapLat == null || mapLng == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Still waiting for GPS. Try again.')));
+  // ===== READ PUBLIC RATES - CEO SETS AM =====
+  Future<void> _loadPublicRates() async {
+    try {
+      final snap = await FirebaseDatabase.instance.ref('ceoPricing').get();
+      if (snap.exists && snap.value is Map) {
+        final v = snap.value as Map;
+        _ratePerDay = _num(v['ratePerDay'] ?? v['dailyRate'] ?? v['pricePerDay'] ?? 0);
+        _ceoFeePercent = _num(v['ceoFeePercent'] ?? 20);
+        if (_ceoFeePercent <= 0) _ceoFeePercent = 20;
+      }
+    } catch (_) {}
+    try {
+      final snap2 = await FirebaseDatabase.instance.ref('config/rates').get();
+      if (snap2.exists && snap2.value is Map) {
+        final v = snap2.value as Map;
+        if (_ratePerDay == 0) _ratePerDay = _num(v['ratePerDay'] ?? v['dailyRate'] ?? 0);
+      }
+    } catch (_) {}
+    if (_ratePerDay == 0) _ratePerDay = 150; // fallback if CEO never set
+    if (mounted) setState(() {});
+  }
+
+  double _num(dynamic x) {
+    if (x == null) return 0;
+    if (x is num) return x.toDouble();
+    return double.tryParse(x.toString()) ?? 0;
+  }
+
+  // ===== CALC ONLY - NO TIMER, NO RATING =====
+  Map<String, double> _calc() {
+    final nurseRate = _selectedNurse != null ? _num(_selectedNurse!['ratePerDay'] ?? _selectedNurse!['dailyRate'] ?? _selectedNurse!['price'] ?? _ratePerDay) : _ratePerDay;
+    final rate = nurseRate > 0 ? nurseRate : _ratePerDay;
+    final total = rate * _days;
+    final ceoFee = total * (_ceoFeePercent / 100);
+    final nurseCash = total - ceoFee;
+    final payNow = ceoFee; // Client pays CEO fee (20%) via Paystack now
+    final payLater = nurseCash; // Client pays nurse 80% cash later
+    return {
+      'ratePerDay': rate,
+      'total': total,
+      'ceoFee': ceoFee,
+      'nurseCash': nurseCash,
+      'payNow': payNow,
+      'payLater': payLater,
+    };
+  }
+
+  bool _valid() {
+    if (_selectedNurse == null) return false;
+    if (_clientNameCtrl.text.trim().isEmpty) return false;
+    if (_clientPhoneCtrl.text.trim().isEmpty) return false;
+    if (_clientEmailCtrl.text.trim().isEmpty) return false;
+    if (_patientNameCtrl.text.trim().isEmpty) return false;
+    if (_patientLocationCtrl.text.trim().isEmpty) return false;
+    if (_days < 1) return false;
+    return true;
+  }
+
+  // ===== PAYSTACK 20% - THEN SAVE PRIVATE + CEO =====
+  Future<void> _payNow() async {
+    if (!_valid()) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Select nurse + fill all fields')));
       return;
     }
-    final selected = await Navigator.push<Map<String, dynamic>>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          backgroundColor: const Color(0xFF2B0718),
-          appBar: AppBar(title: const Text('Pick Nurse On Map', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white), titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
-          body: SingleChildScrollView(child: LiveNurseMap(patientLat: mapLat, patientLng: mapLng, clientLat: clientLat, clientLng: clientLng, searchRadiusKm: 20, autoPickNearest: true)),
-        ),
+    final calc = _calc();
+    setState(() => _paying = true);
+
+    // --- Call your Paystack function here ---
+    // Replace this with your real Paystack checkout.
+    // It must return paystackRef on success, null on fail.
+    final paystackRef = await _payWithPaystack(
+      amount: calc['payNow']!,
+      email: _clientEmailCtrl.text.trim(),
+      nurseName: _selectedNurse!['name'] ?? 'Nurse',
+    );
+
+    setState(() => _paying = false);
+    if (paystackRef == null) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Payment failed / cancelled')));
+      return;
+    }
+    await _saveBooking(paystackRef, calc);
+  }
+
+  Future<String?> _payWithPaystack({required double amount, required String email, required String nurseName}) async {
+    // TODO: Put your real Paystack code here (paystack_pay plugin / webview / inline).
+    // For now, confirm dialog to simulate success in test.
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Pay 20% (CEO Fee)'),
+        content: Text('Pay GHS ${amount.toStringAsFixed(0)} for $nurseName via Paystack?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Pay Now')),
+        ],
       ),
     );
-    if (selected != null && mounted) {
-      setState(() {
-        selectedNurseId = (selected['id'] ?? selected['uid'])?.toString();
-        selectedNurseName = (selected['name'] ?? selected['fullName'] ?? '').toString();
-        selectedNursePhone = (selected['phone'] ?? '').toString();
-      });
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('You chose $selectedNurseName - Now pay 20% CEO fee to confirm')));
-    }
+    if (ok != true) return null;
+    return 'PSK_${DateTime.now().millisecondsSinceEpoch}';
   }
 
-  void _pickAnotherOne() {
-    if (onlineNurses.length < 2) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No other nurse available')));
-      return;
-    }
-    final idx = onlineNurses.indexWhere((x) => x['uid'] == selectedNurseId);
-    final next = onlineNurses[(idx + 1) % onlineNurses.length];
-    setState(() {
-      selectedNurseId = next['uid'];
-      selectedNurseName = (next['name'] ?? '').toString();
-      selectedNursePhone = (next['phone'] ?? '').toString();
-    });
-  }
-
-  void _requirePayment() {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pay 20% first to unlock nurse location, phone and Google Map navigation.')));
-  }
-
-  Future<void> _callNurse() async {
-    if (!_paid20) { _requirePayment(); return; }
-    if (selectedNursePhone.isEmpty) return;
-    final uri = Uri.parse('tel:$selectedNursePhone');
-    if (await canLaunchUrl(uri)) await launchUrl(uri);
-  }
-
-  Future<void> _openNurseOnMap(Map n) async {
-    if (!_paid20) { _requirePayment(); return; }
-    // Map go point to PATIENT location, not client, when booking for someone else
-    final lat = patientLat ?? _asDouble(n['lat']);
-    final lng = patientLng ?? _asDouble(n['lng']);
-    if (lat == 0 && lng == 0) return;
-    final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lng');
-    if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-
-  Future<Map<String, dynamic>> _fetchFullNurse(String uid) async {
-    final Map<String, dynamic> merged = {};
-    try {
-      final snap = await FirebaseDatabase.instance.ref('nurses/$uid').get();
-      if (snap.exists && snap.value is Map) merged.addAll(_asMap(snap.value));
-    } catch (_) {}
-    try {
-      final doc = await FirebaseFirestore.instance.collection('nurses').doc(uid).get();
-      if (doc.exists && doc.data() != null) merged.addAll(doc.data()!);
-    } catch (_) {}
-    try {
-      final doc = await FirebaseFirestore.instance.collection('approved_nurses').doc(uid).get();
-      if (doc.exists && doc.data() != null) merged.addAll(doc.data()!);
-    } catch (_) {}
-    try {
-      final doc = await FirebaseFirestore.instance.collection('pending_nurses').doc(uid).get();
-      if (doc.exists && doc.data() != null) merged.addAll(doc.data()!);
-    } catch (_) {}
-    return merged;
-  }
-
-  Future<void> _showNursePhotoVideoAuto(Map n) async {
-    final uid = (n['uid'] ?? '').toString();
-    Map<String, dynamic> full = Map<String, dynamic>.from(n);
-    if (uid.isNotEmpty) {
-      final fetched = await _fetchFullNurse(uid);
-      if (fetched.isNotEmpty) {
-        full = {...fetched, ...full};
-        for (final k in fetched.keys) {
-          if ((full[k] == null || full[k].toString().isEmpty) && fetched[k] != null) full[k] = fetched[k];
-        }
-      }
-    }
-    final photo = _mediaFromMap(full, false);
-    final video = _mediaFromMap(full, true);
-    if (!mounted) return;
-    showModalBottomSheet(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: const Color(0xFF4A0E2E),
-        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-        builder: (_) => _AutoNurseProfileSheet(
-              nurse: full,
-              photo: photo,
-              video: video,
-              name: (full['name'] ?? full['fullName'] ?? 'Nurse').toString(),
-              spec: (full['specialty'] ?? 'Home Nursing').toString(),
-              distance: _asDouble(full['distance']),
-              onSelect: () {
-                Navigator.pop(context);
-                setState(() {
-                  selectedNurseId = full['uid'];
-                  selectedNurseName = (full['name'] ?? '').toString();
-                  selectedNursePhone = (full['phone'] ?? '').toString();
-                });
-              },
-            ));
-  }
-
-  // ===== CALC - 20/80 - NO CONVERSION =====
-  Map<String, double> calcTotal() {
-    final rate = ceoRates[currency] ?? 0;
-    if (rate <= 0) {
-      return {'rate': 0, 'totalHours': 0, 'hrsPerDay': 0, 'careCost': 0, 'total': 0, 'payNow': 0, 'payLater': 0, 'ceoFee': 0, 'nurseCash': 0};
-    }
-    final hrsPerDay = _parseTime(endTime) - _parseTime(startTime);
-    final hrs = hrsPerDay <= 0 ? 9 : hrsPerDay;
-    final mult = careMode == 'Weekly' ? 7 : careMode == 'Monthly' ? 30 : 1;
-    final totalHours = hrs * mult * quantity;
-    final careCost = rate * totalHours;
-    final total = careCost + transport;
-    final payNow = total * 0.20;
-    final payLater = total * 0.80;
-    return {'rate': rate, 'totalHours': totalHours.toDouble(), 'hrsPerDay': hrs.toDouble(), 'careCost': careCost, 'total': total, 'payNow': payNow, 'payLater': payLater, 'ceoFee': payNow, 'nurseCash': payLater};
-  }
-
-  double _parseTime(String t) {
-    final parts = t.split(':');
-    if (parts.length != 2) return 0;
-    return (double.tryParse(parts[0]) ?? 0) + (double.tryParse(parts[1]) ?? 0) / 60;
-  }
-
-  // ===== TIMER - starts ONLY after 20% paid =====
-  void _startWorkTimer() {
-    final now = DateTime.now();
-    final sParts = startTime.split(':');
-    final eParts = endTime.split(':');
-    _workStartAt = DateTime(now.year, now.month, now.day, int.tryParse(sParts[0]) ?? 8, int.tryParse(sParts[1]) ?? 0);
-    _workEndAt = DateTime(now.year, now.month, now.day, int.tryParse(eParts[0]) ?? 17, int.tryParse(eParts[1]) ?? 0);
-    if (_workEndAt!.isBefore(_workStartAt!)) _workEndAt = _workEndAt!.add(const Duration(days: 1));
-    _workTimer?.cancel();
-    _workTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_workEndAt == null) return;
-      final left = _workEndAt!.difference(DateTime.now());
-      if (mounted) setState(() => _workLeft = left.isNegative ? Duration.zero : left);
-      if (left.isNegative) _workTimer?.cancel();
-    });
-    final left0 = _workEndAt!.difference(DateTime.now());
-    _workLeft = left0.isNegative ? Duration.zero : left0;
-  }
-
-  // ===== REAL PAYSTACK INLINE - WEBVIEW - NO flutter_paystack package =====
-  Future<void> _payWithPaystack() async {
-    // FIRST: resolve patient location - if booking for someone else, geocode typed text
-    await _geocodePatientLocation();
-    if (selectedNurseId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Select a nurse first')));
-      return;
-    }
-    if (_clientNameCtrl.text.isEmpty || _clientPhoneCtrl.text.isEmpty || _patientNameCtrl.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Fill client + patient details first')));
-      return;
-    }
-    if (!sameLocation && _patientLocCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Booking for someone else - enter patient location')));
-      return;
-    }
-    final calc = calcTotal();
-    if ((calc['rate'] as double) <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('CEO has not set rate for $currency yet. Please choose another currency or wait for CEO to set $currency rate.')));
-      return;
-    }
-    final email = _clientEmailCtrl.text.trim();
-    if (email.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter client email for Paystack receipt')));
-      return;
-    }
-    final payNow = calc['payNow'] as double;
-    final reference = 'PSK_${DateTime.now().millisecondsSinceEpoch}';
-    setState(() => isPaying = true);
-    try {
-      final result = await Navigator.push<String?>(
-        context,
-        MaterialPageRoute(builder: (_) => _PaystackWebViewScreen(
-          publicKey: paystackPublicKey,
-          email: email,
-          amountMinor: (payNow * 100).round(),
-          currency: currency,
-          reference: reference,
-          nurseName: selectedNurseName,
-        )),
-      );
-      if (result != null && result.isNotEmpty) {
-        await _saveBooking(result, calc);
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paystack payment cancelled / failed - No booking ID created')));
-      }
-    } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Payment failed: $e - No booking ID created')));
-    } finally {
-      if (mounted) setState(() => isPaying = false);
-    }
-  }
-
-  // ===== SAVE BOOKING - ONLY after 20% Paystack success =====
-  Future<void> _saveBooking(String paystackRef, Map calc) async {
+  // ===== SAVE - PRIVATE + CEO ONLY =====
+  Future<void> _saveBooking(String paystackRef, Map<String, double> calc) async {
     final bookingId = 'BK_${DateTime.now().millisecondsSinceEpoch}';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final nurseId = (_selectedNurse!['nurseId'] ?? _selectedNurse!['id'] ?? '').toString();
+    final nurseName = (_selectedNurse!['name'] ?? _selectedNurse!['fullName'] ?? 'Nurse').toString();
+    final nursePhone = (_selectedNurse!['phone'] ?? '').toString();
+    final nursePhoto = (_selectedNurse!['photo'] ?? _selectedNurse!['photoUrl'] ?? '').toString();
+
     final booking = {
       'bookingId': bookingId,
       'id': bookingId,
+      'key': bookingId,
       'clientName': _clientNameCtrl.text.trim(),
-      'clientFullName': _clientNameCtrl.text.trim(),
       'clientId': FirebaseAuth.instance.currentUser?.uid ?? '',
       'clientUid': FirebaseAuth.instance.currentUser?.uid ?? '',
-      'userId': FirebaseAuth.instance.currentUser?.uid ?? '',
-      'clientAuthEmail': FirebaseAuth.instance.currentUser?.email ?? '',
-      'clientAuthPhone': FirebaseAuth.instance.currentUser?.phoneNumber ?? '',
-      'clientPhone': _clientPhoneCtrl.text.trim(),
       'clientEmail': _clientEmailCtrl.text.trim(),
-      'clientLat': clientLat,
-      'clientLng': clientLng,
-      'clientLocationText': _clientLocCtrl.text.trim(),
+      'clientPhone': _clientPhoneCtrl.text.trim(),
       'patientName': _patientNameCtrl.text.trim(),
-      'patientPhone': _patientPhoneCtrl.text.trim(),
-      'patientLocation': _patientLocCtrl.text.trim(),
-      'patientLocationText': _patientLocCtrl.text.trim(),
-      'patientLat': patientLat,
-      'patientLng': patientLng,
-      'patientLatLng': {'lat': patientLat, 'lng': patientLng},
-      'patientRelationship': patientRelationship,
-      'sameLocation': sameLocation,
-      'nurseId': selectedNurseId,
-      'nurseName': selectedNurseName,
-      'nursePhone': selectedNursePhone,
-      'nurseWasOnline': true,
-      'nurseOnlineAt': DateTime.now().millisecondsSinceEpoch,
+      'patientLocation': _patientLocationCtrl.text.trim(),
+      'notes': _notesCtrl.text.trim(),
+      'serviceType': _serviceType,
+      'days': _days,
+      'durationDays': _days,
+      'nurseId': nurseId,
+      'nurseName': nurseName,
+      'nursePhone': nursePhone,
+      'nursePhoto': nursePhoto,
+      'ratePerDay': calc['ratePerDay'],
       'amount': calc['total'],
-      'totalAmount': calc['total'],
       'total': calc['total'],
-      'totalGHS': calc['total'],
+      'totalAmount': calc['total'],
       'ceoFee': calc['ceoFee'],
-      'ceoFeeGHS': calc['ceoFee'],
+      'amountPaid': calc['payNow'],
       'nurseCash': calc['nurseCash'],
       'nurseCashAmount': calc['nurseCash'],
-      'amountYouWillCollectCash': calc['nurseCash'],
-      'amountPaidNow': calc['payNow'],
-      'amountBalance': calc['payLater'],
       'payNow': calc['payNow'],
       'payLater': calc['payLater'],
-      'currency': currency,
-      'paymentCurrency': currency,
-      'paystackCurrency': currency,
+      'currency': _currency,
       'paymentMethod': 'paystack_20_inline',
-      'paymentType': '20_percent_ceo_fee',
       'paystackRef': paystackRef,
       'status': 'pending',
-      'time': DateTime.now().millisecondsSinceEpoch,
-      'createdAt': DateTime.now().millisecondsSinceEpoch,
-      'totalHours': calc['totalHours'],
-      'hrsPerDay': calc['hrsPerDay'],
-      'startTime': startTime,
-      'endTime': endTime,
-      'careMode': careMode,
-      'quantity': quantity,
-      'transport': transport,
-      'hourlyRateUsed': calc['rate'],
-      'ceoRatesUsed': ceoRates.map((k, v) => MapEntry(k, v)),
-      'service': careMode,
-      'amountSplit': {'nurse': calc['nurseCash'], 'ceo': calc['ceoFee']},
-      'refundCeoFee': false,
-      'refundStatus': 'none',
-      'refundPaid': false,
-      'paid': true,
-      'isPaid': true,
       'paymentStatus': 'paid',
+      'paid': true,
       'cash80Paid': false,
-      'cash80ConfirmedBy': '',
-      'cash80ConfirmedAt': 0,
-      'workFinishedAt': 0,
       'rated': false,
+      'createdAt': now,
+      'time': now,
     };
-    final db = FirebaseDatabase.instance;
-    final emailKey = _clientEmailCtrl.text.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
-    await db.ref('bookings/$bookingId').set(booking);
-    await db.ref('bookingsByClient/$emailKey/$bookingId').set(booking);
-    await db.ref('bookingsByNurse/$selectedNurseId/$bookingId').set(booking);
-    await db.ref('nurseBookings/$selectedNurseId/$bookingId').set(booking);
-    await db.ref('clientBookings/$emailKey/$bookingId').set(booking);
-    try { await FirebaseFirestore.instance.collection('bookings').doc(bookingId).set(booking); } catch (_) {}
-    try { await FirebaseFirestore.instance.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(bookingId).set(booking); } catch (_) {}
-    if (!mounted) return;
-    setState(() { _paid20 = true; _paidBookingId = bookingId; _cash80Confirmed = false; });
-    _startWorkTimer();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('20% paid - Pending Booking ID $_paidBookingId - Map, location and phone unlocked for $selectedNurseName')));
-  }
 
-  // ===== NURSE CONFIRM 80% CASH - ONLY after timer finish =====
-  Future<void> _nurseConfirmCash80() async {
-    if (_paidBookingId.isEmpty) return;
-    if (!_workFinished) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Work timer has not finished yet. Nurse cannot confirm 80% cash yet.')));
+    final db = FirebaseDatabase.instance;
+    final fs = FirebaseFirestore.instance;
+    final emailKey = _clientEmailCtrl.text.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+    final clientUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+
+    try {
+      // 1. CLIENT PRIVATE - only this client
+      await db.ref('bookingsByClient/$emailKey/$bookingId').set(booking);
+      await db.ref('clientBookings/$emailKey/$bookingId').set(booking);
+      if (clientUid.isNotEmpty) {
+        await db.ref('bookingsByClient/$clientUid/$bookingId').set(booking);
+        await db.ref('clientBookings/$clientUid/$bookingId').set(booking);
+      }
+
+      // 2. SELECTED NURSE PRIVATE ONLY - other nurses see 0
+      await db.ref('bookingsByNurse/$nurseId/$bookingId').set(booking);
+      await db.ref('nurseBookings/$nurseId/$bookingId').set(booking);
+
+      // 3. CEO - SEE ALL + NOTIFICATION + PROGRESS
+      await db.ref('ceoBookings/$bookingId').set(booking);
+      await db.ref('ceoNotifications/$bookingId').set({
+        'bookingId': bookingId,
+        'type': 'new_booking',
+        'status': 'pending',
+        'clientName': booking['clientName'],
+        'nurseName': nurseName,
+        'message': 'New Booking $bookingId - ${booking['clientName']} booked $nurseName - Pending',
+        'seen': false,
+        'createdAt': now,
+      });
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Save failed: $e')));
       return;
     }
-    final calc = calcTotal();
-    final db = FirebaseDatabase.instance;
-    final updates = {
-      'status': 'completed',
-      'paymentStatus': 'completed',
-      'cash80Paid': true,
-      'cash80Amount': calc['payLater'],
-      'cash80Currency': currency,
-      'cash80ConfirmedBy': 'nurse',
-      'cash80ConfirmedAt': DateTime.now().millisecondsSinceEpoch,
-      'workFinishedAt': DateTime.now().millisecondsSinceEpoch,
-      'refundCeoFee': false,
-      'refundStatus': 'none',
-    };
-    final emailKey = _clientEmailCtrl.text.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
-    final paths = [
-      'bookings/$_paidBookingId',
-      'bookingsByClient/$emailKey/$_paidBookingId',
-      'bookingsByNurse/$selectedNurseId/$_paidBookingId',
-      'nurseBookings/$selectedNurseId/$_paidBookingId',
-      'clientBookings/$emailKey/$_paidBookingId',
-    ];
-    for (final p in paths) {
-      try { await db.ref(p).update(updates); } catch (_) {}
-    }
-    try { await FirebaseFirestore.instance.collection('bookings').doc(_paidBookingId).update(updates); } catch (_) {}
+
+    // Firestore backup - same 3 places, private + CEO only
+    try {
+      final fsBooking = Map<String, dynamic>.from(booking);
+      fsBooking['visibleToNurseId'] = nurseId;
+      await fs.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(bookingId).set(fsBooking);
+      await fs.collection('bookingsByNurse').doc(nurseId).collection('bookings').doc(bookingId).set(fsBooking);
+      await fs.collection('job_offers').doc(nurseId).collection('offers').doc(bookingId).set(fsBooking);
+      await fs.collection('ceoBookings').doc(bookingId).set(fsBooking);
+      await fs.collection('ceoNotifications').doc(bookingId).set({
+        'bookingId': bookingId, 'type': 'new_booking', 'status': 'pending', 'seen': false, 'createdAt': now,
+      });
+    } catch (_) {}
+
     if (!mounted) return;
-    setState(() => _cash80Confirmed = true);
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('80% cash confirmed by nurse - Booking completed - Now rate nurse')));
-    Navigator.pushNamed(context, '/rating', arguments: {
-      'bookingId': _paidBookingId,
-      'nurseId': selectedNurseId,
-      'nurseName': selectedNurseName,
-      'currency': currency,
-    });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('20% paid - Booking $bookingId Pending - Go to My Bookings')));
+    Navigator.pushNamed(context, '/my-bookings');
   }
 
+  // ===== UI - PUBLIC NURSES + FORM + CALC =====
   @override
   Widget build(BuildContext context) {
-    final calc = calcTotal();
-    final bool rateMissing = (calc['rate'] as double) <= 0;
+    final calc = _calc();
     return Scaffold(
-      backgroundColor: const Color(0xFF2B0718),
-      appBar: AppBar(title: const Text('Book a Nurse', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white), titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
-      body: SingleChildScrollView(
+      appBar: AppBar(title: const Text('Book a Nurse'), backgroundColor: const Color(0xFFD81B60), foregroundColor: Colors.white),
+      body: ListView(
         padding: const EdgeInsets.all(14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(color: rateMissing ? Colors.red.withOpacity(0.2) : const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(12)),
-              child: Row(children: [
-                Icon(rateMissing ? Icons.warning : Icons.info, color: Colors.amber),
-                const SizedBox(width: 8),
-                Expanded(child: Text(rateMissing ? 'CEO has NOT set rate for $currency yet - Cannot book in $currency. Select another currency or wait for CEO.' : 'CEO Live Rate: $currency ${calc['rate']} /hr - Pay ONLY 20% now - LIVE - Only online nurses show', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white))),
-              ])),
-          const SizedBox(height: 12),
-          // GPS status
-          Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(12)),
-              child: Row(children: [
-                Icon(clientLat != null ? Icons.location_on : Icons.location_off, color: clientLat != null ? Colors.greenAccent : Colors.amber),
-                const SizedBox(width: 8),
-                Expanded(child: Text(clientLat != null ? 'Client Live GPS: ${clientLat!.toStringAsFixed(5)}, ${clientLng!.toStringAsFixed(5)}' : 'Waiting for Client Live GPS... Turn ON location', style: const TextStyle(color: Colors.white, fontSize: 12))),
-                if (clientLat == null) TextButton(onPressed: _getGPS, child: const Text('Retry GPS', style: TextStyle(color: Colors.amber))),
-              ])),
+        children: [
+          const Text('Select Nurse (Public - Every Client See Same List)', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(12)),
-              child: Row(children: [
-                Icon(patientLat != null ? Icons.person_pin_circle : Icons.person_pin_circle_outlined, color: patientLat != null ? Colors.greenAccent : Colors.amber),
-                const SizedBox(width: 8),
-                Expanded(child: Text(sameLocation ? 'Patient = Client (Same Location)' : patientLat != null ? 'Patient Location: ${patientLat!.toStringAsFixed(5)}, ${patientLng!.toStringAsFixed(5)} - ${_patientLocCtrl.text}' : 'Patient Location: Type address below - Map go use patient location', style: const TextStyle(color: Colors.white, fontSize: 12))),
-              ])),
-          const SizedBox(height: 12),
-          _sectionTitle('ONLINE Nurses within ${searchRadius.toInt()}km of PATIENT - Only online show - ${onlineNurses.length} nurses'),
-          if (onlineNurses.isNotEmpty && _autoPickedNurse != null)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.5))),
-              child: Column(children: [
-                const Text('System picked the nearest nurse for you', textAlign: TextAlign.center, style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13)),
-                const SizedBox(height: 8),
-                Row(children: [
-                  CircleAvatar(radius: 30, backgroundImage: ((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo'] ?? '').toString().isNotEmpty) ? NetworkImage((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo']).toString()) : null, child: ((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo'] ?? '').toString().isEmpty) ? const Text('') : null),
-                  const SizedBox(width: 10),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(selectedNurseName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), _ratingBadge(_autoPickedNurse!), Text('${_asDouble(_autoPickedNurse!['distance']).toStringAsFixed(1)} km away from PATIENT', style: const TextStyle(color: Colors.white70, fontSize: 12))])),
-                ]),
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(child: ElevatedButton(onPressed: () { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Continue With $selectedNurseName - Scroll down to pay 20% and confirm'))); }, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: Text('Continue With Nurse ${_firstName(selectedNurseName)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
-                  const SizedBox(width: 8),
-                  Expanded(child: OutlinedButton(onPressed: _pickAnotherOne, style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)), child: const Text('Look at Another Nurse'))),
-                ]),
-                const SizedBox(height: 10),
-              ]),
+          if (_loadingNurses)
+            const Center(child: CircularProgressIndicator())
+          else if (_nurses.isEmpty)
+            const Text('No nurses online now. Try again later.')
+          else
+            ..._nurses.map((n) => _nurseCard(n)),
+          const SizedBox(height: 16),
+          const Text('Your Details', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          TextField(controller: _clientNameCtrl, decoration: const InputDecoration(labelText: 'Your Name', border: OutlineInputBorder())),
+          const SizedBox(height: 8),
+          TextField(controller: _clientPhoneCtrl, decoration: const InputDecoration(labelText: 'Your Phone', border: OutlineInputBorder()), keyboardType: TextInputType.phone),
+          const SizedBox(height: 8),
+          TextField(controller: _clientEmailCtrl, decoration: const InputDecoration(labelText: 'Your Email', border: OutlineInputBorder()), keyboardType: TextInputType.emailAddress),
+          const SizedBox(height: 16),
+          const Text('Patient Details', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          TextField(controller: _patientNameCtrl, decoration: const InputDecoration(labelText: 'Patient Name', border: OutlineInputBorder())),
+          const SizedBox(height: 8),
+          TextField(controller: _patientLocationCtrl, decoration: const InputDecoration(labelText: 'Patient Location', border: OutlineInputBorder())),
+          const SizedBox(height: 8),
+          TextField(controller: _notesCtrl, decoration: const InputDecoration(labelText: 'Notes (optional)', border: OutlineInputBorder()), maxLines: 2),
+          const SizedBox(height: 16),
+          Row(children: [
+            const Text('Service: '),
+            DropdownButton<String>(
+              value: _serviceType,
+              items: const [
+                DropdownMenuItem(value: 'Home Care', child: Text('Home Care')),
+                DropdownMenuItem(value: 'Hospital Care', child: Text('Hospital Care')),
+                DropdownMenuItem(value: 'Elderly Care', child: Text('Elderly Care')),
+              ],
+              onChanged: (v) => setState(() => _serviceType = v ?? 'Home Care'),
             ),
-          if (_loadError.isNotEmpty) Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.red.withOpacity(0.1), borderRadius: BorderRadius.circular(12)), child: Text(_loadError, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white))),
-          const SizedBox(height: 12),
-          ...onlineNurses.map((n) => _nurseCard(n)),
+            const Spacer(),
+            const Text('Days: '),
+            IconButton(onPressed: () => setState(() => _days = (_days - 1).clamp(1, 30)), icon: const Icon(Icons.remove_circle_outline)),
+            Text('$_days', style: const TextStyle(fontWeight: FontWeight.bold)),
+            IconButton(onPressed: () => setState(() => _days = (_days + 1).clamp(1, 30)), icon: const Icon(Icons.add_circle_outline)),
+          ]),
           const SizedBox(height: 16),
           Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(color: const Color(0xFFC2185B).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFC2185B).withOpacity(0.4))),
-              child: Column(children: [
-                SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _openSystemPick, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text(_paid20 ? 'System picks the nearest nurse' : 'System picks the nearest nurse - Pay 20% to open map', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)))),
-                if (selectedNurseId != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Selected: $selectedNurseName', textAlign: TextAlign.center, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
-              ])),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: Colors.pink.shade50, borderRadius: BorderRadius.circular(12)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Nurse: ${_selectedNurse?['name'] ?? 'Not selected'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+              Text('Rate per day: $_currency ${calc['ratePerDay']!.toStringAsFixed(0)} x $_days days'),
+              Text('Total: $_currency ${calc['total']!.toStringAsFixed(0)}'),
+              Text('Pay Now (20% CEO Fee via Paystack): $_currency ${calc['payNow']!.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+              Text('Pay Later (80% Cash to Nurse): $_currency ${calc['payLater']!.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
+            ]),
+          ),
           const SizedBox(height: 16),
-          Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFC2185B))),
-              child: Column(children: [
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Care Cost', style: TextStyle(color: Colors.white)), Text(rateMissing ? '$currency 0.00' : '$currency ${(calc['careCost'] as double).toStringAsFixed(2)}', style: const TextStyle(color: Colors.white))]),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Transport', style: TextStyle(color: Colors.white)), Text('$currency ${transport.toStringAsFixed(2)}', style: const TextStyle(color: Colors.white))]),
-                const Divider(),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('TOTAL', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)), Text(rateMissing ? '$currency 0.00 - CEO has not set $currency' : '$currency ${(calc['total'] as double).toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white))]),
-                const SizedBox(height: 6),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Pay Now (20% CEO Fee)', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)), Text(rateMissing ? '$currency 0.00' : '$currency ${(calc['payNow'] as double).toStringAsFixed(2)}', style: const TextStyle(color: Colors.green, fontWeight: FontWeight.bold))]),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Pay Nurse CASH Later (80%)', style: TextStyle(color: Colors.white)), Text(rateMissing ? '$currency 0.00' : '$currency ${(calc['payLater'] as double).toStringAsFixed(2)}', style: const TextStyle(color: Colors.white))]),
-              ])),
-          const SizedBox(height: 16),
-          _sectionTitle('CLIENT - Payer (Auto-filled) - Live GPS'),
-          TextField(controller: _clientNameCtrl, decoration: const InputDecoration(labelText: 'Client Name', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
-          const SizedBox(height: 8),
-          TextField(controller: _clientPhoneCtrl, decoration: const InputDecoration(labelText: 'Client Phone', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
-          const SizedBox(height: 8),
-          TextField(controller: _clientEmailCtrl, decoration: const InputDecoration(labelText: 'Client Email', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
-          const SizedBox(height: 8),
-          TextField(controller: _clientLocCtrl, decoration: const InputDecoration(labelText: 'Client Location Text (optional)', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
-          const SizedBox(height: 16),
-          _sectionTitle('PATIENT - Booking for someone? Type patient location'),
-          TextField(controller: _patientNameCtrl, decoration: const InputDecoration(labelText: 'Patient Name', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
-          const SizedBox(height: 8),
-          TextField(controller: _patientPhoneCtrl, decoration: const InputDecoration(labelText: 'Patient Phone', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
-          const SizedBox(height: 8),
-          TextField(controller: _patientLocCtrl, decoration: InputDecoration(labelText: sameLocation ? 'PATIENT LOCATION (Same as Client)' : 'PATIENT LOCATION TEXT - e.g. Madina, Accra', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), onChanged: (_) { if (!sameLocation) { /* geocoded on Pay */ } }),
-          const SizedBox(height: 8),
-          SwitchListTile(title: const Text('Same location as Client', style: TextStyle(color: Colors.white)), subtitle: Text(sameLocation ? 'Patient = Client (auto GPS)' : 'Booking for someone else - Type patient address above, map go use patient location', style: const TextStyle(color: Colors.white70)), value: sameLocation, onChanged: _onSameLocationChanged),
-          if (!sameLocation)
-            SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: () async { await _geocodePatientLocation(); if (mounted) setState(() {}); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(patientLat != null ? 'Patient location found: ${patientLat!.toStringAsFixed(5)}, ${patientLng!.toStringAsFixed(5)}' : 'Could not find that address - try e.g. Madina, Accra or type lat,lng'))); }, icon: const Icon(Icons.search), label: const Text('Find Patient Location on Map'), style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)))),
-          const SizedBox(height: 12),
-          Row(children: [
-            Expanded(child: DropdownButtonFormField<String>(value: currency, decoration: const InputDecoration(labelText: 'Country / Currency - Paystack', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), dropdownColor: const Color(0xFF4A0E2E), style: const TextStyle(color: Colors.white), items: paystackCurrencies.map((c) => DropdownMenuItem(value: c['code']!, child: Text(c['label']!))).toList(), onChanged: (v) => setState(() => currency = v ?? 'GHS'))),
-            const SizedBox(width: 8),
-            Expanded(child: TextField(decoration: const InputDecoration(labelText: 'Transport', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), keyboardType: TextInputType.number, controller: TextEditingController(text: transport.toString()), onChanged: (v) => transport = double.tryParse(v) ?? 0)),
-          ]),
-          const SizedBox(height: 12),
-          Row(children: [Expanded(child: _timeField('Start', startTime, (v) => setState(() => startTime = v))), const SizedBox(width: 8), Expanded(child: _timeField('End', endTime, (v) => setState(() => endTime = v)))]),
-          const SizedBox(height: 12),
-          Row(children: [
-            Expanded(child: DropdownButtonFormField<String>(value: careMode, decoration: const InputDecoration(labelText: 'Care Mode', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), dropdownColor: const Color(0xFF4A0E2E), style: const TextStyle(color: Colors.white), items: const [DropdownMenuItem(value: 'Daily', child: Text('Daily x1')), DropdownMenuItem(value: 'Weekly', child: Text('Weekly x7')), DropdownMenuItem(value: 'Monthly', child: Text('Monthly x30'))], onChanged: (v) => setState(() => careMode = v ?? 'Daily'))),
-            const SizedBox(width: 8),
-            Expanded(child: TextField(decoration: const InputDecoration(labelText: 'Quantity / Days', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), keyboardType: TextInputType.number, controller: TextEditingController(text: quantity.toString()), onChanged: (v) => setState(() => quantity = int.tryParse(v) ?? 1))),
-          ]),
-          const SizedBox(height: 12),
-          if (_paid20)
-            Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(color: Colors.orange.withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.orange.withOpacity(0.5))),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Pending Booking ID: $_paidBookingId', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6),
-                  Text(_cash80Confirmed ? 'Status: completed - 80% cash confirmed' : 'Status: pending - 20% paid, 80% CASH after work', style: const TextStyle(color: Colors.white70)),
-                  const SizedBox(height: 6),
-                  Text('Patient: ${_patientNameCtrl.text} - ${_patientLocCtrl.text}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                  const SizedBox(height: 6),
-                  Text(_workFinished ? 'Work time FINISHED - Nurse can now confirm 80% cash' : 'Work time left: ${_workLeft.inHours}h ${_workLeft.inMinutes % 60}m ${_workLeft.inSeconds % 60}s', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: (_workFinished && !_cash80Confirmed) ? _nurseConfirmCash80 : null,
-                      style: ElevatedButton.styleFrom(backgroundColor: (_workFinished && !_cash80Confirmed) ? Colors.green : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)),
-                      child: Text(_cash80Confirmed ? '80% Cash Confirmed - Go to Rating' : _workFinished ? 'Nurse: Confirm 80% Cash Received - $currency ${(calc['payLater'] as double).toStringAsFixed(2)}' : 'Wait for timer to finish before nurse confirms cash', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(child: ElevatedButton.icon(onPressed: () => _openNurseOnMap({'lat': patientLat, 'lng': patientLng}), icon: const Icon(Icons.map), label: const Text('Google Map'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B)))),
-                    const SizedBox(width: 8),
-                    Expanded(child: ElevatedButton.icon(onPressed: _callNurse, icon: const Icon(Icons.call), label: const Text('Call Nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green))),
-                  ]),
-                  const SizedBox(height: 8),
-                  SizedBox(width: double.infinity, child: OutlinedButton(onPressed: _openSystemPick, style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)), child: const Text('Open Live Nurse Map'))),
-                  const SizedBox(height: 8),
-                  SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/my-bookings'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: const Text('Go to My Bookings', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
-                ])),
-          const SizedBox(height: 12),
           SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                  onPressed: (isPaying || rateMissing || _paid20) ? null : _payWithPaystack,
-                  style: ElevatedButton.styleFrom(backgroundColor: rateMissing ? Colors.grey : const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 18), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-                  child: Text(isPaying ? 'Processing Paystack...' : _paid20 ? '20% Already Paid - See Pending Booking Above' : rateMissing ? 'CEO has not set $currency rate yet' : ' Pay ONLY 20% now via Paystack - $currency ${(calc['payNow'] as double).toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black)))),
-          const SizedBox(height: 20),
-        ]),
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: _paying ? null : _payNow,
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.green, padding: const EdgeInsets.all(16)),
+              child: Text(_paying ? 'Paying...' : 'Pay 20% Now - GHS ${calc['payNow']!.toStringAsFixed(0)}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text('After payment, go to My Bookings to see progress. Nurse go see job in My Job Offer. CEO go see notification + progress.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.grey)),
+        ],
       ),
     );
   }
-
-  Widget _timeField(String label, String value, Function(String) onChanged) {
-    return TextField(decoration: InputDecoration(labelText: '$label Time (e.g. 08:00)', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), controller: TextEditingController(text: value), onChanged: onChanged);
-  }
-
-  Widget _sectionTitle(String t) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)));
 
   Widget _nurseCard(Map n) {
-    final isSel = selectedNurseId == n['uid'];
-    final photo = n['photoURL'] ?? n['photo'] ?? '';
-    final rateForCard = ceoRates[currency] ?? 0;
-    return GestureDetector(
-      onTap: () {
-        setState(() { selectedNurseId = n['uid']; selectedNurseName = n['name'] ?? ''; selectedNursePhone = n['phone'] ?? ''; });
-        _showNursePhotoVideoAuto(n);
-      },
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(color: isSel ? const Color(0xFFC2185B).withOpacity(0.2) : const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(16), border: Border.all(color: isSel ? const Color(0xFFC2185B) : Colors.white12)),
-        child: Row(children: [
-          CircleAvatar(radius: 28, backgroundImage: (photo.toString().isNotEmpty && (photo.toString().startsWith('http://') || photo.toString().startsWith('https://'))) ? NetworkImage(photo.toString()) : null, onBackgroundImageError: (_, __) {}, child: photo.toString().isEmpty ? const Text('') : null),
-          const SizedBox(width: 10),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text((n['name'] ?? 'Nurse').toString(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), _ratingBadge(n), Text(rateForCard > 0 ? '${_asDouble(n['distance']).toStringAsFixed(1)} km away from PATIENT - $currency $rateForCard /hr' : '${_asDouble(n['distance']).toStringAsFixed(1)} km away - CEO has not set $currency', style: const TextStyle(color: Colors.white70, fontSize: 12))])),
-        ]),
+    final id = (n['nurseId'] ?? n['id'] ?? '').toString();
+    final selected = _selectedNurse != null && (_selectedNurse!['nurseId'] ?? _selectedNurse!['id']) == id;
+    final rating = _num(n['ratingAvg'] ?? n['rating'] ?? n['averageRating'] ?? 0);
+    final rate = _num(n['ratePerDay'] ?? n['dailyRate'] ?? n['price'] ?? _ratePerDay);
+    return Card(
+      color: selected ? Colors.green.shade50 : Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: selected ? Colors.green : Colors.grey.shade300, width: selected ? 2 : 1)),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundImage: (n['photo'] ?? n['photoUrl'] ?? '').toString().isNotEmpty ? NetworkImage((n['photo'] ?? n['photoUrl']).toString()) : null,
+          child: (n['photo'] ?? '').toString().isEmpty ? Text((n['name'] ?? 'N').toString().substring(0, 1)) : null,
+        ),
+        title: Text((n['name'] ?? 'Nurse').toString(), style: const TextStyle(fontWeight: FontWeight.bold)),
+        subtitle: Text('⭐ $rating • $_currency ${rate.toStringAsFixed(0)}/day • ${n['location'] ?? ''}'),
+        trailing: selected ? const Icon(Icons.check_circle, color: Colors.green) : const Icon(Icons.radio_button_unchecked),
+        onTap: () => setState(() => _selectedNurse = n),
       ),
-    );
-  }
-}
-
-// ===== PAYSTACK INLINE WEBVIEW - uses PaystackPop.js =====
-class _PaystackWebViewScreen extends StatefulWidget {
-  final String publicKey;
-  final String email;
-  final int amountMinor;
-  final String currency;
-  final String reference;
-  final String nurseName;
-  const _PaystackWebViewScreen({required this.publicKey, required this.email, required this.amountMinor, required this.currency, required this.reference, required this.nurseName});
-  @override
-  State<_PaystackWebViewScreen> createState() => _PaystackWebViewScreenState();
-}
-
-class _PaystackWebViewScreenState extends State<_PaystackWebViewScreen> {
-  late final WebViewController _controller;
-  bool _done = false;
-
-  String get _html {
-    return '''
-<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
-<script src="https://js.paystack.co/v1/inline.js"></script>
-<style>body{background:#2B0718;color:#fff;font-family:sans-serif;text-align:center;padding:40px 20px}button{background:#C2185B;color:#fff;border:0;padding:16px 24px;border-radius:12px;font-size:16px;font-weight:bold;width:100%}</style>
-</head><body>
-<h3>LOVE CARE GLOBAL</h3>
-<p>Pay 20% CEO Fee for Nurse ${widget.nurseName}</p>
-<p>${widget.currency} ${(widget.amountMinor / 100).toStringAsFixed(2)} - Ref: ${widget.reference}</p>
-<button onclick="pay()">Pay Now via Paystack</button>
-<p style="font-size:12px;opacity:.7">Secure Paystack Checkout - Card / Bank / USSD</p>
-<script>
-function pay(){
-  var handler = PaystackPop.setup({
-    key: '${widget.publicKey}',
-    email: '${widget.email}',
-    amount: ${widget.amountMinor},
-    currency: '${widget.currency}',
-    ref: '${widget.reference}',
-    onClose: function(){ PaystackChannel.postMessage('CLOSED'); },
-    callback: function(response){ PaystackChannel.postMessage('SUCCESS:' + response.reference); }
-  });
-  handler.openIframe();
-}
-window.onload = pay;
-</script></body></html>
-''';
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..addJavaScriptChannel('PaystackChannel', onMessageReceived: (msg) {
-        if (_done) return;
-        final m = msg.message;
-        if (m.startsWith('SUCCESS:')) {
-          _done = true;
-          Navigator.pop(context, m.replaceFirst('SUCCESS:', ''));
-        } else if (m == 'CLOSED') {
-          if (!_done) Navigator.pop(context, null);
-        }
-      })
-      ..setNavigationDelegate(NavigationDelegate(onPageFinished: (_) {}))
-      ..loadRequest(Uri.dataFromString(_html, mimeType: 'text/html', encoding: utf8));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF2B0718),
-      appBar: AppBar(title: const Text('Pay 20% via Paystack', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white)),
-      body: WebViewWidget(controller: _controller),
-    );
-  }
-}
-
-class _AutoNurseProfileSheet extends StatefulWidget {
-  final Map nurse;
-  final String photo;
-  final String video;
-  final String name;
-  final String spec;
-  final double distance;
-  final VoidCallback onSelect;
-  const _AutoNurseProfileSheet({required this.nurse, required this.photo, required this.video, required this.name, required this.spec, required this.distance, required this.onSelect});
-  @override
-  State<_AutoNurseProfileSheet> createState() => _AutoNurseProfileSheetState();
-}
-
-class _AutoNurseProfileSheetState extends State<_AutoNurseProfileSheet> {
-  VideoPlayerController? _ctrl;
-  @override
-  void initState() {
-    super.initState();
-    if (widget.video.isNotEmpty && (widget.video.startsWith('http://') || widget.video.startsWith('https://'))) {
-      try { _ctrl = VideoPlayerController.networkUrl(Uri.parse(widget.video))..initialize().then((_) { if (mounted) setState(() {}); }); } catch (_) {}
-    }
-  }
-
-  @override
-  void dispose() { _ctrl?.dispose(); super.dispose(); }
-
-  @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Center(child: Text(widget.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white))),
-        const SizedBox(height: 4),
-        Center(child: Text('${widget.spec} - ${widget.distance.toStringAsFixed(1)} km', style: const TextStyle(color: Colors.white70))),
-        const SizedBox(height: 12),
-        if (widget.photo.isNotEmpty) ClipRRect(borderRadius: BorderRadius.circular(14), child: Image.network(widget.photo, height: 220, width: double.infinity, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox())),
-        const SizedBox(height: 12),
-        if (_ctrl != null && _ctrl!.value.isInitialized) AspectRatio(aspectRatio: _ctrl!.value.aspectRatio, child: VideoPlayer(_ctrl!)),
-        if (_ctrl != null) Padding(padding: const EdgeInsets.only(top: 8), child: ElevatedButton.icon(onPressed: () { if (_ctrl!.value.isPlaying) { _ctrl!.pause(); } else { _ctrl!.play(); } setState(() {}); }, icon: Icon(_ctrl!.value.isPlaying ? Icons.pause : Icons.play_arrow), label: Text(_ctrl!.value.isPlaying ? 'Pause Video' : 'Play Video')))
-        else if (widget.video.isNotEmpty) ElevatedButton.icon(onPressed: () async { final uri = Uri.parse(widget.video); if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication); }, icon: const Icon(Icons.play_arrow), label: const Text('Open Video Outside App')),
-        const SizedBox(height: 20),
-        SizedBox(width: double.infinity, child: ElevatedButton(onPressed: widget.onSelect, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E), padding: const EdgeInsets.symmetric(vertical: 16)), child: Text('Continue With Nurse ${widget.name.trim().split(RegExp(r'\s+')).firstWhere((e) => e.isNotEmpty, orElse: () => 'Nurse')}', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)))),
-        const SizedBox(height: 20),
-      ]),
     );
   }
 }
