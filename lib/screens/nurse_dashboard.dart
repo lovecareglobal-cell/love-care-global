@@ -7,8 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Nurse Dashboard - MIRRORED with My Bookings + My Job Offers
 /// SAME: timeline, timer, _updateAll, 3-way cancel, dual confirm
-/// Dashboard = SUMMARY only + See My Job Offers button
-/// NO duplicate old list inside dashboard - Job Offers na the real list
+/// FIXED: No const Text with $ variable - line 155 error fixed
 
 class NurseDashboardScreen extends StatefulWidget {
   const NurseDashboardScreen({super.key});
@@ -139,7 +138,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _rebuildLists();
   }
 
-  // SAME canonical statuses as Client + Job Offers + CEO
   String _normStatus(Map m) {
     var s = (m['status'] ?? m['bookingStatus'] ?? '')
         .toString()
@@ -203,7 +201,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return double.tryParse(x.toString()) ?? 0;
   }
 
-  // TIMER - SAME as Client + Job Offers
   int _days(Map m) {
     final d = _num(m['days'] ?? m['durationDays'] ?? 1);
     return d <= 0 ? 1 : d.toInt();
@@ -380,7 +377,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         }
       }
     } catch (_) {}
-    // Dedupe by __id - keep latest
     final Map<String, Map<String, dynamic>> seen = {};
     for (final m in rtBooked) {
       seen[m['__id'].toString()] = m;
@@ -410,7 +406,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     } catch (_) {}
   }
 
-  // SAME _updateAll as Client + Job Offers - so all sides update instantly
   Future<void> _updateStatus(
     Map o,
     String newStatus, {
@@ -513,7 +508,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     );
   }
 
-  // NURSE ACTIONS - SAME as Job Offers
   Future<void> _acceptBooking(Map o) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     await _updateStatus(
@@ -666,7 +660,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _toast('Cash received - Waiting client rating. You are Available again.');
   }
 
-  // 3-WAY CANCEL - NURSE side
   Future<void> _requestCancel(Map o) async {
     final s = _normStatus(o);
     if (!_timerStarted(o) && s == 'pending') {
@@ -1332,7 +1325,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         toCollect += _num(o['nurseCash'] ?? o['nurseCashAmount'] ?? o['total'] ?? 0);
       }
     }
-    // If nurseCash empty, use 80% of total
     if (toCollect == 0) {
       for (final o in _offers) {
         final s = _normStatus(o);
@@ -1553,9 +1545,10 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                         backgroundColor: pinkPrimary,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
-                      child: const Text(
+                      // FIXED - NO const here because $active is variable
+                      child: Text(
                         'See My Job Offers ($active Active)',
-                        style: TextStyle(
+                        style: const TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.bold,
                         ),
@@ -1635,7 +1628,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   }
 }
 
-// Aliases - so old routes still work
 class NurseDashboardPage extends NurseDashboardScreen {
   const NurseDashboardPage({super.key});
 }
