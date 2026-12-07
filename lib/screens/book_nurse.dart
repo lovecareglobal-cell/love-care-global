@@ -11,8 +11,8 @@ import 'package:video_player/video_player.dart';
 import 'package:flutter_paystack/flutter_paystack.dart';
 import 'live_nurse_map.dart';
 
-// ===== PAYSTACK - PUBLIC KEY ONLY - NEVER put sk_live here =====
-const String paystackPublicKey = 'pk_live_YOUR_REAL_KEY_HERE';
+// ===== PAYSTACK - PUBLIC KEY ONLY - LIVE =====
+const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab747b';
 
 /// Book Nurse - FULL FILE - REAL PAYSTACK + TIMER + 80% CASH + RATING
 /// - ONLY ONLINE NURSES show
@@ -535,7 +535,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       if (mounted) setState(() => _workLeft = left.isNegative ? Duration.zero : left);
       if (left.isNegative) _workTimer?.cancel();
     });
-    // Set initial left immediately
     final left0 = _workEndAt!.difference(DateTime.now());
     _workLeft = left0.isNegative ? Duration.zero : left0;
   }
@@ -560,22 +559,17 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter client email for Paystack receipt')));
       return;
     }
-    if (paystackPublicKey.contains('YOUR_REAL_KEY')) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Put your real pk_live key in book_nurse.dart first')));
-      return;
-    }
 
     final payNow = calc['payNow'] as double;
     setState(() => isPaying = true);
     try {
-      // Paystack wants MINOR units: e.g. KES 2160.00 -> 216000
       final amountMinor = (payNow * 100).round();
       final plugin = PaystackPlugin();
       await plugin.initialize(publicKey: paystackPublicKey);
 
       final charge = Charge()
         ..amount = amountMinor
-        ..currency = currency // KES stays KES, NGN stays NGN
+        ..currency = currency
         ..email = email
         ..reference = 'PSK_${DateTime.now().millisecondsSinceEpoch}'
         ..putCustomField('nurse', selectedNurseName)
@@ -585,7 +579,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       final response = await plugin.checkout(context, charge: charge, method: CheckoutMethod.card, fullscreen: false);
 
       if (response.status == true) {
-        // REAL Paystack success -> NOW booking ID is born
         await _saveBooking(response.reference ?? 'PSK_${DateTime.now().millisecondsSinceEpoch}', calc);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paystack payment cancelled / failed - No booking ID created')));
@@ -723,7 +716,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     if (!mounted) return;
     setState(() => _cash80Confirmed = true);
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('80% cash confirmed by nurse - Booking completed - Now rate nurse')));
-    // Rating follows - same booking ID
     Navigator.pushNamed(context, '/rating', arguments: {
       'bookingId': _paidBookingId,
       'nurseId': selectedNurseId,
@@ -830,7 +822,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             Expanded(child: TextField(decoration: const InputDecoration(labelText: 'Quantity / Days', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), keyboardType: TextInputType.number, controller: TextEditingController(text: quantity.toString()), onChanged: (v) => setState(() => quantity = int.tryParse(v) ?? 1))),
           ]),
           const SizedBox(height: 12),
-          // ===== PENDING BOOKING + TIMER + 80% CASH - ONLY after 20% =====
           if (_paid20)
             Container(
                 width: double.infinity,
