@@ -9,7 +9,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Reads: onlineNurses (public), nurses (public), ceoPricing (public)
 /// Saves: bookingsByClient (private) + bookingsByNurse (selected nurse only) + ceoBookings (CEO only)
 /// NO timer, NO rating, NO cancel, NO cash confirm, NO tracking here.
-
 class BookNurseScreen extends StatefulWidget {
   const BookNurseScreen({super.key});
   @override
@@ -60,15 +59,16 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   Future<void> _loadClientInfo() async {
     final prefs = await SharedPreferences.getInstance();
     final user = FirebaseAuth.instance.currentUser;
-    _clientNameCtrl.text = prefs.getString('name') ?? user?.displayName ?? '';
-    _clientPhoneCtrl.text = prefs.getString('phone') ?? user?.phoneNumber ?? '';
-    _clientEmailCtrl.text = prefs.getString('email') ?? user?.email ?? '';
+    // FIX: main.dart saves clientEmail / clientUid, registration may save name/phone/email - check both
+    _clientNameCtrl.text = prefs.getString('clientName') ?? prefs.getString('name') ?? prefs.getString('fullName') ?? user?.displayName ?? '';
+    _clientPhoneCtrl.text = prefs.getString('clientPhone') ?? prefs.getString('phone') ?? prefs.getString('phoneNumber') ?? user?.phoneNumber ?? '';
+    _clientEmailCtrl.text = prefs.getString('clientEmail') ?? prefs.getString('email') ?? user?.email ?? '';
     if (mounted) setState(() {});
   }
 
   // ===== READ PUBLIC - EVERY CLIENT SEE SAME NURSES =====
   Future<void> _loadPublicNurses() async {
-    setState(() => _loadingNurses = true);
+    if (mounted) setState(() => _loadingNurses = true);
     final Map<String, Map<String, dynamic>> merged = {};
 
     // RTDB public - onlineNurses
@@ -205,7 +205,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       return;
     }
     final calc = _calc();
-    setState(() => _paying = true);
+    if (mounted) setState(() => _paying = true);
 
     // --- Call your Paystack function here ---
     // Replace this with your real Paystack checkout.
@@ -216,7 +216,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       nurseName: _selectedNurse!['name'] ?? 'Nurse',
     );
 
-    setState(() => _paying = false);
+    if (mounted) setState(() => _paying = false);
     if (paystackRef == null) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Payment failed / cancelled')));
       return;
@@ -241,9 +241,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     if (ok != true) return null;
     return 'PSK_${DateTime.now().millisecondsSinceEpoch}';
   }
-
-  // ===== SAVE - PRIVATE + CEO ONLY =====
+    // ===== SAVE - PRIVATE + CEO ONLY =====
   Future<void> _saveBooking(String paystackRef, Map<String, double> calc) async {
+    if (_selectedNurse == null) return;
     final bookingId = 'BK_${DateTime.now().millisecondsSinceEpoch}';
     final now = DateTime.now().millisecondsSinceEpoch;
     final nurseId = (_selectedNurse!['nurseId'] ?? _selectedNurse!['id'] ?? '').toString();
@@ -401,7 +401,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(color: Colors.pink.shade50, borderRadius: BorderRadius.circular(12)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Nurse: ${_selectedNurse?['name'] ?? 'Not selected'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+              Text('Nurse: ${_selectedNurse?['name'] ?? _selectedNurse?['fullName'] ?? 'Not selected'}', style: const TextStyle(fontWeight: FontWeight.bold)),
               Text('Rate per day: $_currency ${calc['ratePerDay']!.toStringAsFixed(0)} x $_days days'),
               Text('Total: $_currency ${calc['total']!.toStringAsFixed(0)}'),
               Text('Pay Now (20% CEO Fee via Paystack): $_currency ${calc['payNow']!.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
@@ -429,15 +429,19 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     final selected = _selectedNurse != null && (_selectedNurse!['nurseId'] ?? _selectedNurse!['id']) == id;
     final rating = _num(n['ratingAvg'] ?? n['rating'] ?? n['averageRating'] ?? 0);
     final rate = _num(n['ratePerDay'] ?? n['dailyRate'] ?? n['price'] ?? _ratePerDay);
+    // FIX: safe initial - no crash if name empty
+    final nurseName = (n['name'] ?? n['fullName'] ?? 'Nurse').toString();
+    final initial = nurseName.isNotEmpty ? nurseName.substring(0, 1).toUpperCase() : 'N';
+    final photoUrl = (n['photo'] ?? n['photoUrl'] ?? '').toString();
     return Card(
       color: selected ? Colors.green.shade50 : Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: selected ? Colors.green : Colors.grey.shade300, width: selected ? 2 : 1)),
       child: ListTile(
         leading: CircleAvatar(
-          backgroundImage: (n['photo'] ?? n['photoUrl'] ?? '').toString().isNotEmpty ? NetworkImage((n['photo'] ?? n['photoUrl']).toString()) : null,
-          child: (n['photo'] ?? '').toString().isEmpty ? Text((n['name'] ?? 'N').toString().substring(0, 1)) : null,
+          backgroundImage: photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null,
+          child: photoUrl.isEmpty ? Text(initial) : null,
         ),
-        title: Text((n['name'] ?? 'Nurse').toString(), style: const TextStyle(fontWeight: FontWeight.bold)),
+        title: Text(nurseName, style: const TextStyle(fontWeight: FontWeight.bold)),
         subtitle: Text('⭐ $rating • $_currency ${rate.toStringAsFixed(0)}/day • ${n['location'] ?? ''}'),
         trailing: selected ? const Icon(Icons.check_circle, color: Colors.green) : const Icon(Icons.radio_button_unchecked),
         onTap: () => setState(() => _selectedNurse = n),
