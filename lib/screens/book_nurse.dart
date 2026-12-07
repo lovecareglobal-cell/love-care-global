@@ -7,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:geocoding/geocoding.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -15,12 +16,15 @@ import 'live_nurse_map.dart';
 // ===== PAYSTACK - PUBLIC KEY ONLY - LIVE =====
 const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab747b';
 
-/// Book Nurse - FULL FILE - PAYSTACK INLINE WEBVIEW + TIMER + 80% CASH + RATING
-/// - NO flutter_paystack package - uses webview_flutter (already in pubspec)
+/// Book Nurse - FULL FILE - GPS + GEOCODING + PAYSTACK INLINE + TIMER + 80% CASH + RATING
+/// - CLIENT: live GPS auto (Geolocator)
+/// - PATIENT: If Same Location = ON -> patient = client GPS
+///            If Same Location = OFF (booking for someone else) -> type patient location text
+///            -> Geocoding converts text to patientLat / patientLng for map
 /// - ONLY ONLINE NURSES show
 /// - CEO Live Rates: config/rates + ceoPricing + pricing
 /// - Currencies: GHS, NGN, USD, ZAR, KES, UGX, TZS, XOF, GMD, RWF, ZMW, EGP - NO CONVERSION
-/// - 20% via REAL Paystack pk_live Inline. NO booking ID before 20%.
+/// - 20% via REAL Paystack pk_live Inline WebView. NO booking ID before 20%.
 /// - After 20%: booking ID BK_... born, status pending, timer starts.
 /// - Timer 08:00-17:00 inside booking ID. Nurse CANNOT confirm 80% before timer finish.
 /// - After timer: Nurse Confirm 80% Cash Received -> status completed -> Rating opens.
@@ -283,6 +287,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     } catch (_) {}
   }
 
+  // ===== CLIENT LIVE GPS =====
   Future<void> _getGPS() async {
     try {
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
@@ -297,6 +302,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       setState(() {
         clientLat = pos.latitude;
         clientLng = pos.longitude;
+        // If patient = client, patient GPS = client GPS
         if (sameLocation) {
           patientLat = pos.latitude;
           patientLng = pos.longitude;
@@ -306,6 +312,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     } catch (_) {}
   }
 
+  // ===== PATIENT LOCATION - SAME vs SOMEONE ELSE =====
   void _onSameLocationChanged(bool v) {
     setState(() {
       sameLocation = v;
@@ -313,8 +320,50 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         patientLat = clientLat;
         patientLng = clientLng;
         _patientLocCtrl.text = _clientLocCtrl.text;
+      } else if (!v) {
+        // Booking for someone else - clear patient GPS, user go type location text
+        // patientLat / patientLng go be set by _geocodePatientLocation() before payment
+        patientLat = null;
+        patientLng = null;
+        if (_patientLocCtrl.text == _clientLocCtrl.text) _patientLocCtrl.text = '';
       }
     });
+  }
+
+  // ===== GEOCODING - Patient text -> lat/lng for map =====
+  Future<void> _geocodePatientLocation() async {
+    if (sameLocation) {
+      // Patient = Client, use client GPS
+      if (clientLat != null) {
+        patientLat = clientLat;
+        patientLng = clientLng;
+      }
+      return;
+    }
+    // Booking for someone else - convert typed text to lat/lng
+    final text = _patientLocCtrl.text.trim();
+    if (text.isEmpty) return;
+    // If user type "5.6, -0.18" directly, use am
+    final parts = text.split(',');
+    if (parts.length == 2) {
+      final la = double.tryParse(parts[0].trim());
+      final lo = double.tryParse(parts[1].trim());
+      if (la != null && lo != null) {
+        patientLat = la;
+        patientLng = lo;
+        return;
+      }
+    }
+    try {
+      final locs = await locationFromAddress(text);
+      if (locs.isNotEmpty) {
+        patientLat = locs.first.latitude;
+        patientLng = locs.first.longitude;
+        if (mounted) setState(() {});
+      }
+    } catch (_) {
+      // If geocoding fail, keep patientLat null - nurse go use text address
+    }
   }
 
   Future<void> _loadNurses() async {
@@ -353,7 +402,10 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             nLng = _asDouble(n['lng'] ?? n['longitude']);
           }
           if (nLat == 0 && nLng == 0) continue;
-          final dist = _haversine(clientLat!, clientLng!, nLat, nLng);
+          // Nurses are searched around PATIENT location if patient is someone else, else client
+          final searchLat = patientLat ?? clientLat!;
+          final searchLng = patientLng ?? clientLng!;
+          final dist = _haversine(searchLat, searchLng, nLat, nLng);
           if (dist > searchRadius) continue;
           n['uid'] = uid;
           n['lat'] = nLat;
@@ -365,7 +417,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       list.sort((a, b) => _asDouble(a['distance']).compareTo(_asDouble(b['distance'])));
       setState(() {
         onlineNurses = list;
-        _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km yet. Try again.' : '';
+        _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
         if (list.isNotEmpty && selectedNurseId == null) {
           selectedNurseId = list.first['uid'];
           selectedNurseName = (list.first['name'] ?? '').toString();
@@ -379,7 +431,10 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
 
   Future<void> _openSystemPick() async {
     if (!_paid20) { _requirePayment(); return; }
-    if (patientLat == null || clientLat == null) {
+    // Use patient location for map - if booking for someone else, map go point to patient
+    final mapLat = patientLat ?? clientLat;
+    final mapLng = patientLng ?? clientLng;
+    if (mapLat == null || mapLng == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Still waiting for GPS. Try again.')));
       return;
     }
@@ -389,7 +444,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         builder: (_) => Scaffold(
           backgroundColor: const Color(0xFF2B0718),
           appBar: AppBar(title: const Text('Pick Nurse On Map', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white), titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
-          body: SingleChildScrollView(child: LiveNurseMap(patientLat: patientLat, patientLng: patientLng, clientLat: clientLat, clientLng: clientLng, searchRadiusKm: 20, autoPickNearest: true)),
+          body: SingleChildScrollView(child: LiveNurseMap(patientLat: mapLat, patientLng: mapLng, clientLat: clientLat, clientLng: clientLng, searchRadiusKm: 20, autoPickNearest: true)),
         ),
       ),
     );
@@ -430,8 +485,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
 
   Future<void> _openNurseOnMap(Map n) async {
     if (!_paid20) { _requirePayment(); return; }
-    final lat = _asDouble(n['lat']);
-    final lng = _asDouble(n['lng']);
+    // Map go point to PATIENT location, not client, when booking for someone else
+    final lat = patientLat ?? _asDouble(n['lat']);
+    final lng = patientLng ?? _asDouble(n['lng']);
     if (lat == 0 && lng == 0) return;
     final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lng');
     if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -540,12 +596,18 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
 
   // ===== REAL PAYSTACK INLINE - WEBVIEW - NO flutter_paystack package =====
   Future<void> _payWithPaystack() async {
+    // FIRST: resolve patient location - if booking for someone else, geocode typed text
+    await _geocodePatientLocation();
     if (selectedNurseId == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Select a nurse first')));
       return;
     }
     if (_clientNameCtrl.text.isEmpty || _clientPhoneCtrl.text.isEmpty || _patientNameCtrl.text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Fill client + patient details first')));
+      return;
+    }
+    if (!sameLocation && _patientLocCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Booking for someone else - enter patient location')));
       return;
     }
     final calc = calcTotal();
@@ -574,7 +636,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         )),
       );
       if (result != null && result.isNotEmpty) {
-        // Paystack Inline success -> NOW booking ID is born
         await _saveBooking(result, calc);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paystack payment cancelled / failed - No booking ID created')));
@@ -603,6 +664,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'clientEmail': _clientEmailCtrl.text.trim(),
       'clientLat': clientLat,
       'clientLng': clientLng,
+      'clientLocationText': _clientLocCtrl.text.trim(),
       'patientName': _patientNameCtrl.text.trim(),
       'patientPhone': _patientPhoneCtrl.text.trim(),
       'patientLocation': _patientLocCtrl.text.trim(),
@@ -611,6 +673,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'patientLng': patientLng,
       'patientLatLng': {'lat': patientLat, 'lng': patientLng},
       'patientRelationship': patientRelationship,
+      'sameLocation': sameLocation,
       'nurseId': selectedNurseId,
       'nurseName': selectedNurseName,
       'nursePhone': selectedNursePhone,
@@ -739,7 +802,27 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
                 Expanded(child: Text(rateMissing ? 'CEO has NOT set rate for $currency yet - Cannot book in $currency. Select another currency or wait for CEO.' : 'CEO Live Rate: $currency ${calc['rate']} /hr - Pay ONLY 20% now - LIVE - Only online nurses show', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white))),
               ])),
           const SizedBox(height: 12),
-          _sectionTitle('ONLINE Nurses within ${searchRadius.toInt()}km - Only online show - ${onlineNurses.length} nurses'),
+          // GPS status
+          Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(12)),
+              child: Row(children: [
+                Icon(clientLat != null ? Icons.location_on : Icons.location_off, color: clientLat != null ? Colors.greenAccent : Colors.amber),
+                const SizedBox(width: 8),
+                Expanded(child: Text(clientLat != null ? 'Client Live GPS: ${clientLat!.toStringAsFixed(5)}, ${clientLng!.toStringAsFixed(5)}' : 'Waiting for Client Live GPS... Turn ON location', style: const TextStyle(color: Colors.white, fontSize: 12))),
+                if (clientLat == null) TextButton(onPressed: _getGPS, child: const Text('Retry GPS', style: TextStyle(color: Colors.amber))),
+              ])),
+          const SizedBox(height: 8),
+          Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(12)),
+              child: Row(children: [
+                Icon(patientLat != null ? Icons.person_pin_circle : Icons.person_pin_circle_outlined, color: patientLat != null ? Colors.greenAccent : Colors.amber),
+                const SizedBox(width: 8),
+                Expanded(child: Text(sameLocation ? 'Patient = Client (Same Location)' : patientLat != null ? 'Patient Location: ${patientLat!.toStringAsFixed(5)}, ${patientLng!.toStringAsFixed(5)} - ${_patientLocCtrl.text}' : 'Patient Location: Type address below - Map go use patient location', style: const TextStyle(color: Colors.white, fontSize: 12))),
+              ])),
+          const SizedBox(height: 12),
+          _sectionTitle('ONLINE Nurses within ${searchRadius.toInt()}km of PATIENT - Only online show - ${onlineNurses.length} nurses'),
           if (onlineNurses.isNotEmpty && _autoPickedNurse != null)
             Container(
               width: double.infinity,
@@ -751,7 +834,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
                 Row(children: [
                   CircleAvatar(radius: 30, backgroundImage: ((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo'] ?? '').toString().isNotEmpty) ? NetworkImage((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo']).toString()) : null, child: ((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo'] ?? '').toString().isEmpty) ? const Text('') : null),
                   const SizedBox(width: 10),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(selectedNurseName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), _ratingBadge(_autoPickedNurse!), Text('${_asDouble(_autoPickedNurse!['distance']).toStringAsFixed(1)} km away', style: const TextStyle(color: Colors.white70, fontSize: 12))])),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(selectedNurseName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), _ratingBadge(_autoPickedNurse!), Text('${_asDouble(_autoPickedNurse!['distance']).toStringAsFixed(1)} km away from PATIENT', style: const TextStyle(color: Colors.white70, fontSize: 12))])),
                 ]),
                 const SizedBox(height: 10),
                 Row(children: [
@@ -788,21 +871,25 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Pay Nurse CASH Later (80%)', style: TextStyle(color: Colors.white)), Text(rateMissing ? '$currency 0.00' : '$currency ${(calc['payLater'] as double).toStringAsFixed(2)}', style: const TextStyle(color: Colors.white))]),
               ])),
           const SizedBox(height: 16),
-          _sectionTitle('CLIENT - Payer (Auto-filled)'),
+          _sectionTitle('CLIENT - Payer (Auto-filled) - Live GPS'),
           TextField(controller: _clientNameCtrl, decoration: const InputDecoration(labelText: 'Client Name', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 8),
           TextField(controller: _clientPhoneCtrl, decoration: const InputDecoration(labelText: 'Client Phone', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 8),
           TextField(controller: _clientEmailCtrl, decoration: const InputDecoration(labelText: 'Client Email', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
+          const SizedBox(height: 8),
+          TextField(controller: _clientLocCtrl, decoration: const InputDecoration(labelText: 'Client Location Text (optional)', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 16),
-          _sectionTitle('PATIENT'),
+          _sectionTitle('PATIENT - Booking for someone? Type patient location'),
           TextField(controller: _patientNameCtrl, decoration: const InputDecoration(labelText: 'Patient Name', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 8),
           TextField(controller: _patientPhoneCtrl, decoration: const InputDecoration(labelText: 'Patient Phone', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 8),
-          TextField(controller: _patientLocCtrl, decoration: InputDecoration(labelText: sameLocation ? 'PATIENT LOCATION (Same as Client)' : 'PATIENT LOCATION TEXT', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
+          TextField(controller: _patientLocCtrl, decoration: InputDecoration(labelText: sameLocation ? 'PATIENT LOCATION (Same as Client)' : 'PATIENT LOCATION TEXT - e.g. Madina, Accra', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), onChanged: (_) { if (!sameLocation) { /* geocoded on Pay */ } }),
           const SizedBox(height: 8),
-          SwitchListTile(title: const Text('Same location as Client', style: TextStyle(color: Colors.white)), subtitle: Text(sameLocation ? 'Patient = Client (auto-filled)' : 'Fill patient details yourself', style: const TextStyle(color: Colors.white70)), value: sameLocation, onChanged: _onSameLocationChanged),
+          SwitchListTile(title: const Text('Same location as Client', style: TextStyle(color: Colors.white)), subtitle: Text(sameLocation ? 'Patient = Client (auto GPS)' : 'Booking for someone else - Type patient address above, map go use patient location', style: const TextStyle(color: Colors.white70)), value: sameLocation, onChanged: _onSameLocationChanged),
+          if (!sameLocation)
+            SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: () async { await _geocodePatientLocation(); if (mounted) setState(() {}); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(patientLat != null ? 'Patient location found: ${patientLat!.toStringAsFixed(5)}, ${patientLng!.toStringAsFixed(5)}' : 'Could not find that address - try e.g. Madina, Accra or type lat,lng'))); }, icon: const Icon(Icons.search), label: const Text('Find Patient Location on Map'), style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)))),
           const SizedBox(height: 12),
           Row(children: [
             Expanded(child: DropdownButtonFormField<String>(value: currency, decoration: const InputDecoration(labelText: 'Country / Currency - Paystack', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), dropdownColor: const Color(0xFF4A0E2E), style: const TextStyle(color: Colors.white), items: paystackCurrencies.map((c) => DropdownMenuItem(value: c['code']!, child: Text(c['label']!))).toList(), onChanged: (v) => setState(() => currency = v ?? 'GHS'))),
@@ -827,6 +914,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
                   Text('Pending Booking ID: $_paidBookingId', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
                   Text(_cash80Confirmed ? 'Status: completed - 80% cash confirmed' : 'Status: pending - 20% paid, 80% CASH after work', style: const TextStyle(color: Colors.white70)),
+                  const SizedBox(height: 6),
+                  Text('Patient: ${_patientNameCtrl.text} - ${_patientLocCtrl.text}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                   const SizedBox(height: 6),
                   Text(_workFinished ? 'Work time FINISHED - Nurse can now confirm 80% cash' : 'Work time left: ${_workLeft.inHours}h ${_workLeft.inMinutes % 60}m ${_workLeft.inSeconds % 60}s', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 10),
@@ -884,7 +973,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         child: Row(children: [
           CircleAvatar(radius: 28, backgroundImage: (photo.toString().isNotEmpty && (photo.toString().startsWith('http://') || photo.toString().startsWith('https://'))) ? NetworkImage(photo.toString()) : null, onBackgroundImageError: (_, __) {}, child: photo.toString().isEmpty ? const Text('') : null),
           const SizedBox(width: 10),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text((n['name'] ?? 'Nurse').toString(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), _ratingBadge(n), Text(rateForCard > 0 ? '${_asDouble(n['distance']).toStringAsFixed(1)} km away - $currency $rateForCard /hr' : '${_asDouble(n['distance']).toStringAsFixed(1)} km away - CEO has not set $currency', style: const TextStyle(color: Colors.white70, fontSize: 12))])),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text((n['name'] ?? 'Nurse').toString(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), _ratingBadge(n), Text(rateForCard > 0 ? '${_asDouble(n['distance']).toStringAsFixed(1)} km away from PATIENT - $currency $rateForCard /hr' : '${_asDouble(n['distance']).toStringAsFixed(1)} km away - CEO has not set $currency', style: const TextStyle(color: Colors.white70, fontSize: 12))])),
         ]),
       ),
     );
@@ -909,7 +998,6 @@ class _PaystackWebViewScreenState extends State<_PaystackWebViewScreen> {
   bool _done = false;
 
   String get _html {
-    // Paystack Inline: amount in minor units, currency same as selected (KES stays KES)
     return '''
 <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="https://js.paystack.co/v1/inline.js"></script>
