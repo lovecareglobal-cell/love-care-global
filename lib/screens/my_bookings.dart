@@ -5,7 +5,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD
+/// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT
 /// SAVE: Privately at RTDB
 ///   RTDB bookingsByClient/<myEmail>/<BK> + clientBookings/<myEmail>/<BK>
 ///   RTDB bookingsByNurse/<selectedNurseId>/<BK> + nurseBookings/<selectedNurseId>/<BK>
@@ -13,7 +13,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// READ: Privately from SELECTED NURSE at Firestore
 ///   Firestore bookingsByNurse/<selectedNurseId>/bookings/<BK>
 ///   Firestore job_offers/<selectedNurseId>/offers/<BK>
-///   Firestore bookingsByClient/<myEmail>/bookings/<BK> (fallback)
+///   Firestore bookingsByClient/<myEmail>/bookings/<BK> (fallback to find nurseId)
+/// UBER JOURNEY: Reads proximityMessage / proximityEta / journeyUpdate / nurseDistanceMeters from Firestore nurse
 /// ALL LOGICS: _normStatus, Timer, Confirm Finished, Confirm Cash, 3-way Cancel, Track, Rate, Unlock
 
 class MyBookingsScreen extends StatefulWidget {
@@ -34,6 +35,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   String? myName;
   String myPhoto = '';
   String? mySelectedNurseId;
+  StreamSubscription? _fsSub;
+  Timer? _refreshTimer;
 
   final Color darkPink = const Color(0xFF8E0038);
   final Color darkBg = const Color(0xFF4A001E);
@@ -44,9 +47,20 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void initState() {
     super.initState();
     _collectIdentities().then((_) => _loadAllFromFirestoreNurse());
+    // Re-read every 10 sec like Uber - so journey updates show live
+    _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted) _loadAllFromFirestoreNurse(silent: true);
+    });
     Future.delayed(const Duration(seconds: 8), () {
       if (mounted && isLoading) setState(() => isLoading = false);
     });
+  }
+
+  @override
+  void dispose() {
+    _fsSub?.cancel();
+    _refreshTimer?.cancel();
+    super.dispose();
   }
 
   // ===== IDENTITIES =====
@@ -81,12 +95,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   }
 
   // ===== READ PRIVATELY FROM SELECTED NURSE AT FIRESTORE =====
-  Future<void> _loadAllFromFirestoreNurse() async {
+  Future<void> _loadAllFromFirestoreNurse({bool silent = false}) async {
     final fs = FirebaseFirestore.instance;
     final Map<String, Map> merged = {};
-
-    // 1. Read from selected nurse at Firestore - PRIMARY
-    // We need nurseIds: from SharedPrefs last booked nurse + from my own Firestore bookings
     Set<String> nurseIds = {};
     if (mySelectedNurseId != null && mySelectedNurseId!.isNotEmpty) nurseIds.add(mySelectedNurseId!);
     try {
@@ -95,7 +106,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       if (lastNurse.isNotEmpty) nurseIds.add(lastNurse);
     } catch (_) {}
 
-    // First, find nurseIds from my own Firestore private bookings (to know which nurse to read from)
+    // Step 1: Find nurseIds from my own Firestore private bookings
     try {
       for (final e in myEmails) {
         final snap = await fs.collection('bookingsByClient').doc(e).collection('bookings').get();
@@ -121,7 +132,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       }
     } catch (_) {}
 
-    // 2. Read privately from SELECTED NURSE at Firestore - the main read
+    // Step 2: Read privately from SELECTED NURSE at Firestore - MAIN READ (Uber + Arrived + Timer)
     for (final nid in nurseIds) {
       try {
         final snap = await fs.collection('bookingsByNurse').doc(nid).collection('bookings').get();
@@ -129,7 +140,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           final m = Map<String, dynamic>.from(d.data());
           m['key'] = d.id;
           m['bookingId'] = d.id;
-          // Only keep if this booking belongs to ME (clientEmail / clientId matches)
           final ce = (m['clientEmail'] ?? '').toString().trim().toLowerCase();
           final ceKey = ce.replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
           final cu = (m['clientId'] ?? m['clientUid'] ?? m['userId'] ?? '').toString();
@@ -288,15 +298,13 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       });
     } catch (_) {}
 
-    // Update local list instantly
     final idx = bookings.indexWhere((e) => _key(e) == id);
     if (idx >= 0) {
       setState(() {
         bookings[idx].addAll(payload);
       });
     }
-    // Re-read from Firestore selected nurse to confirm
-    await _loadAllFromFirestoreNurse();
+    await _loadAllFromFirestoreNurse(silent: true);
   }
 
   Future<void> _unlockNurse(String nurseId) async {
@@ -450,7 +458,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     final id = _key(b);
     final nurseId = (b['nurseId'] ?? '').toString();
     final now = DateTime.now().millisecondsSinceEpoch;
-    // Rating saves at RTDB private too
     try {
       await FirebaseDatabase.instance.ref('nurseRatings/$nurseId/$id').set({
         'bookingId': id, 'nurseId': nurseId, 'clientName': myName ?? '',
@@ -458,7 +465,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       });
     } catch (_) {}
     await _updateAll(b, {'rated': true, 'rating': stars, 'ratingComment': c.text.trim(), 'ratedAt': now, 'status': 'completed'});
-    // Update nurse avg at RTDB
     try {
       final allSnap = await FirebaseDatabase.instance.ref('nurseRatings/$nurseId').get();
       double sum = 0; int count = 0;
@@ -480,7 +486,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     _toast('Thank you - Nurse now Available again');
   }
 
-  // ===== UI - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT =====
+  // ===== UI - SAME DESIGN AS NURSE DASHBOARD =====
   int _step(Map b) {
     final s = _status(b);
     if (s == 'pending') return 0;
@@ -538,6 +544,64 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     ]);
   }
 
+  // ===== UBER JOURNEY BANNER - INSIDE CARD =====
+  Widget _uberBanner(Map b) {
+    final s = _status(b);
+    if (!['accepted', 'on_the_way', 'arrived'].contains(s)) return const SizedBox.shrink();
+    // Show only if nurse don start journey or is on the way
+    final hasJourney = b['proximityMessage'] != null || b['proximityEta'] != null || b['nurseDistanceMeters'] != null || s == 'arrived';
+    if (!hasJourney && s == 'accepted') {
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: Colors.blue, borderRadius: BorderRadius.circular(10)),
+        child: const Row(children: [
+          Icon(Icons.check_circle, color: Colors.white, size: 22),
+          SizedBox(width: 8),
+          Expanded(child: Text('Nurse accepted - Waiting for nurse to start journey', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14))),
+        ]),
+      );
+    }
+    if (!hasJourney) return const SizedBox.shrink();
+    final isArrived = s == 'arrived';
+    final msg = isArrived ? 'Nurse has arrived' : (b['proximityMessage'] ?? 'Nurse is on the way to you');
+    final eta = isArrived ? 'Your nurse is at your home now' : (b['proximityEta'] ?? b['journeyUpdate'] ?? '');
+    final dist = _num(b['nurseDistanceMeters']);
+    final progress = dist > 0 ? ((5000 - dist) / 5000).clamp(0.0, 1.0) : (isArrived ? 1.0 : 0.0);
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: isArrived ? Colors.green : Colors.blue, borderRadius: BorderRadius.circular(10)),
+      child: Row(children: [
+        Icon(isArrived ? Icons.check_circle : Icons.location_on, color: Colors.white, size: 22),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(msg, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+            const SizedBox(height: 2),
+            Text(eta, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+            const SizedBox(height: 6),
+            LinearProgressIndicator(
+              value: progress,
+              backgroundColor: Colors.white30,
+              valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+            ),
+            if (b['journeyUpdate'] != null && !isArrived)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('Journey: ${b['journeyUpdate']}', style: const TextStyle(color: Colors.white70, fontSize: 10)),
+              ),
+          ]),
+        ),
+        const SizedBox(width: 8),
+        Icon(isArrived ? Icons.home : Icons.directions_car, color: Colors.white, size: 22),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pending = bookings.where((b) => _status(b) == 'pending').length;
@@ -589,7 +653,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       body: isLoading
           ? const Center(child: CircularProgressIndicator(color: Colors.white))
           : RefreshIndicator(
-              onRefresh: _loadAllFromFirestoreNurse,
+              onRefresh: () => _loadAllFromFirestoreNurse(),
               child: ListView(
                 padding: const EdgeInsets.all(12),
                 children: [
@@ -695,6 +759,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         Text('Location: ${b['patientLocation'] ?? ''}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
         Text('Nurse: ${b['nurseName'] ?? ''} - ${b['nursePhone'] ?? ''}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
         const SizedBox(height: 12),
+        // ===== UBER BANNER - INSIDE CARD =====
+        _uberBanner(b),
         Row(children: [
           Expanded(child: _timelineItem('Pending', step >= 0)),
           Expanded(child: _timelineItem('Accepted', step >= 1)),
@@ -715,6 +781,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         ),
         if (_timerStarted(b))
           Padding(padding: const EdgeInsets.only(top: 8), child: Text(timerRunning ? 'WORKING - ${_remainingText(b)} - Nurse LOCKED' : 'TIME REACHED - Work Done now open', style: const TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold))),
+        if (b['arrivedBy'] == 'system_auto')
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('System marked Arrived automatically - Nurse reached your home', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold))),
+        if (b['startWorkBy'] == 'system_auto')
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('System auto-started work - Nurse stayed 2 mins at your home', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold))),
         if (s == 'cancel_requested')
           Padding(padding: const EdgeInsets.only(top: 8), child: Container(width: double.infinity, padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(8)), child: Text(cancelByNurse ? 'Nurse want cancel - Agree or Reject? Waiting CEO after you agree.' : cancelByClient ? 'You requested cancel - Waiting Nurse agree + CEO approve.' : 'Cancel requested - Waiting agreement + CEO.', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.purple)))),
         if (s == 'cancel_pending_ceo')
