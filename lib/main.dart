@@ -352,7 +352,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
             case '/ceo-live-tracking-map':
               return MaterialPageRoute(builder: (_) => CEOLiveTrackingMapScreen(params: args is Map<String, dynamic> ? args : null));
             case '/ceo-bookings-progress':
-              return MaterialPageRoute(builder: (_) => CEOBookingProgressScreen(bookingId: args is String ? args : (args is Map ? (args['bookingId'] ?? args['id'] ?? '').toString() : ''), initialData: args is Map ? Map<String, dynamic>.from(args) : null), settings: settings);
+              return MaterialPageRoute(builder: (_) => CEOBookingProgressScreen(bookingId: args is String ? args : (args is Map ? (args['bookingId'] ?? args['id'] ?? '').toString() : '')), settings: settings);
             case '/client-complaint':
               return MaterialPageRoute(builder: (_) => ClientComplaintScreen(params: args is Map<String, dynamic> ? args : null));
             case '/nurse-complaint':
