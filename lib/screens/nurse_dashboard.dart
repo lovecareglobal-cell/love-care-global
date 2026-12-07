@@ -125,7 +125,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     List<Map<String, dynamic>> rtBooked = [];
     try {
       final db = FirebaseDatabase.instance;
-      final List<Future<DatabaseEvent>> futures = [];
+      final List<Future<DataSnapshot>> futures = [];
       for (final k in myKeys) {
         futures.add(db.ref('bookingsByNurse/$k').get());
         futures.add(db.ref('nurseBookings/$k').get());
