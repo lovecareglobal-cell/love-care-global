@@ -285,7 +285,7 @@ class _CEOControlPricingScreenState extends State<CEOControlPricingScreen> {
                     SizedBox(width: double.infinity, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.green, padding: const EdgeInsets.symmetric(vertical: 14)), onPressed: _savePricing, child: const Text('💾 SAVE PRICING — Saves to config/rates PLUS 9 paths — LIVE affects Book Nurse', style: TextStyle(fontSize: 11)))),
                     const SizedBox(height: 10),
                     SizedBox(width: double.infinity, child: OutlinedButton(onPressed: _loadPricing, child: const Text('🔄 Reload Pricing'))),
-                  ]))))),
+                  ])))),
     );
   }
 }
