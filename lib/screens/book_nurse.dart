@@ -8,19 +8,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
+import 'package:flutter_paystack/flutter_paystack.dart';
 import 'live_nurse_map.dart';
 
-/// Book Nurse - 20/80 RULE - FULL FILE - NO CONVERSION
+// ===== PAYSTACK - PUBLIC KEY ONLY - NEVER put sk_live here =====
+const String paystackPublicKey = 'pk_live_YOUR_REAL_KEY_HERE';
+
+/// Book Nurse - FULL FILE - REAL PAYSTACK + TIMER + 80% CASH + RATING
 /// - ONLY ONLINE NURSES show
 /// - CEO Live Rates: config/rates + ceoPricing + pricing - SAME shape as CEO Control Pricing
-///   CEO writes: config/rates = { GHS:{hourly}, NGN:{hourly}, USD:{hourly}, ZAR:{hourly}, KES:{hourly}... }
-///   Book Nurse reads GENERIC - any currency CEO adds is picked up LIVE.
-/// - Currencies: GHS, NGN, USD, ZAR, KES, UGX, TZS, XOF, GMD, RWF, ZMW, EGP
-/// - NO CONVERSION: KES pays KES only, NGN pays NGN only.
-///   If CEO has NOT set rate for selected currency -> BLOCK, no fallback to USD.
-/// - Booking: 08:00-17:00 = 9 hrs/day, Daily x1 / Weekly x7 / Monthly x30
-/// - 20/80: Client pays ONLY 20% CEO fee now. Nurse cash 80% = client -> nurse CASH after work, SAME currency.
-/// - CEO NEVER pays nurse. 50% DELETED. Full 100% DELETED.
+///   config/rates = { GHS:{hourly}, NGN:{hourly}, USD:{hourly}, ZAR:{hourly}, KES:{hourly}... }
+/// - Currencies: GHS, NGN, USD, ZAR, KES, UGX, TZS, XOF, GMD, RWF, ZMW, EGP - NO CONVERSION
+///   KES pays KES only. If CEO never set that currency -> BLOCK.
+/// - 20% via REAL Paystack pk_live. NO booking ID before 20%.
+/// - After 20%: booking ID BK_... born, status pending, timer starts.
+/// - Timer 08:00-17:00 inside booking ID. Nurse CANNOT confirm 80% before timer finish.
+/// - After timer: Nurse Confirm 80% Cash Received -> status completed -> Rating opens.
+/// - Rating uses same booking ID.
 
 class BookNurseScreen extends StatefulWidget {
   const BookNurseScreen({super.key});
@@ -77,14 +81,20 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   bool _paid20 = false;
   String _paidBookingId = '';
 
+  // ===== TIMER + 80% CASH =====
+  DateTime? _workStartAt;
+  DateTime? _workEndAt;
+  Timer? _workTimer;
+  Duration _workLeft = Duration.zero;
+  bool get _workFinished => _workLeft.inSeconds <= 0;
+  bool _cash80Confirmed = false;
+
   StreamSubscription<DatabaseEvent>? _ratingsSub;
   final Map<String, Map<String, double>> _liveRatings = {};
 
-  // Rates - CEO LIVE, GENERIC, NO FALLBACK
   Map<String, double> ceoRates = {};
   double get hourlyRate => ceoRates[currency] ?? 0;
   double get ceoRate => hourlyRate;
-  bool get ceoHasSetCurrency => (ceoRates[currency] ?? 0) > 0;
   StreamSubscription<DatabaseEvent>? _ratesSub;
   StreamSubscription<DatabaseEvent>? _ratesSub2;
   StreamSubscription<DatabaseEvent>? _ratesSub3;
@@ -106,6 +116,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     _ratesSub?.cancel();
     _ratesSub2?.cancel();
     _ratesSub3?.cancel();
+    _workTimer?.cancel();
     _clientNameCtrl.dispose();
     _clientPhoneCtrl.dispose();
     _clientEmailCtrl.dispose();
@@ -378,22 +389,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       MaterialPageRoute(
         builder: (_) => Scaffold(
           backgroundColor: const Color(0xFF2B0718),
-          appBar: AppBar(
-            title: const Text('Pick Nurse On Map', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-            backgroundColor: const Color(0xFF880E4F),
-            iconTheme: const IconThemeData(color: Colors.white),
-            titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-          ),
-          body: SingleChildScrollView(
-            child: LiveNurseMap(
-              patientLat: patientLat,
-              patientLng: patientLng,
-              clientLat: clientLat,
-              clientLng: clientLng,
-              searchRadiusKm: 20,
-              autoPickNearest: true,
-            ),
-          ),
+          appBar: AppBar(title: const Text('Pick Nurse On Map', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white), titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+          body: SingleChildScrollView(child: LiveNurseMap(patientLat: patientLat, patientLng: patientLng, clientLat: clientLat, clientLng: clientLng, searchRadiusKm: 20, autoPickNearest: true)),
         ),
       ),
     );
@@ -403,9 +400,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         selectedNurseName = (selected['name'] ?? selected['fullName'] ?? '').toString();
         selectedNursePhone = (selected['phone'] ?? '').toString();
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('You chose $selectedNurseName - Now pay 20% CEO fee to confirm')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('You chose $selectedNurseName - Now pay 20% CEO fee to confirm')));
     }
   }
 
@@ -525,6 +520,27 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return (double.tryParse(parts[0]) ?? 0) + (double.tryParse(parts[1]) ?? 0) / 60;
   }
 
+  // ===== TIMER - starts ONLY after 20% paid =====
+  void _startWorkTimer() {
+    final now = DateTime.now();
+    final sParts = startTime.split(':');
+    final eParts = endTime.split(':');
+    _workStartAt = DateTime(now.year, now.month, now.day, int.tryParse(sParts[0]) ?? 8, int.tryParse(sParts[1]) ?? 0);
+    _workEndAt = DateTime(now.year, now.month, now.day, int.tryParse(eParts[0]) ?? 17, int.tryParse(eParts[1]) ?? 0);
+    if (_workEndAt!.isBefore(_workStartAt!)) _workEndAt = _workEndAt!.add(const Duration(days: 1));
+    _workTimer?.cancel();
+    _workTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_workEndAt == null) return;
+      final left = _workEndAt!.difference(DateTime.now());
+      if (mounted) setState(() => _workLeft = left.isNegative ? Duration.zero : left);
+      if (left.isNegative) _workTimer?.cancel();
+    });
+    // Set initial left immediately
+    final left0 = _workEndAt!.difference(DateTime.now());
+    _workLeft = left0.isNegative ? Duration.zero : left0;
+  }
+
+  // ===== REAL PAYSTACK - pk_live - NO FAKE DIALOG =====
   Future<void> _payWithPaystack() async {
     if (selectedNurseId == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Select a nurse first')));
@@ -539,34 +555,49 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('CEO has not set rate for $currency yet. Please choose another currency or wait for CEO to set $currency rate.')));
       return;
     }
+    final email = _clientEmailCtrl.text.trim();
+    if (email.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter client email for Paystack receipt')));
+      return;
+    }
+    if (paystackPublicKey.contains('YOUR_REAL_KEY')) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Put your real pk_live key in book_nurse.dart first')));
+      return;
+    }
+
     final payNow = calc['payNow'] as double;
-    final total = calc['total'] as double;
-    final nurseCash = calc['nurseCash'] as double;
     setState(() => isPaying = true);
     try {
-      final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (_) => AlertDialog(
-                title: const Text('Pay ONLY 20% now'),
-                content: Text('Pay Now? $currency ${payNow.toStringAsFixed(2)}?\nTOTAL: $currency ${total.toStringAsFixed(2)}\nPay 20% CEO Fee Now\nPay Nurse CASH After Work $currency ${nurseCash.toStringAsFixed(2)}\nNurse: $selectedNurseName'),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-                  ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Pay Now')),
-                ],
-              ));
-      if (confirmed != true) {
-        setState(() => isPaying = false);
-        return;
+      // Paystack wants MINOR units: e.g. KES 2160.00 -> 216000
+      final amountMinor = (payNow * 100).round();
+      final plugin = PaystackPlugin();
+      await plugin.initialize(publicKey: paystackPublicKey);
+
+      final charge = Charge()
+        ..amount = amountMinor
+        ..currency = currency // KES stays KES, NGN stays NGN
+        ..email = email
+        ..reference = 'PSK_${DateTime.now().millisecondsSinceEpoch}'
+        ..putCustomField('nurse', selectedNurseName)
+        ..putCustomField('currency', currency)
+        ..putCustomField('nurseId', selectedNurseId ?? '');
+
+      final response = await plugin.checkout(context, charge: charge, method: CheckoutMethod.card, fullscreen: false);
+
+      if (response.status == true) {
+        // REAL Paystack success -> NOW booking ID is born
+        await _saveBooking(response.reference ?? 'PSK_${DateTime.now().millisecondsSinceEpoch}', calc);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paystack payment cancelled / failed - No booking ID created')));
       }
-      final ref = 'PSK_${DateTime.now().millisecondsSinceEpoch}';
-      await _saveBooking(ref, calc);
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Payment failed: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Payment failed: $e - No booking ID created')));
     } finally {
       if (mounted) setState(() => isPaying = false);
     }
   }
 
+  // ===== SAVE BOOKING - ONLY after 20% Paystack success =====
   Future<void> _saveBooking(String paystackRef, Map calc) async {
     final bookingId = 'BK_${DateTime.now().millisecondsSinceEpoch}';
     final booking = {
@@ -635,6 +666,11 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'paid': true,
       'isPaid': true,
       'paymentStatus': 'paid',
+      'cash80Paid': false,
+      'cash80ConfirmedBy': '',
+      'cash80ConfirmedAt': 0,
+      'workFinishedAt': 0,
+      'rated': false,
     };
     final db = FirebaseDatabase.instance;
     final emailKey = _clientEmailCtrl.text.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
@@ -646,8 +682,54 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     try { await FirebaseFirestore.instance.collection('bookings').doc(bookingId).set(booking); } catch (_) {}
     try { await FirebaseFirestore.instance.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(bookingId).set(booking); } catch (_) {}
     if (!mounted) return;
-    setState(() { _paid20 = true; _paidBookingId = bookingId; });
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('20% paid - Map, location and phone unlocked for $selectedNurseName')));
+    setState(() { _paid20 = true; _paidBookingId = bookingId; _cash80Confirmed = false; });
+    _startWorkTimer();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('20% paid - Pending Booking ID $_paidBookingId - Map, location and phone unlocked for $selectedNurseName')));
+  }
+
+  // ===== NURSE CONFIRM 80% CASH - ONLY after timer finish =====
+  Future<void> _nurseConfirmCash80() async {
+    if (_paidBookingId.isEmpty) return;
+    if (!_workFinished) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Work timer has not finished yet. Nurse cannot confirm 80% cash yet.')));
+      return;
+    }
+    final calc = calcTotal();
+    final db = FirebaseDatabase.instance;
+    final updates = {
+      'status': 'completed',
+      'paymentStatus': 'completed',
+      'cash80Paid': true,
+      'cash80Amount': calc['payLater'],
+      'cash80Currency': currency,
+      'cash80ConfirmedBy': 'nurse',
+      'cash80ConfirmedAt': DateTime.now().millisecondsSinceEpoch,
+      'workFinishedAt': DateTime.now().millisecondsSinceEpoch,
+      'refundCeoFee': false,
+      'refundStatus': 'none',
+    };
+    final emailKey = _clientEmailCtrl.text.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+    final paths = [
+      'bookings/$_paidBookingId',
+      'bookingsByClient/$emailKey/$_paidBookingId',
+      'bookingsByNurse/$selectedNurseId/$_paidBookingId',
+      'nurseBookings/$selectedNurseId/$_paidBookingId',
+      'clientBookings/$emailKey/$_paidBookingId',
+    ];
+    for (final p in paths) {
+      try { await db.ref(p).update(updates); } catch (_) {}
+    }
+    try { await FirebaseFirestore.instance.collection('bookings').doc(_paidBookingId).update(updates); } catch (_) {}
+    if (!mounted) return;
+    setState(() => _cash80Confirmed = true);
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('80% cash confirmed by nurse - Booking completed - Now rate nurse')));
+    // Rating follows - same booking ID
+    Navigator.pushNamed(context, '/rating', arguments: {
+      'bookingId': _paidBookingId,
+      'nurseId': selectedNurseId,
+      'nurseName': selectedNurseName,
+      'currency': currency,
+    });
   }
 
   @override
@@ -656,11 +738,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     final bool rateMissing = (calc['rate'] as double) <= 0;
     return Scaffold(
       backgroundColor: const Color(0xFF2B0718),
-      appBar: AppBar(
-          title: const Text('Book a Nurse', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-          backgroundColor: const Color(0xFF880E4F),
-          iconTheme: const IconThemeData(color: Colors.white),
-          titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+      appBar: AppBar(title: const Text('Book a Nurse', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white), titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -670,12 +748,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
               child: Row(children: [
                 Icon(rateMissing ? Icons.warning : Icons.info, color: Colors.amber),
                 const SizedBox(width: 8),
-                Expanded(
-                    child: Text(
-                        rateMissing
-                            ? 'CEO has NOT set rate for $currency yet - Cannot book in $currency. Select another currency or wait for CEO.'
-                            : 'CEO Live Rate: $currency ${calc['rate']} /hr - Pay ONLY 20% now - LIVE - Only online nurses show',
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white))),
+                Expanded(child: Text(rateMissing ? 'CEO has NOT set rate for $currency yet - Cannot book in $currency. Select another currency or wait for CEO.' : 'CEO Live Rate: $currency ${calc['rate']} /hr - Pay ONLY 20% now - LIVE - Only online nurses show', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white))),
               ])),
           const SizedBox(height: 12),
           _sectionTitle('ONLINE Nurses within ${searchRadius.toInt()}km - Only online show - ${onlineNurses.length} nurses'),
@@ -757,16 +830,28 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             Expanded(child: TextField(decoration: const InputDecoration(labelText: 'Quantity / Days', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), keyboardType: TextInputType.number, controller: TextEditingController(text: quantity.toString()), onChanged: (v) => setState(() => quantity = int.tryParse(v) ?? 1))),
           ]),
           const SizedBox(height: 12),
+          // ===== PENDING BOOKING + TIMER + 80% CASH - ONLY after 20% =====
           if (_paid20)
             Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.5))),
+                decoration: BoxDecoration(color: Colors.orange.withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.orange.withOpacity(0.5))),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('20% PAID - Unlocked for $selectedNurseName', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold)),
+                  Text('Pending Booking ID: $_paidBookingId', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
-                  Text('Phone: $selectedNursePhone', style: const TextStyle(color: Colors.white)),
+                  Text(_cash80Confirmed ? 'Status: completed - 80% cash confirmed' : 'Status: pending - 20% paid, 80% CASH after work', style: const TextStyle(color: Colors.white70)),
+                  const SizedBox(height: 6),
+                  Text(_workFinished ? 'Work time FINISHED - Nurse can now confirm 80% cash' : 'Work time left: ${_workLeft.inHours}h ${_workLeft.inMinutes % 60}m ${_workLeft.inSeconds % 60}s', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: (_workFinished && !_cash80Confirmed) ? _nurseConfirmCash80 : null,
+                      style: ElevatedButton.styleFrom(backgroundColor: (_workFinished && !_cash80Confirmed) ? Colors.green : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)),
+                      child: Text(_cash80Confirmed ? '80% Cash Confirmed - Go to Rating' : _workFinished ? 'Nurse: Confirm 80% Cash Received - $currency ${(calc['payLater'] as double).toStringAsFixed(2)}' : 'Wait for timer to finish before nurse confirms cash', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Row(children: [
                     Expanded(child: ElevatedButton.icon(onPressed: () => _openNurseOnMap({'lat': patientLat, 'lng': patientLng}), icon: const Icon(Icons.map), label: const Text('Google Map'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B)))),
                     const SizedBox(width: 8),
@@ -781,9 +866,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                  onPressed: (isPaying || rateMissing) ? null : _payWithPaystack,
+                  onPressed: (isPaying || rateMissing || _paid20) ? null : _payWithPaystack,
                   style: ElevatedButton.styleFrom(backgroundColor: rateMissing ? Colors.grey : const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 18), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-                  child: Text(isPaying ? 'Processing Paystack...' : rateMissing ? 'CEO has not set $currency rate yet' : ' Pay ONLY 20% now - $currency ${(calc['payNow'] as double).toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black)))),
+                  child: Text(isPaying ? 'Processing Paystack...' : _paid20 ? '20% Already Paid - See Pending Booking Above' : rateMissing ? 'CEO has not set $currency rate yet' : ' Pay ONLY 20% now via Paystack - $currency ${(calc['payNow'] as double).toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black)))),
           const SizedBox(height: 20),
         ]),
       ),
