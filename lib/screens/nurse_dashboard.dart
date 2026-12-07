@@ -3,12 +3,20 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+import 'package:geocoding/geocoding.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Nurse Dashboard - YOUR DESIGN KEPT + ALL LOGICS
-/// SAVE: Firestore PRIVATE (bookingsByNurse/<myId> + bookingsByClient/<client> + ceoBookings)
-/// READ: RTDB PRIVATE (bookingsByNurse/<myId> + bookingsByClient/<clientEmail> - from private client)
-/// + RTDB live for CEO + Client sync
+/// Nurse Dashboard - YOUR DESIGN KEPT 100% - SAME AS SCREENSHOT
+/// SAVE: Firestore PRIVATE
+///   Firestore bookingsByNurse/<myId>/bookings/<BK> + job_offers/<myId>/offers/<BK>
+///   Firestore bookingsByClient/<clientEmail>/bookings/<BK>
+///   Firestore ceoBookings/<BK> + ceoNotifications/<BK>
+/// READ: RTDB PRIVATE CLIENT
+///   RTDB bookingsByNurse/<myId> + bookingsByClient/<clientEmail>
+/// AUTO ARRIVAL: System monitoring - nurse reaches client home (100m) -> auto Arrived green
+/// AUTO START WORK: Nurse stays 2 mins after Arrived -> auto Start Work + Timer
+/// UBER JOURNEY: Client gets "Nurse is closer to you" updates - 5km / 2km / 1km / 500m / 200m / Arrived
 
 class NurseDashboardScreen extends StatefulWidget {
   const NurseDashboardScreen({super.key});
@@ -27,6 +35,17 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   StreamSubscription<DatabaseEvent>? _liveSub;
   StreamSubscription<DatabaseEvent>? _liveClientSub;
   Timer? _tickTimer;
+
+  // ===== AUTO ARRIVAL / UBER JOURNEY =====
+  Timer? _arrivalTimer;
+  Map<String, dynamic>? _monitoringBooking;
+  double _arrivalRadiusMeters = 100;
+  bool _arrivalAlreadyMarked = false;
+  bool _startWorkAlreadyMarked = false;
+  DateTime? _arrivedAtTime;
+  double? _cachedPatientLat;
+  double? _cachedPatientLng;
+  String _lastProximityStage = '';
 
   final Color darkPink = const Color(0xFF8E0038);
   final Color darkBg = const Color(0xFF4A001E);
@@ -47,6 +66,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _liveSub?.cancel();
     _liveClientSub?.cancel();
     _tickTimer?.cancel();
+    _arrivalTimer?.cancel();
     super.dispose();
   }
 
@@ -75,12 +95,11 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return keys.where((e) => e.isNotEmpty).toList();
   }
 
-  // ===== READ FROM RTDB - PRIVATE NURSE + PRIVATE CLIENT =====
+  // ===== READ: RTDB PRIVATE - NURSE + PRIVATE CLIENT =====
   void _startLive() {
     final uid = ownerUid.isNotEmpty ? ownerUid : FirebaseAuth.instance.currentUser?.uid ?? '';
     if (uid.isEmpty) return;
     try {
-      // 1. Nurse private RTDB
       _liveSub = FirebaseDatabase.instance.ref('bookingsByNurse/$uid').onValue.listen((_) => _loadAll());
     } catch (_) {}
   }
@@ -89,7 +108,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (clientEmailKey.isEmpty) return;
     try {
       _liveClientSub?.cancel();
-      // 2. Read from RTDB from private client - so nurse see client confirm/cash/cancel live
       _liveClientSub = FirebaseDatabase.instance.ref('bookingsByClient/$clientEmailKey').onValue.listen((_) => _loadAll());
     } catch (_) {}
   }
@@ -104,7 +122,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (uid.isNotEmpty) ownerUid = uid;
     final myKeys = _myKeys;
 
-    // READ RTDB PRIVATE NURSE
     List<Map<String, dynamic>> rtBooked = [];
     try {
       final db = FirebaseDatabase.instance;
@@ -130,7 +147,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       }
     } catch (_) {}
 
-    // READ RTDB FROM PRIVATE CLIENT - client confirm / cash / cancel / rating
     try {
       final db = FirebaseDatabase.instance;
       final Set<String> clientKeys = {};
@@ -169,26 +185,26 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       }
     } catch (_) {}
 
-    // Merge - keep latest by updatedAt, only my bookings (nurseId == me OR client linked)
     final Map<String, Map<String, dynamic>> seen = {};
     for (final m in rtBooked) {
       final id = m['__id'].toString();
       final nid = (m['nurseId'] ?? '').toString();
-      // Only keep if this booking belongs to me OR no nurseId yet but client linked to my booking
       if (nid.isNotEmpty && nid != ownerUid && !_myKeys.contains(nid)) {
-        // Still keep if we already have it from my private path
         if (!seen.containsKey(id)) continue;
       }
       if (!seen.containsKey(id)) {
         seen[id] = m;
       } else {
-        final oldTime = int.tryParse('${seen[id]!['updatedAt'] ?? seen[id]!['lastChangedAt'] ?? 0}') ?? 0;
-        final newTime = int.tryParse('${m['updatedAt'] ?? m['lastChangedAt'] ?? 0}') ?? 0;
-        if (newTime >= oldTime) seen[id]!.addAll(m); else seen[id]!.addAll(m);
+        seen[id]!.addAll(m);
       }
     }
     _offers = seen.values.toList();
     _offers.sort((a, b) => _time(b).compareTo(_time(a)));
+    if (_monitoringBooking != null) {
+      final mid = _id(_monitoringBooking!);
+      final found = _offers.where((e) => _id(e) == mid);
+      if (found.isNotEmpty) _monitoringBooking = Map<String, dynamic>.from(found.first);
+    }
     if (mounted) setState(() {});
   }
 
@@ -267,10 +283,233 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
   }
 
-  // ===== SAVE PRIVATELY AT FIRESTORE + RTDB PRIVATE =====
+  // ===== AUTO ARRIVAL + UBER JOURNEY - SYSTEM MONITORING =====
+  Future<void> _startArrivalMonitoring(Map o) async {
+    _monitoringBooking = Map<String, dynamic>.from(o);
+    _arrivalAlreadyMarked = false;
+    _startWorkAlreadyMarked = false;
+    _arrivedAtTime = null;
+    _cachedPatientLat = null;
+    _cachedPatientLng = null;
+    _lastProximityStage = '';
+    _arrivalTimer?.cancel();
+
+    LocationPermission perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied) {
+      perm = await Geolocator.requestPermission();
+    }
+    if (perm == LocationPermission.deniedForever || perm == LocationPermission.denied) {
+      _toast('Give location permission - System need am to auto-mark Arrived');
+      return;
+    }
+    final serviceOn = await Geolocator.isLocationServiceEnabled();
+    if (!serviceOn) {
+      _toast('Turn on Location - System monitoring need am');
+      return;
+    }
+    _arrivalTimer = Timer.periodic(const Duration(seconds: 10), (_) => _checkArrival());
+    _toast('System monitoring started - Arrived go mark green when you reach client home');
+  }
+
+  Future<void> _checkArrival() async {
+    if (_monitoringBooking == null) return;
+    final o = _monitoringBooking!;
+    final s = _normStatus(o);
+    if (['cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'cancel_requested', 'cancel_pending_ceo', 'completed', 'cash_received_by_nurse'].contains(s)) {
+      _arrivalTimer?.cancel();
+      return;
+    }
+    if (s == 'on_the_way' && !_arrivalAlreadyMarked) {
+      final dist = await _distanceToPatient(o);
+      if (dist == null) return;
+      await _sendProximityUpdate(o, dist);
+      if (dist <= _arrivalRadiusMeters) {
+        await _autoMarkArrived(o, dist);
+      }
+      return;
+    }
+    if (s == 'arrived' && !_startWorkAlreadyMarked) {
+      if (_arrivedAtTime == null) {
+        final at = o['arrivedAt'];
+        if (at != null) {
+          _arrivedAtTime = DateTime.fromMillisecondsSinceEpoch(int.tryParse(at.toString()) ?? DateTime.now().millisecondsSinceEpoch);
+        } else {
+          _arrivedAtTime = DateTime.now();
+        }
+      }
+      final dist = await _distanceToPatient(o);
+      if (dist == null) return;
+      if (dist <= _arrivalRadiusMeters) {
+        final stayed = DateTime.now().difference(_arrivedAtTime!).inMinutes;
+        if (stayed >= 2) {
+          await _autoMarkStartWork(o);
+        }
+      } else {
+        _arrivedAtTime = DateTime.now();
+      }
+      return;
+    }
+    if (['in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed'].contains(s)) {
+      _arrivalTimer?.cancel();
+    }
+  }
+
+  Future<double?> _distanceToPatient(Map o) async {
+    try {
+      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
+      double patientLat = _num(o['patientLat'] ?? o['patientLatitude']);
+      double patientLng = _num(o['patientLng'] ?? o['patientLongitude']);
+      if (_cachedPatientLat != null && _cachedPatientLng != null) {
+        patientLat = _cachedPatientLat!;
+        patientLng = _cachedPatientLng!;
+      } else if (patientLat == 0 || patientLng == 0) {
+        final patientLocationText = (o['patientLocation'] ?? o['location'] ?? '').toString();
+        if (patientLocationText.isEmpty) return null;
+        final locs = await locationFromAddress(patientLocationText);
+        if (locs.isEmpty) return null;
+        patientLat = locs.first.latitude;
+        patientLng = locs.first.longitude;
+        _cachedPatientLat = patientLat;
+        _cachedPatientLng = patientLng;
+        try {
+          await FirebaseFirestore.instance
+              .collection('bookingsByNurse')
+              .doc(ownerUid)
+              .collection('bookings')
+              .doc(_id(o))
+              .set({'patientLat': patientLat, 'patientLng': patientLng}, SetOptions(merge: true));
+        } catch (_) {}
+      } else {
+        _cachedPatientLat = patientLat;
+        _cachedPatientLng = patientLng;
+      }
+      final distance = Geolocator.distanceBetween(pos.latitude, pos.longitude, patientLat, patientLng);
+      try {
+        await FirebaseFirestore.instance
+            .collection('bookingsByNurse')
+            .doc(ownerUid)
+            .collection('bookings')
+            .doc(_id(o))
+            .set({'nurseLiveLat': pos.latitude, 'nurseLiveLng': pos.longitude, 'nurseDistanceMeters': distance, 'nurseLocationUpdatedAt': DateTime.now().millisecondsSinceEpoch}, SetOptions(merge: true));
+      } catch (_) {}
+      return distance;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ===== UBER-STYLE PROXIMITY UPDATES - CLIENT SEES =====
+  Future<void> _sendProximityUpdate(Map o, double distanceMeters) async {
+    String stage = '';
+    String message = '';
+    String eta = '';
+    if (distanceMeters > 5000) {
+      return;
+    } else if (distanceMeters > 2000) {
+      stage = '5km';
+      message = 'Nurse is on the way to you';
+      eta = '${(distanceMeters / 1000).toStringAsFixed(1)} km away - ~${(distanceMeters / 1000 * 3).toInt()} mins';
+    } else if (distanceMeters > 1000) {
+      stage = '2km';
+      message = 'Nurse is getting closer to you';
+      eta = '${(distanceMeters / 1000).toStringAsFixed(1)} km away - ~${(distanceMeters / 1000 * 3).toInt()} mins';
+    } else if (distanceMeters > 500) {
+      stage = '1km';
+      message = 'Nurse is closer to you';
+      eta = '${(distanceMeters / 1000).toStringAsFixed(1)} km away - ~3 mins';
+    } else if (distanceMeters > 200) {
+      stage = '500m';
+      message = 'Nurse is very close to you';
+      eta = '${distanceMeters.toInt()}m away - ~2 mins';
+    } else if (distanceMeters > 100) {
+      stage = '200m';
+      message = 'Nurse is almost here';
+      eta = '${distanceMeters.toInt()}m away - ~1 min';
+    } else {
+      return;
+    }
+    if (stage == _lastProximityStage) return;
+    _lastProximityStage = stage;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final payload = {
+      'proximityStage': stage,
+      'proximityMessage': message,
+      'proximityEta': eta,
+      'nurseDistanceMeters': distanceMeters,
+      'nurseDistanceKm': distanceMeters / 1000,
+      'lastProximityAt': now,
+      'journeyUpdate': '$message - $eta',
+    };
+    try {
+      final fs = FirebaseFirestore.instance;
+      final id = _id(o);
+      await fs.collection('bookingsByNurse').doc(ownerUid).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
+      await fs.collection('job_offers').doc(ownerUid).collection('offers').doc(id).set(payload, SetOptions(merge: true));
+      final emailKey = _clientEmailKey(o);
+      if (emailKey.isNotEmpty) {
+        await fs.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
+      }
+      await fs.collection('ceoBookings').doc(id).set(payload, SetOptions(merge: true));
+    } catch (_) {}
+    try {
+      final db = FirebaseDatabase.instance;
+      final id = _id(o);
+      await db.ref('bookingsByNurse/$ownerUid/$id').update(payload);
+      final emailKey = _clientEmailKey(o);
+      if (emailKey.isNotEmpty) {
+        await db.ref('bookingsByClient/$emailKey/$id').update(payload);
+      }
+      await db.ref('ceoBookings/$id').update(payload);
+      await db.ref('ceoNotifications/$id').update({
+        'bookingId': id, 'type': 'journey_update', 'status': _normStatus(o),
+        'message': 'Journey: $message - $eta', 'seen': false, 'updatedAt': now,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _autoMarkArrived(Map o, double distance) async {
+    if (_arrivalAlreadyMarked) return;
+    _arrivalAlreadyMarked = true;
+    _arrivedAtTime = DateTime.now();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await _updateStatus(o, 'arrived', extra: {
+      'arrivedAt': now,
+      'arrivedBy': 'system_auto',
+      'arrivedAuto': true,
+      'arrivalDistanceMeters': distance,
+      'arrivalNote': 'System marked Arrived - Nurse reached client home within ${distance.toStringAsFixed(0)}m',
+      'proximityStage': 'arrived',
+      'proximityMessage': 'Nurse has arrived',
+      'proximityEta': 'Your nurse is at your home now',
+      'journeyUpdate': 'Nurse has arrived - Your nurse is at your home now',
+    });
+    _toast('System: You don reach client home - Arrived marked green automatically');
+  }
+
+  Future<void> _autoMarkStartWork(Map o) async {
+    if (_startWorkAlreadyMarked) return;
+    _startWorkAlreadyMarked = true;
+    _arrivalTimer?.cancel();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final days = _days(o);
+    final end = now + (days * 24 * 60 * 60 * 1000);
+    await _updateStatus(o, 'in_progress', extra: {
+      'workStartedAt': now,
+      'startWorkAt': now,
+      'expectedEndAt': end,
+      'workStartAt': now,
+      'timerStarted': true,
+      'startWorkBy': 'system_auto',
+      'startWorkAuto': true,
+      'startWorkNote': 'System auto-started work - Nurse stayed 2 mins at client home after Arrived',
+    });
+    await _setNurseBusy(ownerUid, true);
+    _toast('System: You stayed 2 mins at client home - Work Started + Timer Start automatically');
+  }
+
+  // ===== SAVE PRIVATELY AT FIRESTORE + RTDB LIVE =====
   Future<void> _syncToCEO(String bookingId, Map<String, dynamic> payload) async {
     if (bookingId.isEmpty) return;
-    // Firestore CEO
     try {
       await FirebaseFirestore.instance.collection('ceoBookings').doc(bookingId).set(payload, SetOptions(merge: true));
       await FirebaseFirestore.instance.collection('ceoNotifications').doc(bookingId).set({
@@ -278,7 +517,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       }, SetOptions(merge: true));
     } catch (_) {}
-    // RTDB CEO for live
     try {
       await FirebaseDatabase.instance.ref('ceoBookings/$bookingId').update(payload);
       await FirebaseDatabase.instance.ref('ceoNotifications/$bookingId').update({
@@ -292,13 +530,11 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   Future<void> _syncToClient(Map o, String bookingId, Map<String, dynamic> payload) async {
     final emailKey = _clientEmailKey(o);
     final clientUid = (o['clientId'] ?? o['clientUid'] ?? o['userId'] ?? '').toString();
-    // Firestore private client
     try {
       final fs = FirebaseFirestore.instance;
       if (emailKey.isNotEmpty) await fs.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(bookingId).set(payload, SetOptions(merge: true));
       if (clientUid.isNotEmpty) await fs.collection('bookingsByClient').doc(clientUid).collection('bookings').doc(bookingId).set(payload, SetOptions(merge: true));
     } catch (_) {}
-    // RTDB private client for live
     try {
       final db = FirebaseDatabase.instance;
       if (emailKey.isNotEmpty) {
@@ -312,7 +548,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     } catch (_) {}
   }
 
-  // EVERY BUTTON / CONFIRM GOES THROUGH HERE
   Future<void> _updateStatus(Map o, String newStatus, {Map<String, dynamic>? extra}) async {
     final id = _id(o);
     if (id.isEmpty) return;
@@ -320,7 +555,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     final now = DateTime.now().millisecondsSinceEpoch;
     final payload = <String, dynamic>{'status': newStatus, 'lastChangedBy': 'nurse', 'lastChangedAt': now, 'updatedAt': now};
     if (extra != null) payload.addAll(extra);
-
     final idx = _offers.indexWhere((e) => (e['__id'] ?? '') == id);
     if (idx >= 0) {
       setState(() {
@@ -328,21 +562,14 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         if (extra != null) _offers[idx].addAll(extra);
       });
     }
-
-    // 1. SAVE PRIVATELY AT FIRESTORE - NURSE PRIVATE FIRST
     try {
       final fs = FirebaseFirestore.instance;
       await fs.collection('bookingsByNurse').doc(nurseId).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
       await fs.collection('job_offers').doc(nurseId).collection('offers').doc(id).set(payload, SetOptions(merge: true));
       await fs.collection('nurseBookings').doc(nurseId).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
     } catch (_) {}
-
-    // 2. SAVE PRIVATELY AT FIRESTORE - CLIENT PRIVATE
-    // 3. SAVE CEO AT FIRESTORE
     await _syncToClient(o, id, payload);
     await _syncToCEO(id, payload);
-
-    // 4. SAVE RTDB PRIVATE - NURSE + CLIENT + CEO (for live read)
     try {
       final db = FirebaseDatabase.instance;
       await db.ref('bookingsByNurse/$nurseId/$id').update(payload);
@@ -354,7 +581,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         }
       }
     } catch (_) {}
-
     await _loadAll();
   }
 
@@ -376,7 +602,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     } catch (_) {}
   }
 
-  // ===== ALL ACTIONS - SAME AS BEFORE =====
+  // ===== ACTIONS - ALL KEPT =====
   Future<void> _acceptBooking(Map o) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     await _updateStatus(o, 'accepted', extra: {
@@ -404,6 +630,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       'rejectedAt': now, 'rejectedByNurse': true, 'refundStatus': 'refund_requested',
       'refundReason': 'nurse_rejected', 'refundRequestedAt': now,
     });
+    _arrivalTimer?.cancel();
     await _setNurseBusy(ownerUid, false);
     _toast('Rejected - Client refund go start, you are Available again');
   }
@@ -416,6 +643,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       'workStartedAt': now, 'startWorkAt': now, 'expectedEndAt': end,
       'workStartAt': now, 'timerStarted': true,
     });
+    _arrivalTimer?.cancel();
     await _setNurseBusy(ownerUid, true);
     _toast('Work Started - Timer Start + Lock');
   }
@@ -474,6 +702,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       ],
     ));
     if (ok != true) return;
+    _arrivalTimer?.cancel();
     await _updateStatus(o, 'cancel_requested', extra: {
       'cancelRequestedBy': 'nurse', 'cancelRequestedAt': DateTime.now().millisecondsSinceEpoch,
     });
@@ -490,6 +719,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       ],
     ));
     if (ok != true) return;
+    _arrivalTimer?.cancel();
     await _updateStatus(o, 'cancel_pending_ceo', extra: {
       'nurseAgreedCancel': true, 'cancelAgreedAt': DateTime.now().millisecondsSinceEpoch,
     });
@@ -662,11 +892,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     final cancelByNurse = (o['cancelRequestedBy'] ?? '') == 'nurse';
     final timerRunning = _timerRunning(o);
     final toCollectOne = _num(o['nurseCash'] ?? o['nurseCashAmount'] ?? o['payLater'] ?? 0);
+    final isMonitoring = _monitoringBooking != null && _id(_monitoringBooking!) == id && _arrivalTimer != null && _arrivalTimer!.isActive;
     String badge = status.toUpperCase();
     Color badgeColor = Colors.orange;
     if (status == 'pending') { badge = 'PENDING'; badgeColor = Colors.orange; }
     if (status == 'accepted') { badge = 'ACCEPTED'; badgeColor = Colors.blue; }
-    if (['on_the_way', 'arrived', 'in_progress', 'close'].contains(status)) { badge = 'IN PROGRESS'; badgeColor = Colors.blue; }
+    if (status == 'on_the_way') { badge = 'ON THE WAY - SYSTEM MONITORING'; badgeColor = Colors.blue; }
+    if (['arrived', 'in_progress', 'close'].contains(status)) { badge = 'IN PROGRESS'; badgeColor = Colors.blue; }
     if (status == 'work_done_by_nurse') { badge = 'WORK DONE'; badgeColor = Colors.blue; }
     if (status == 'client_confirmed_finished') { badge = 'CLIENT OK'; badgeColor = Colors.green; }
     if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(status)) { badge = 'COMPLETED'; badgeColor = Colors.green; }
@@ -706,6 +938,12 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
             Expanded(child: Text('To Collect CASH after work: GHS ${toCollectOne.toStringAsFixed(2)}', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
           ]),
         ),
+        if (isMonitoring)
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('System monitoring ON - Arrived go mark green when you reach client home (100m)', style: TextStyle(color: Colors.lightBlueAccent, fontSize: 11, fontWeight: FontWeight.bold))),
+        if (o['arrivedBy'] == 'system_auto')
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('System marked Arrived automatically - Nurse reached client home', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold))),
+        if (o['startWorkBy'] == 'system_auto')
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('System auto-started work - Nurse stayed 2 mins at client home', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold))),
         if (_timerStarted(o))
           Padding(padding: const EdgeInsets.only(top: 8), child: Text(timerRunning ? 'WORKING - ${_remainingText(o)} - Nurse LOCKED' : 'TIME REACHED - Work Done now open', style: const TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold))),
         if (status == 'cancel_requested')
@@ -724,9 +962,21 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
           const SizedBox(width: 8),
           Expanded(child: ElevatedButton(onPressed: () => _rejectBooking(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white)))),
         ]),
-        if (status == 'accepted') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _updateStatus(o, 'on_the_way', extra: {'onTheWayAt': DateTime.now().millisecondsSinceEpoch}), child: const Text('On The Way'))),
-        if (status == 'on_the_way') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _updateStatus(o, 'arrived', extra: {'arrivedAt': DateTime.now().millisecondsSinceEpoch}), child: const Text('Arrived'))),
-        if (status == 'arrived') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _startWork(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Start Work - Timer Start + Lock', style: TextStyle(color: Colors.white)))),
+        if (status == 'accepted') SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: () async {
+              await _updateStatus(o, 'on_the_way', extra: {'onTheWayAt': DateTime.now().millisecondsSinceEpoch});
+              await _startArrivalMonitoring(o);
+            },
+            child: const Text('On The Way'),
+          ),
+        ),
+        if (status == 'on_the_way') const SizedBox(
+          width: double.infinity,
+          child: Text('System monitoring - Arrived go mark green by itself when you reach client home', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 12)),
+        ),
+        if (status == 'arrived') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _startWork(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Start Work - Timer Start + Lock (or wait 2 mins - System go start am)', style: TextStyle(color: Colors.white, fontSize: 12)))),
         if (status == 'in_progress') Column(children: [
           SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _workDone(o), style: ElevatedButton.styleFrom(backgroundColor: timerRunning ? Colors.grey : Colors.blue), child: Text(timerRunning ? 'Work Done LOCKED - ${_remainingText(o)}' : 'Work Done', style: const TextStyle(color: Colors.white)))),
           const SizedBox(height: 8),
