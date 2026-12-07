@@ -29,9 +29,7 @@ import 'screens/nurse_login.dart';
 import 'screens/nurse_registration.dart';
 
 import 'screens/ceo_control_page.dart';
-
-import 'screens/community_guidance.dart';
-
+  
 import 'screens/privacy_policy.dart';
 
 import 'screens/refund_policy.dart';
@@ -698,7 +696,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
 
             case '/ceo-bookings-progress':
 
-              return MaterialPageRoute(builder: (_) => CeoBookingProgressScreen(bookingId: args is String ? args : (args is Map ? (args['bookingId'] ?? args['id'] ?? '').toString() : ''), initialData: args is Map ? Map<String, dynamic>.from(args) : null), settings: settings);
+              return MaterialPageRoute(builder: (_) => CEOBookingProgressScreen(bookingId: args is String ? args : (args is Map ? (args['bookingId'] ?? args['id'] ?? '').toString() : ''), initialData: args is Map ? Map<String, dynamic>.from(args) : null), settings: settings);
 
             case '/client-complaint':
 
