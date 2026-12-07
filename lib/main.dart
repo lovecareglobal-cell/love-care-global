@@ -16,8 +16,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'firebase_options.dart';
 
-
-
 import 'screens/auth_choice.dart';
 
 import 'screens/auth_choice_page.dart';
@@ -44,10 +42,7 @@ import 'screens/terms_and_conditions.dart';
 
 import 'screens/health_disclaimer.dart';
 
-
-
 // CEO FILES
-
 import 'screens/ceo_dashboard.dart';
 
 import 'screens/ceo_booking_progress.dart';
@@ -76,10 +71,7 @@ import 'screens/hr_page.dart';
 
 import 'screens/nurse_group_chat.dart';
 
-
-
 // STAFF LOGIN + CREATE ACCESS + VISITS MONITOR + FORCE DELETE
-
 import 'screens/staff_login.dart';
 
 import 'screens/ceo_create_access.dart';
@@ -98,14 +90,9 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 
 import 'package:firebase_database/firebase_database.dart';
 
-
-
 // ALL SCREENS
-
 // NEW 20/80 RULE: 50% DELETED, Increase Payment DELETED, Nurse Withdrawal DELETED.
-
 // Client pays 20% CEO fee in app. Nurse cash 80% paid CASH by client after work. CEO never pays nurse.
-
 import 'screens/alert_settings.dart';
 
 import 'screens/book_nurse.dart';
@@ -130,21 +117,14 @@ import 'screens/refund_query.dart';
 
 import 'screens/sos.dart';
 
-
-
 // NO HARDCODED CEO PASSWORD HERE - Play Store safe.
-
 // CEO login uses Firebase Auth (email + password typed by CEO) + Firestore ceoAccess check.
-
-
 
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
 }
-
-
 
 int _ceoNurseCount = -1;
 
@@ -206,8 +186,6 @@ void _setupCeoAutoRing() {
 
 }
 
-
-
 Future<void> _setupFCM() async {
 
   try {
@@ -240,10 +218,7 @@ Future<void> _setupFCM() async {
 
 }
 
-
-
 // ===== FIX FOR reCAPTCHA SPINNING / OTP NEVER COMES - NEW =====
-
 Future<void> _setupPhoneAuthNoRecaptcha() async {
 
   try {
@@ -277,15 +252,11 @@ Future<void> _setupPhoneAuthNoRecaptcha() async {
       debugPrint('Auth settings failed: $e');
 
     }
-
-  } catch (_) {}
+      } catch (_) {}
 
 }
 
-
-
 /// Helper - use this everywhere you send OTP, instead of raw verifyPhoneNumber
-
 class PhoneAuthHelper {
 
   static bool _sending = false;
@@ -382,15 +353,16 @@ class PhoneAuthHelper {
 
 }
 
-
-
-
 // --- SoundService fallback: if your screens/sound_settings.dart already defines
 // SoundService, delete this block to avoid duplicate definition. ---
 class SoundService {
+
   static Future<void> playCustomSound(String name) async {
+
     try { debugPrint('Sound: $name'); } catch (_) {}
+
   }
+
 }
 
 void main() async {
@@ -429,33 +401,50 @@ void main() async {
 
 }
 
-
-
 class LoveCareApp extends StatefulWidget {
+
   const LoveCareApp({super.key});
+
   @override
+
   State<LoveCareApp> createState() => _LoveCareAppState();
+
 }
 
 class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
+
   @override
+
   void initState() {
+
     super.initState();
+
     WidgetsBinding.instance.addObserver(this);
+
   }
 
   @override
+
   void dispose() {
+
     WidgetsBinding.instance.removeObserver(this);
+
     super.dispose();
+
   }
 
   @override
+
   void didChangeAppLifecycleState(AppLifecycleState state) {
+
     // App closed / backgrounded -> stamp the time. StartupGate reads this on next open.
+
     if (state == AppLifecycleState.paused || state == AppLifecycleState.detached || state == AppLifecycleState.hidden) {
+
       _touchResume();
+
     }
+
   }
 
   @override
@@ -557,8 +546,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
         ),
 
         home: const StartupGate(),
-
-        routes: {
+                routes: {
 
           '/auth-choice': (context) => AuthChoicePage(),
 
@@ -587,8 +575,6 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           '/lc-ceo-9x7k2q-2026': (context) => const CEOPasswordGate(),
 
           '/ceo-control': (context) => CeoControlPage(),
-
-          '/ceo-bookings-progress': (context) => CEOBookingProgressScreen(),
 
           '/ceo-complainant': (context) => CEOComplainantScreen(),
 
@@ -642,9 +628,9 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
 
           '/my-bookings': (context) => MyBookingsScreen(),
 
-          '/my-job-offer': (context) => MyJobOfferScreen(),
+          '/my-job-offer': (context) => MyJobOffersScreen(),
 
-          '/my-job-offers': (context) => MyJobOfferScreen(),
+          '/my-job-offers': (context) => MyJobOffersScreen(),
 
           '/nurse-settings': (context) => NurseSettingsScreen(),
 
@@ -696,7 +682,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
 
             case '/my-job-offers':
 
-              return MaterialPageRoute(builder: (_) => MyJobOfferScreen(), settings: settings);
+              return MaterialPageRoute(builder: (_) => MyJobOffersScreen(), settings: settings);
 
             case '/nurse-settings':
 
@@ -709,6 +695,10 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
             case '/ceo-live-tracking-map':
 
               return MaterialPageRoute(builder: (_) => CEOLiveTrackingMapScreen(params: args is Map<String, dynamic> ? args : null));
+
+            case '/ceo-bookings-progress':
+
+              return MaterialPageRoute(builder: (_) => CeoBookingProgressScreen(bookingId: args is String ? args : (args is Map ? (args['bookingId'] ?? args['id'] ?? '').toString() : ''), initialData: args is Map ? Map<String, dynamic>.from(args) : null), settings: settings);
 
             case '/client-complaint':
 
@@ -736,15 +726,11 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
 
         onUnknownRoute: (settings) => MaterialPageRoute(builder: (context) => LoveCareHomePage()),
 
-
     );
 
   }
 
 }
-
-
-
 
 // ================= 30-MIN RESUME RULE =================
 // lcg_last_screen: 'home' | 'client_dashboard' | 'nurse_dashboard' | 'client_login' | 'nurse_login'
@@ -752,22 +738,32 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
 // <30 min  -> return to where user left, and they can go back to homepage (homepage saves 'home').
 // >=30 min -> homepage first. First install (no timestamp) -> homepage.
 Future<void> _saveResume(String screen) async {
+
   try {
+
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.setString('lcg_last_screen', screen);
+
     await prefs.setInt('lcg_last_active', DateTime.now().millisecondsSinceEpoch);
+
   } catch (_) {}
+
 }
 
 Future<void> _touchResume() async {
+
   try {
+
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.setInt('lcg_last_active', DateTime.now().millisecondsSinceEpoch);
+
   } catch (_) {}
+
 }
 
 // ================= STARTUP GATE =================
-
 class StartupGate extends StatelessWidget {
 
   const StartupGate({super.key});
@@ -781,13 +777,21 @@ class StartupGate extends StatelessWidget {
       final prefs = await SharedPreferences.getInstance();
 
       // 30-MIN RULE: homepage first unless user closed <30 min ago and left somewhere else.
+
       final lastActive = prefs.getInt('lcg_last_active') ?? 0;
+
       final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
+
       final minsSinceClose = lastActive == 0 ? 999999 : DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(lastActive)).inMinutes;
+
       if (lastActive == 0 || minsSinceClose >= 30 || lastScreen == 'home') {
+
         await _saveResume('home');
+
         return LoveCareHomePage();
+
       }
+
       // <30 min: fall through to the normal decide logic below -> dashboard / login = where user left.
 
       final clientPending = prefs.getBool('client_pending_verification') == true;
@@ -835,7 +839,7 @@ class StartupGate extends StatelessWidget {
                 final now = DateTime.now().millisecondsSinceEpoch;
 
                 await FirebaseDatabase.instance.ref('clients/$uid').update({'emailVerified': true, 'isApproved': true, 'status': 'approved', 'canLogin': true, 'updatedAt': now});
-
+                
                 await FirebaseDatabase.instance.ref('ceoRegistrationCenter/clients/$uid').update({'emailVerified': true, 'isApproved': true, 'status': 'approved', 'canLogin': true, 'updatedAt': now});
 
               } catch (_) {}
@@ -851,11 +855,13 @@ class StartupGate extends StatelessWidget {
             await prefs.setBool('client_pending_verification', false);
 
             await _saveResume('client_dashboard');
+
             return ClientDashboardScreen();
 
           } else {
 
             await _saveResume('client_login');
+
             return ClientLoginPage();
 
           }
@@ -877,11 +883,13 @@ class StartupGate extends StatelessWidget {
           if (fresh.emailVerified && d['isApproved'] == true) {
 
             await _saveResume('nurse_dashboard');
+
             return NurseDashboardScreen();
 
           }
 
           await _saveResume('nurse_login');
+
           return NurseLoginPage();
 
         }
@@ -928,10 +936,7 @@ class StartupGate extends StatelessWidget {
 
 }
 
-
-
 // ================= CEO PASSWORD GATE - NO HARDCODED PASSWORD =================
-
 class CEOPasswordGate extends StatefulWidget {
 
   const CEOPasswordGate({super.key});
@@ -942,8 +947,6 @@ class CEOPasswordGate extends StatefulWidget {
 
 }
 
-
-
 class _CEOPasswordGateState extends State<CEOPasswordGate> {
 
   final TextEditingController _passController = TextEditingController();
@@ -953,8 +956,6 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
   bool _obscure = true;
 
   String _error = '';
-
-
 
   Future<void> _login() async {
 
@@ -1044,8 +1045,6 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
 
   }
 
-
-
   @override
 
   Widget build(BuildContext context) {
@@ -1115,7 +1114,7 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
                 if (_error.isNotEmpty) ...[const SizedBox(height: 10), Text(_error, style: const TextStyle(color: Colors.red))],
 
                 const SizedBox(height: 16),
-
+                
                 SizedBox(width: double.infinity, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), onPressed: _login, child: const Text('Enter Dashboard'))),
 
                 const SizedBox(height: 12),
@@ -1138,8 +1137,6 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
 
 }
 
-
-
 class LoveCareHomePage extends StatefulWidget {
 
   const LoveCareHomePage({super.key});
@@ -1149,8 +1146,6 @@ class LoveCareHomePage extends StatefulWidget {
   State<LoveCareHomePage> createState() => _LoveCareHomePageState();
 
 }
-
-
 
 class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
@@ -1185,14 +1180,18 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
     super.initState();
 
     _saveResume('home');
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
+
       if (Uri.base.queryParameters['ceo'] == 'true') {
+
         Navigator.pushNamed(context, '/lc-ceo-9x7k2q-2026');
+
       }
+
     });
 
   }
-
 
   void _showAboutPopup() {
 
@@ -1289,6 +1288,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
           child: Column(
 
             children: [
+
               const _CeoAnnouncementBanner(),
 
               Container(
@@ -1311,12 +1311,9 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
                     const SizedBox(height: 8),
 
-
                     const SizedBox(height: 8),
 
-
                     const SizedBox(height: 20),
-
 
                     const SizedBox(height: 24),
 
@@ -1329,7 +1326,6 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
                     const SizedBox(height: 12),
 
                     // LANGUAGE BUTTON FOR HOME TOO
-
 
                   ],
 
@@ -1347,9 +1343,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
                   children: [
 
-
                     const SizedBox(height: 12),
-
 
                     const SizedBox(height: 20),
 
@@ -1394,8 +1388,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
           ),
 
         ),
-
-    );
+            );
 
   }
 
@@ -1435,10 +1428,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
 
 }
 
-
-
 // ================= DRAWER MENU - ALL POLICIES IN ONE PLACE - PLAY STORE =================
-
 class _LoveCareDrawer extends StatelessWidget {
 
   const _LoveCareDrawer();
@@ -1567,10 +1557,7 @@ class _LoveCareDrawer extends StatelessWidget {
 
 }
 
-
-
 // ================= CEO ANNOUNCEMENT BANNER - DISPLAY EVERYTHING + MOVE =================
-
 class _CeoAnnouncementBanner extends StatefulWidget {
 
   const _CeoAnnouncementBanner();
@@ -1580,8 +1567,6 @@ class _CeoAnnouncementBanner extends StatefulWidget {
   State<_CeoAnnouncementBanner> createState() => _CeoAnnouncementBannerState();
 
 }
-
-
 
 class _CeoAnnouncementBannerState extends State<_CeoAnnouncementBanner> {
 
@@ -1674,8 +1659,7 @@ class _CeoAnnouncementBannerState extends State<_CeoAnnouncementBanner> {
       if (hex.length == 6) hex = 'FF$hex';
 
       if (hex.length == 8) return Color(int.parse(hex, radix: 16));
-
-    } catch (_) {}
+          } catch (_) {}
 
     return fallback;
 
@@ -1929,10 +1913,7 @@ class _CeoAnnouncementBannerState extends State<_CeoAnnouncementBanner> {
 
 }
 
-
-
 // TRUE MOVING TEXT - measures FULL text, moves screen -> -text, restart only after last word
-
 class _MovingText extends StatefulWidget {
 
   final String text;
@@ -1948,8 +1929,6 @@ class _MovingText extends StatefulWidget {
   State<_MovingText> createState() => _MovingTextState();
 
 }
-
-
 
 class _MovingTextState extends State<_MovingText> with SingleTickerProviderStateMixin {
 
