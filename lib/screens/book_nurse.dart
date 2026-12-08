@@ -50,6 +50,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   double transport = 0;
   String startTime = '08:00';
   String endTime = '17:00';
+  bool _use24Hour = false;
   String careMode = 'Daily';
   int quantity = 1;
 
@@ -221,6 +222,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       _clientPhoneCtrl.text = prefs.getString('clientPhone') ?? user?.phoneNumber ?? '';
       _clientEmailCtrl.text = prefs.getString('clientEmail') ?? user?.email ?? '';
       _clientLocCtrl.text = prefs.getString('clientLoc') ?? '';
+      _use24Hour = prefs.getBool('timeFormat24') ?? false;
       _patientNameCtrl.text = _clientNameCtrl.text;
       _patientPhoneCtrl.text = _clientPhoneCtrl.text;
       if (mounted) setState(() {});
@@ -569,6 +571,40 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return {'rate': rate, 'totalHours': totalHours.toDouble(), 'hrsPerDay': hrs.toDouble(), 'careCost': careCost, 'total': total, 'payNow': payNow, 'payLater': payLater, 'ceoFee': payNow, 'nurseCash': payLater};
   }
 
+  TimeOfDay _timeOf(String t) {
+    final parts = t.split(':');
+    return TimeOfDay(hour: int.tryParse(parts.isNotEmpty ? parts[0] : '') ?? 0, minute: parts.length > 1 ? (int.tryParse(parts[1]) ?? 0) : 0);
+  }
+
+  String _formatTime(String t) {
+    final tod = _timeOf(t);
+    if (_use24Hour) return '${tod.hour.toString().padLeft(2, '0')}:${tod.minute.toString().padLeft(2, '0')}';
+    final h = tod.hourOfPeriod == 0 ? 12 : tod.hourOfPeriod;
+    return '$h:${tod.minute.toString().padLeft(2, '0')} ${tod.period == DayPeriod.am ? 'AM' : 'PM'}';
+  }
+
+  String _durationText() {
+    var mins = ((_parseTime(endTime) - _parseTime(startTime)) * 60).round();
+    if (mins <= 0) mins += 24 * 60;
+    return '${mins ~/ 60}h ${mins % 60}m per day';
+  }
+
+  Future<void> _pickClockTime(bool isStart) async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _timeOf(isStart ? startTime : endTime),
+      builder: (ctx, child) => MediaQuery(data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: _use24Hour), child: child!),
+    );
+    if (picked == null) return;
+    final v = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+    setState(() { if (isStart) startTime = v; else endTime = v; });
+  }
+
+  Future<void> _setTimeFormat(bool use24) async {
+    setState(() => _use24Hour = use24);
+    try { (await SharedPreferences.getInstance()).setBool('timeFormat24', use24); } catch (_) {}
+  }
+
   double _parseTime(String t) {
     final parts = t.split(':');
     if (parts.length != 2) return 0;
@@ -705,6 +741,10 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'hrsPerDay': calc['hrsPerDay'],
       'startTime': startTime,
       'endTime': endTime,
+      'startTimeDisplay': _formatTime(startTime),
+      'endTimeDisplay': _formatTime(endTime),
+      'timeFormat': _use24Hour ? '24' : '12',
+      'use24Hour': _use24Hour,
       'careMode': careMode,
       'quantity': quantity,
       'transport': transport,
@@ -897,7 +937,13 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             Expanded(child: TextField(decoration: const InputDecoration(labelText: 'Transport', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), keyboardType: TextInputType.number, controller: TextEditingController(text: transport.toString()), onChanged: (v) => transport = double.tryParse(v) ?? 0)),
           ]),
           const SizedBox(height: 12),
-          Row(children: [Expanded(child: _timeField('Start', startTime, (v) => setState(() => startTime = v))), const SizedBox(width: 8), Expanded(child: _timeField('End', endTime, (v) => setState(() => endTime = v)))]),
+          Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(14)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [const Icon(Icons.access_time, color: Colors.white70, size: 18), const SizedBox(width: 6), const Text('Work Time', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), const Spacer(), ChoiceChip(label: const Text('12-hour'), selected: !_use24Hour, onSelected: (_) => _setTimeFormat(false), selectedColor: const Color(0xFFC2185B), labelStyle: const TextStyle(color: Colors.white)), const SizedBox(width: 6), ChoiceChip(label: const Text('24-hour'), selected: _use24Hour, onSelected: (_) => _setTimeFormat(true), selectedColor: const Color(0xFFC2185B), labelStyle: const TextStyle(color: Colors.white))]),
+            const SizedBox(height: 10),
+            Row(children: [Expanded(child: _clockButton('Start', startTime, () => _pickClockTime(true))), const SizedBox(width: 8), Expanded(child: _clockButton('End', endTime, () => _pickClockTime(false)))]),
+            const SizedBox(height: 8),
+            Text(_durationText(), style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          ])),
           const SizedBox(height: 12),
           Row(children: [
             Expanded(child: DropdownButtonFormField<String>(value: careMode, decoration: const InputDecoration(labelText: 'Care Mode', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), dropdownColor: const Color(0xFF4A0E2E), style: const TextStyle(color: Colors.white), items: const [DropdownMenuItem(value: 'Daily', child: Text('Daily x1')), DropdownMenuItem(value: 'Weekly', child: Text('Weekly x7')), DropdownMenuItem(value: 'Monthly', child: Text('Monthly x30'))], onChanged: (v) => setState(() => careMode = v ?? 'Daily'))),
@@ -951,8 +997,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     );
   }
 
-  Widget _timeField(String label, String value, Function(String) onChanged) {
-    return TextField(decoration: InputDecoration(labelText: '$label Time (e.g. 08:00)', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), controller: TextEditingController(text: value), onChanged: onChanged);
+  Widget _clockButton(String label, String value, VoidCallback onTap) {
+    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14), decoration: BoxDecoration(border: Border.all(color: Colors.white38), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.schedule, color: Colors.white70, size: 18), const SizedBox(width: 8), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)), Text(_formatTime(value), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16))]))]))));
   }
 
   Widget _sectionTitle(String t) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)));
