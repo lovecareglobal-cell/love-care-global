@@ -29,6 +29,10 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
   StreamSubscription<DatabaseEvent>? _bookingsSub;
   StreamSubscription<DatabaseEvent>? _liveSub;
   StreamSubscription<DatabaseEvent>? _nursesSub;
+  StreamSubscription<DatabaseEvent>? _busySub;
+  StreamSubscription<DatabaseEvent>? _busySub2;
+  final Set<String> _busyNurseIds = {};
+  String? autoPickedNurseId;
   int nearbyCount = 0;
   List<Map<String, dynamic>> nearbyNurses = [];
   Timer? _clockTimer;
@@ -128,9 +132,10 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
     });
   }
 
-  // BUSY FIX: a nurse with an active booking must NEVER be auto-picked.
-  // Busy = nurse node says isBusy/busy/hasActiveBooking/currentBookingId
-  // OR any live booking in bookings / ceoBookings has nurseId == her and status is active.
+  // BOTTOM FIX: bottom must use the SAME live source as the top (onlineNurses + nurses lat/lng),
+  // not nurseLocations / a 2-minute lastSeen filter. Top counted 1, bottom counted 0 because
+  // LiveNurseMap / book flow looked in nurseLocations and filtered out the nurse.
+  // This listener: onlineNurses onValue + nurses onValue, merged, distance <= 50km, no lastSeen filter.
   void _listenBusyNurses() {
     const active = {'accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_started', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed'};
     void apply(dynamic v) {
@@ -142,23 +147,18 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
             final s = (m['status'] ?? '').toString().toLowerCase().trim();
             final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
             if (nid.isNotEmpty && active.contains(s)) busy.add(nid);
-            // Also: this booking node IS a nurse node with a current booking
             if ((m['isBusy'] == true || m['hasActiveBooking'] == true || (m['currentBookingId'] ?? '').toString().isNotEmpty || (m['activeBookingId'] ?? '').toString().isNotEmpty) && k.toString().isNotEmpty) busy.add(k.toString());
             if ((m['status'] ?? '').toString().toLowerCase() == 'busy' && k.toString().isNotEmpty) busy.add(k.toString());
           }
         });
       }
       _busyNurseIds.clear(); _busyNurseIds.addAll(busy);
-      _listenNearbyLive(); // recompute nearby / auto-pick without busy nurses
+      _listenNearbyLive();
     }
     _busySub = FirebaseDatabase.instance.ref('bookings').onValue.listen((e) => apply(e.snapshot.value));
     _busySub2 = FirebaseDatabase.instance.ref('ceoBookings').onValue.listen((e) => apply(e.snapshot.value));
   }
 
-  // BOTTOM FIX: bottom must use the SAME live source as the top (onlineNurses + nurses lat/lng),
-  // not nurseLocations / a 2-minute lastSeen filter. Top counted 1, bottom counted 0 because
-  // LiveNurseMap / book flow looked in nurseLocations and filtered out the nurse.
-  // This listener: onlineNurses onValue + nurses onValue, merged, distance <= 50km, no lastSeen filter.
   void _listenNearbyLive() {
     Map<String, dynamic> online = {};
     Map<String, dynamic> nurses = {};
@@ -169,7 +169,7 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
         final m = Map<String, dynamic>.from(v);
         final isOnline = m['isOnline'] == true || m['online'] == true || m['availability'] == 'Available';
         if (!isOnline) return;
-        if (_busyNurseIds.contains(uid)) return; // active booking - cannot be picked
+        if (_busyNurseIds.contains(uid)) return;
         if (m['isBusy'] == true || m['hasActiveBooking'] == true || (m['currentBookingId'] ?? '').toString().isNotEmpty || (m['activeBookingId'] ?? '').toString().isNotEmpty) return;
         if ((m['status'] ?? '').toString().toLowerCase() == 'busy' || (m['availability'] ?? '').toString().toLowerCase() == 'busy') return;
         final n = nurses[uid] is Map ? Map<String, dynamic>.from(nurses[uid] as Map) : <String, dynamic>{};
@@ -186,7 +186,7 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
         }
       });
       list.sort((a, b) => (a['distance'] as double).compareTo(b['distance'] as double));
-      if (mounted) setState(() { nearbyNurses = list; nearbyCount = list.length; });
+      if (mounted) setState(() { nearbyNurses = list; nearbyCount = list.length; if (list.isNotEmpty) autoPickedNurseId = list.first['uid']?.toString(); });
     }
     _liveSub?.cancel();
     // Re-create top-count + nearby from the same onlineNurses stream so they can never disagree
@@ -318,6 +318,7 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
             ),
           ),
           Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12), color: Colors.white, child: Row(children: [Icon(nearbyCount > 0 ? Icons.check_circle : Icons.location_off, color: nearbyCount > 0 ? Colors.green : Colors.orange), const SizedBox(width: 8), Expanded(child: Text(nearbyCount > 0 ? '$nearbyCount nurse${nearbyCount == 1 ? '' : 's'} nearby - Tap a nurse on the map to book' : (liveNursesCount > 0 ? '$liveNursesCount nurse online - waiting for location / within 50km' : 'No nurses nearby. Try again later.'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.black87))), if (nearbyCount > 0) TextButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), child: const Text('Book Nurse'))])),
+          if (nearbyNurses.isNotEmpty) Container(width: double.infinity, padding: const EdgeInsets.all(12), color: Colors.white, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('All AVAILABLE nurses near patient - ${nearbyNurses.length} - Busy nurses skipped - System auto-picked nearest', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black54)), const SizedBox(height: 8), SizedBox(height: 86, child: ListView.builder(scrollDirection: Axis.horizontal, itemCount: nearbyNurses.length, itemBuilder: (_, i) { final n = nearbyNurses[i]; final isPick = n['uid']?.toString() == autoPickedNurseId; final photo = (n['photo'] ?? n['photoURL'] ?? '').toString(); return GestureDetector(onTap: () => _onContinueWithNurse({'id': n['uid'], 'uid': n['uid'], 'name': n['name']}), child: Container(width: 150, margin: const EdgeInsets.only(right: 8), padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: isPick ? const Color(0xFFE91E63).withOpacity(0.12) : Colors.grey.shade100, border: Border.all(color: isPick ? const Color(0xFFE91E63) : Colors.grey.shade300), borderRadius: BorderRadius.circular(12)), child: Column(children: [CircleAvatar(radius: 20, backgroundImage: photo.isNotEmpty ? NetworkImage(photo) : null, child: photo.isEmpty ? const Icon(Icons.person) : null), const SizedBox(height: 4), Text((n['name'] ?? 'Nurse').toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)), Text(isPick ? 'AUTO-PICKED - NEAREST' : '${(n['distance'] as double).toStringAsFixed(1)} km', style: TextStyle(color: isPick ? const Color(0xFFE91E63) : Colors.black54, fontSize: 10, fontWeight: isPick ? FontWeight.bold : FontWeight.normal))]))); }))])),
         ],
       ),
     );
