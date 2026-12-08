@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:math' as math;
 import 'live_nurse_map.dart';
 
 class ClientDashboardScreen extends StatefulWidget {
@@ -27,6 +28,9 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
 
   StreamSubscription<DatabaseEvent>? _bookingsSub;
   StreamSubscription<DatabaseEvent>? _liveSub;
+  StreamSubscription<DatabaseEvent>? _nursesSub;
+  int nearbyCount = 0;
+  List<Map<String, dynamic>> nearbyNurses = [];
   Timer? _clockTimer;
 
   @override
@@ -35,6 +39,8 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
     _loadClient();
     _listenBookingsCountLive();
     _loadLiveNursesCount();
+    _listenNearbyLive();
+    _listenBusyNurses();
     _startClock();
     _getGPS();
   }
@@ -44,6 +50,9 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
     _disposed = true;
     _bookingsSub?.cancel();
     _liveSub?.cancel();
+    _nursesSub?.cancel();
+    _busySub?.cancel();
+    _busySub2?.cancel();
     _clockTimer?.cancel();
     super.dispose();
   }
@@ -95,6 +104,9 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
 
   void _loadLiveNursesCount() {
     _liveSub?.cancel();
+    _nursesSub?.cancel();
+    _busySub?.cancel();
+    _busySub2?.cancel();
     _liveSub = FirebaseDatabase.instance.ref('onlineNurses').onValue.listen((e) {
       if (_disposed || !mounted) return;
       int count = 0;
@@ -114,6 +126,91 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
       }
       setState(() => liveNursesCount = count);
     });
+  }
+
+  // BUSY FIX: a nurse with an active booking must NEVER be auto-picked.
+  // Busy = nurse node says isBusy/busy/hasActiveBooking/currentBookingId
+  // OR any live booking in bookings / ceoBookings has nurseId == her and status is active.
+  void _listenBusyNurses() {
+    const active = {'accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_started', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed'};
+    void apply(dynamic v) {
+      final Set<String> busy = {};
+      if (v is Map) {
+        v.forEach((k, val) {
+          if (val is Map) {
+            final m = Map<String, dynamic>.from(val.map((kk, vv) => MapEntry(kk.toString(), vv)));
+            final s = (m['status'] ?? '').toString().toLowerCase().trim();
+            final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
+            if (nid.isNotEmpty && active.contains(s)) busy.add(nid);
+            // Also: this booking node IS a nurse node with a current booking
+            if ((m['isBusy'] == true || m['hasActiveBooking'] == true || (m['currentBookingId'] ?? '').toString().isNotEmpty || (m['activeBookingId'] ?? '').toString().isNotEmpty) && k.toString().isNotEmpty) busy.add(k.toString());
+            if ((m['status'] ?? '').toString().toLowerCase() == 'busy' && k.toString().isNotEmpty) busy.add(k.toString());
+          }
+        });
+      }
+      _busyNurseIds.clear(); _busyNurseIds.addAll(busy);
+      _listenNearbyLive(); // recompute nearby / auto-pick without busy nurses
+    }
+    _busySub = FirebaseDatabase.instance.ref('bookings').onValue.listen((e) => apply(e.snapshot.value));
+    _busySub2 = FirebaseDatabase.instance.ref('ceoBookings').onValue.listen((e) => apply(e.snapshot.value));
+  }
+
+  // BOTTOM FIX: bottom must use the SAME live source as the top (onlineNurses + nurses lat/lng),
+  // not nurseLocations / a 2-minute lastSeen filter. Top counted 1, bottom counted 0 because
+  // LiveNurseMap / book flow looked in nurseLocations and filtered out the nurse.
+  // This listener: onlineNurses onValue + nurses onValue, merged, distance <= 50km, no lastSeen filter.
+  void _listenNearbyLive() {
+    Map<String, dynamic> online = {};
+    Map<String, dynamic> nurses = {};
+    void recompute() {
+      final List<Map<String, dynamic>> list = [];
+      online.forEach((uid, v) {
+        if (v is! Map) return;
+        final m = Map<String, dynamic>.from(v);
+        final isOnline = m['isOnline'] == true || m['online'] == true || m['availability'] == 'Available';
+        if (!isOnline) return;
+        if (_busyNurseIds.contains(uid)) return; // active booking - cannot be picked
+        if (m['isBusy'] == true || m['hasActiveBooking'] == true || (m['currentBookingId'] ?? '').toString().isNotEmpty || (m['activeBookingId'] ?? '').toString().isNotEmpty) return;
+        if ((m['status'] ?? '').toString().toLowerCase() == 'busy' || (m['availability'] ?? '').toString().toLowerCase() == 'busy') return;
+        final n = nurses[uid] is Map ? Map<String, dynamic>.from(nurses[uid] as Map) : <String, dynamic>{};
+        if (n['isBusy'] == true || n['hasActiveBooking'] == true || (n['currentBookingId'] ?? '').toString().isNotEmpty) return;
+        double la = double.tryParse('${m['lat'] ?? m['latitude'] ?? n['lat'] ?? n['latitude'] ?? ''}') ?? 0;
+        double lo = double.tryParse('${m['lng'] ?? m['longitude'] ?? n['lng'] ?? n['longitude'] ?? ''}') ?? 0;
+        if (la == 0 || lo == 0) return; // still count as online at top, but cannot show on map without location
+        if (clientLat != null && clientLng != null) {
+          final dist = _distKm(clientLat!, clientLng!, la, lo);
+          if (dist > 50) return;
+          list.add({...m, ...n, 'uid': uid, 'lat': la, 'lng': lo, 'distance': dist});
+        } else {
+          list.add({...m, ...n, 'uid': uid, 'lat': la, 'lng': lo, 'distance': 0.0});
+        }
+      });
+      list.sort((a, b) => (a['distance'] as double).compareTo(b['distance'] as double));
+      if (mounted) setState(() { nearbyNurses = list; nearbyCount = list.length; });
+    }
+    _liveSub?.cancel();
+    // Re-create top-count + nearby from the same onlineNurses stream so they can never disagree
+    _liveSub = FirebaseDatabase.instance.ref('onlineNurses').onValue.listen((e) {
+      if (_disposed || !mounted) return;
+      online = (e.snapshot.value is Map) ? Map<String, dynamic>.from(e.snapshot.value as Map) : {};
+      int c = 0;
+      online.forEach((_, v) { if (v is Map && (v['isOnline'] == true || v['online'] == true || v['availability'] == 'Available')) c++; else if (v == true) c++; });
+      setState(() => liveNursesCount = c);
+      recompute();
+    });
+    _nursesSub = FirebaseDatabase.instance.ref('nurses').onValue.listen((e) {
+      if (_disposed || !mounted) return;
+      nurses = (e.snapshot.value is Map) ? Map<String, dynamic>.from(e.snapshot.value as Map) : {};
+      recompute();
+    });
+  }
+
+  double _distKm(double lat1, double lon1, double lat2, double lon2) {
+    const r = 6371.0;
+    final dLat = (lat2 - lat1) * math.pi / 180;
+    final dLon = (lon2 - lon1) * math.pi / 180;
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) + math.cos(lat1 * math.pi / 180) * math.cos(lat2 * math.pi / 180) * math.sin(dLon / 2) * math.sin(dLon / 2);
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
   }
 
   void _startClock() {
@@ -213,13 +310,14 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
               patientLng: patientLng,
               clientLat: clientLat,
               clientLng: clientLng,
-              searchRadiusKm: 20,
+              searchRadiusKm: 50,
               autoPickNearest: true,
               hideRoute: true,
               mapHeight: mapHeight > 300 ? mapHeight : 360,
               onSelect: (sel) => _onContinueWithNurse(sel),
             ),
           ),
+          Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12), color: Colors.white, child: Row(children: [Icon(nearbyCount > 0 ? Icons.check_circle : Icons.location_off, color: nearbyCount > 0 ? Colors.green : Colors.orange), const SizedBox(width: 8), Expanded(child: Text(nearbyCount > 0 ? '$nearbyCount nurse${nearbyCount == 1 ? '' : 's'} nearby - Tap a nurse on the map to book' : (liveNursesCount > 0 ? '$liveNursesCount nurse online - waiting for location / within 50km' : 'No nurses nearby. Try again later.'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.black87))), if (nearbyCount > 0) TextButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), child: const Text('Book Nurse'))])),
         ],
       ),
     );
