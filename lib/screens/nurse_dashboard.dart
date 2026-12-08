@@ -183,6 +183,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   void _onNursePos(Position pos) {
     if (!mounted) return;
     setState(() { _nurseLat = pos.latitude; _nurseLng = pos.longitude; });
+    if (_isOnline) _publishOnlinePresence();
     _updateMapMarkers();
     if (!_mapMovedToNurse && _mapController != null && _nurseLat != null) {
       _mapMovedToNurse = true;
@@ -301,6 +302,18 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _publishOnlinePresence() async {
+    if (ownerUid.isEmpty || !_isOnline) return;
+    if (_nurseLat == null || _nurseLng == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final data = {'online': true, 'isOnline': true, 'is_online': true, 'availability': 'Available', 'lat': _nurseLat, 'lng': _nurseLng, 'latitude': _nurseLat, 'longitude': _nurseLng, 'lastLocationAt': now, 'onlineUpdatedAt': now, 'name': ownerName, 'photo': ownerPhoto, 'phone': ownerPhone, 'specialty': _ownerSpecialty, 'ratingAvg': _ownerRating, 'rating': _ownerRating, 'ratingCount': _ownerRatingCount};
+    try {
+      await FirebaseDatabase.instance.ref('nurses/$ownerUid').update(data);
+      await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').set(data);
+      await FirebaseFirestore.instance.collection('nurses').doc(ownerUid).set(data, SetOptions(merge: true));
+    } catch (_) {}
+  }
+
   Future<void> _toggleOnline(bool value) async {
     if (_onlineSaving || ownerUid.isEmpty) return;
     if (!value && _activeBookingForMap != null) { _toast('You have an active booking - finish it before going Offline'); return; }
@@ -311,6 +324,11 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     try {
       await FirebaseDatabase.instance.ref('nurses/$ownerUid').update(data);
       await FirebaseFirestore.instance.collection('nurses').doc(ownerUid).set(data, SetOptions(merge: true));
+      if (value) {
+        await _publishOnlinePresence();
+      } else {
+        await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').remove().catchError((_) {});
+      }
       _toast(value ? 'You are ONLINE - clients can see you' : 'You are OFFLINE - clients cannot see you');
     } catch (_) {
       if (mounted) setState(() => _isOnline = prev);
