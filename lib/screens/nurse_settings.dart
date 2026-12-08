@@ -5,6 +5,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:file_picker/file_picker.dart';
+import 'nurse_dashboard.dart';
 
 /// Nurse Settings - Flutter version of nurse-settings.html
 /// - Photo upload -> Storage nurses/{uid}/photo_... + nurses/{uid} + syncToCEO
@@ -96,10 +97,15 @@ class _NurseSettingsScreenState extends State<NurseSettingsScreen> {
       await db.ref('ceoNurseUpdates/$uid').set({...base, 'updatedBy': 'nurse-settings.dart', 'uid': uid});
       await db.ref('ceoRegistrationCenter/nurses/$uid').set(base);
       await db.ref('ceoBookingReceiverNurses/$uid').set(base);
-    } catch (e) { debugPrint('CEO sync failed: $e'); }
+    } catch (_) {}
   }
 
   void _toast(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+
+  Future<void> _goDashboard() async {
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const NurseDashboardScreen()), (r) => false);
+  }
 
   Future<void> _uploadPhoto() async {
     if (currentUser == null) { _toast('Login required to upload'); return; }
@@ -245,9 +251,12 @@ class _NurseSettingsScreenState extends State<NurseSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (_, __) => _goDashboard(),
+      child: Scaffold(
       backgroundColor: const Color(0xFF0E0A1C),
-      appBar: AppBar(title: const Text('Nurse Settings', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF1A1633), actions: [TextButton(onPressed: () {}, child: const Text('SOS', style: TextStyle(color: Colors.white)))]),
+      appBar: AppBar(leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: _goDashboard), title: const Text('Nurse Settings', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF1A1633), actions: [TextButton(onPressed: () {}, child: const Text('SOS', style: TextStyle(color: Colors.white)))]),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(12),
         child: Column(children: [
@@ -331,6 +340,7 @@ class _NurseSettingsScreenState extends State<NurseSettingsScreen> {
           ])),
           const SizedBox(height: 20),
         ]),
+      ),
       ),
     );
   }
