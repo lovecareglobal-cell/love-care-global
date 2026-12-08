@@ -8,10 +8,11 @@ import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Nurse Dashboard - YOUR DESIGN KEPT - SAVE/READ LOGIC UNTOUCHED
+/// Nurse Dashboard - FULL FILE
 /// MENU: my_job_offer / nurse_settings / sos / nurse_group_chat / sound_settings / nurse_complaint
 /// MAP: Whole space = Google Live Map (Nurse blue pin + Patient red pin), like client own.
-/// SAVE: Firestore PRIVATE + RTDB PRIVATE - NOT TOUCHED
+/// TOP: Owner photo + name + specialty + AVERAGE STAR FROM CLIENTS attached to photo, LIVE.
+/// SAVE/READ LOGIC FOR BOOKINGS: UNTOUCHED
 /// AUTO ARRIVAL: 100m -> auto Arrived green
 /// AUTO START WORK: stays 2 mins after Arrived -> auto Start Work + Timer
 /// UBER JOURNEY: 5km / 2km / 1km / 500m / 200m / Arrived
@@ -44,7 +45,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   double? _cachedPatientLng;
   String _lastProximityStage = '';
 
-  // ===== GOOGLE LIVE MAP - NURSE ONLY (no save/read change) =====
+  // ===== OWNER PHOTO + AVERAGE STAR FROM CLIENTS =====
+  double _ownerRating = 0;
+  double _ownerRatingCount = 0;
+  String _ownerSpecialty = 'Home Nursing';
+  StreamSubscription<DatabaseEvent>? _ownerRatingSub;
+
+  // ===== GOOGLE LIVE MAP - NURSE ONLY (no save/read change for bookings) =====
   GoogleMapController? _mapController;
   double? _nurseLat;
   double? _nurseLng;
@@ -74,6 +81,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _tickTimer?.cancel();
     _arrivalTimer?.cancel();
     _nursePosSub?.cancel();
+    _ownerRatingSub?.cancel();
     _mapController?.dispose();
     super.dispose();
   }
@@ -85,8 +93,61 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     ownerName = prefs.getString('name') ?? prefs.getString('nurseName') ?? '';
     ownerPhoto = prefs.getString('photo') ?? prefs.getString('photoUrl') ?? '';
     _startLive();
+    _loadOwnerProfile();
+    _listenOwnerRating();
     await _loadAll();
     _startNurseLiveMap();
+  }
+
+  // ===== OWNER PHOTO + RATE - READ ONLY FOR DISPLAY, NO SAVE CHANGE =====
+  Future<void> _loadOwnerProfile() async {
+    if (ownerUid.isEmpty) return;
+    try {
+      final snap = await FirebaseDatabase.instance.ref('nurses/$ownerUid').get();
+      if (snap.exists && snap.value is Map) {
+        final m = Map<String, dynamic>.from(snap.value as Map);
+        if (mounted) setState(() {
+          if ((m['photo'] ?? m['photoURL'] ?? m['photoUrl'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL'] ?? m['photoUrl']).toString();
+          if ((m['name'] ?? m['fullName'] ?? '').toString().isNotEmpty) ownerName = (m['name'] ?? m['fullName']).toString();
+          _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0);
+          _ownerRatingCount = _num(m['ratingCount'] ?? 0);
+          _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? 'Home Nursing').toString();
+        });
+      }
+    } catch (_) {}
+    try {
+      final doc = await FirebaseFirestore.instance.collection('nurses').doc(ownerUid).get();
+      if (doc.exists && doc.data() != null) {
+        final m = doc.data()!;
+        if (mounted) setState(() {
+          if ((m['photo'] ?? m['photoURL'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL']).toString();
+          _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? _ownerRating);
+          _ownerRatingCount = _num(m['ratingCount'] ?? _ownerRatingCount);
+        });
+      }
+    } catch (_) {}
+  }
+
+  // ===== LIVE AVERAGE STAR FROM CLIENTS - attached to photo =====
+  void _listenOwnerRating() {
+    if (ownerUid.isEmpty) return;
+    _ownerRatingSub?.cancel();
+    _ownerRatingSub = FirebaseDatabase.instance.ref('nurses/$ownerUid').onValue.listen((e) {
+      if (e.snapshot.value is! Map) return;
+      final m = Map<String, dynamic>.from(e.snapshot.value as Map);
+      if (!mounted) return;
+      setState(() {
+        _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0);
+        _ownerRatingCount = _num(m['ratingCount'] ?? 0);
+        if ((m['photo'] ?? m['photoURL'] ?? m['photoUrl'] ?? '').toString().isNotEmpty) {
+          ownerPhoto = (m['photo'] ?? m['photoURL'] ?? m['photoUrl']).toString();
+        }
+        if ((m['name'] ?? m['fullName'] ?? '').toString().isNotEmpty) {
+          ownerName = (m['name'] ?? m['fullName']).toString();
+        }
+        _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? _ownerSpecialty).toString();
+      });
+    });
   }
 
   // ===== MAP ONLY - reads GPS + active booking patient lat/lng already in _offers, no new save =====
@@ -291,7 +352,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     }
   }
 
-  // Settings button on AppBar -> nurse_settings.dart
   void _openSettings() {
     _goMenu('/nurse-settings', 'Nurse Settings');
   }
@@ -318,7 +378,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _toast('Checking job offers...');
     await _loadAll();
     if (!mounted) return;
-    // Also open the real my_job_offer.dart screen if route dey
     try { Navigator.pushNamed(context, '/my-job-offer'); } catch (_) {}
     if (_offers.isEmpty) {
       _toast('No job offers yet - UID: $ownerUid - Check if client booked YOU');
@@ -732,7 +791,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return Container(width: 26, height: 26, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : Colors.transparent, border: Border.all(color: Colors.white, width: 2)), child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : null);
   }
 
-  // ===== BUILD - MAP FULL SPACE + BOTTOM SHEET FOR BOOKINGS =====
+  // ===== BUILD - MAP FULL SPACE + PHOTO/RATING ON TOP + BOTTOM SHEET =====
   @override
   Widget build(BuildContext context) {
     final pending = _offers.where((e) => _normStatus(e) == 'pending').length;
@@ -795,7 +854,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: Colors.white))
           : Stack(children: [
-              // ===== WHOLE SPACE = GOOGLE LIVE MAP =====
               GoogleMap(
                 initialCameraPosition: CameraPosition(target: LatLng(_nurseLat ?? 5.6037, _nurseLng ?? -0.1870), zoom: 13),
                 myLocationEnabled: true,
@@ -803,8 +861,44 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                 markers: _mapMarkers,
                 onMapCreated: (c) { _mapController = c; if (_nurseLat != null && _mapController != null) _mapController!.animateCamera(CameraUpdate.newLatLngZoom(LatLng(_nurseLat!, _nurseLng!), 14)); },
               ),
-              // Top overlay - small stats, map still visible
               Positioned(top: 10, left: 12, right: 12, child: Column(children: [
+                // ===== OWNER PHOTO + AVERAGE STAR FROM CLIENTS - ON TOP =====
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(color: Colors.black.withOpacity(0.75), borderRadius: BorderRadius.circular(12)),
+                  child: Row(children: [
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        CircleAvatar(radius: 30, backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null, child: ownerPhoto.isEmpty ? const Icon(Icons.person, color: Colors.white, size: 30) : null),
+                        Positioned(
+                          bottom: -6, left: 0, right: 0,
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(color: Colors.amber, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white, width: 1)),
+                              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                const Icon(Icons.star, color: Colors.white, size: 12),
+                                const SizedBox(width: 2),
+                                Text(_ownerRating > 0 ? _ownerRating.toStringAsFixed(1) : '—', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12)),
+                              ]),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                      Text(_ownerSpecialty, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      Text(_ownerRating > 0 ? '⭐ ${_ownerRating.toStringAsFixed(1)} average from ${_ownerRatingCount.toInt()} client(s)' : 'No rating yet - clients go rate you after work', style: const TextStyle(color: Colors.white, fontSize: 12)),
+                    ])),
+                    Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.green, borderRadius: BorderRadius.circular(10)), child: const Text('LIVE', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))),
+                  ]),
+                ),
+                const SizedBox(height: 8),
                 Row(children: [
                   Expanded(child: _topCard('$pending', 'Pending', Colors.orange)),
                   const SizedBox(width: 8),
@@ -825,7 +919,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                   Expanded(child: _moneyCard('Collected', collected, 'Cash collected', Colors.green)),
                 ]),
               ])),
-              // Bottom sheet - drag up to see bookings, map stays behind
               DraggableScrollableSheet(
                 initialChildSize: 0.32, minChildSize: 0.18, maxChildSize: 0.85,
                 builder: (_, ctrl) => Container(
