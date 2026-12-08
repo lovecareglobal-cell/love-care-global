@@ -15,7 +15,7 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
   Map<String, dynamic> _merged = {};
   Map<String, dynamic>? get b => _merged.isEmpty ? null : _merged;
   final List<StreamSubscription> _subs = [];
-  bool _loading = true;
+  bool _loading = false; // NEVER block paint on Firebase
   String _nurseId = '';
   int _lastTs = 0;
   String _liveSource = '';
@@ -33,6 +33,9 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
   // bookingsByNurse/job_offers/bookings. So CEO must listen to ALL of them
   // and merge by newest updatedAt, otherwise the balls never move.
   void _listenAll() {
+    try { _listenAllInner(); } catch (e) { if (mounted) setState(() => _diag = 'listen error: $e'); }
+  }
+  void _listenAllInner() {
     final db = FirebaseDatabase.instance;
     final fs = FirebaseFirestore.instance;
     void apply(Map m, String src) {
@@ -62,10 +65,6 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
     // NurseId is not known yet - resolve once, then listen to nurse mirrors
     db.ref('ceoBookings/${widget.bookingId}/nurseId').get().then((s) { if (s.exists) { _nurseId = s.value.toString(); _listenNurseMirrors(); } });
     db.ref('bookings/${widget.bookingId}/nurseId').get().then((s) { if (s.exists) { _nurseId = s.value.toString(); _listenNurseMirrors(); } });
-    // FALLBACK SCAN: if this exact ID is not at bookings/{id} or ceoBookings/{id}
-    // (e.g. it only exists under bookingsByNurse / bookingsByClient / job_offers),
-    // find it by scanning ceoBookings + bookings once, and list ALL bookings
-    // so the CEO screen is never blank.
     Future<void> scanAll() async {
       try {
         for (final path in ['ceoBookings', 'bookings']) {
@@ -76,11 +75,10 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
               if (v is Map) {
                 final m = asMap(v); m['bookingId'] = m['bookingId'] ?? k.toString(); m['_key'] = k.toString();
                 all.add(m);
-                if (k.toString() == widget.bookingId) apply(m, 'scan:$path');
-                if ((m['bookingId'] ?? '').toString() == widget.bookingId) apply(m, 'scan:$path');
+                if (k.toString() == widget.bookingId || (m['bookingId'] ?? '').toString() == widget.bookingId) apply(m, 'scan:$path');
               }
             });
-            if (mounted) setState(() { _allBookings = all; _diag = 'scanned $path: ${all.length} bookings'; });
+            if (mounted) setState(() { _allBookings = all; _diag = 'scanned $path: ${all.length} bookings'; _loading = false; });
           }
         }
       } catch (e) { if (mounted) setState(() => _diag = 'scan failed: $e'); }
@@ -226,19 +224,21 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
   // ---------- BUILD ----------
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return Scaffold(appBar: AppBar(title: const Text('Booking Progress')), body: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(height: 12), Text('Loading booking: ${widget.bookingId}'), Text(_diag, style: const TextStyle(fontSize: 12, color: Colors.grey))])) );
-    }
+    // ALWAYS PAINT - nothing here ever returns an empty Scaffold. This fixes the blank grey screen.
     if (b == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('Booking Progress')),
         body: ListView(padding: const EdgeInsets.all(16), children: [
-          Text('No booking found with ID: ${widget.bookingId}', style: const TextStyle(fontWeight: FontWeight.bold)),
-          Text(_diag, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+          Text('Booking ID passed in: "${widget.bookingId}"', style: const TextStyle(fontWeight: FontWeight.bold)),
+          if (widget.bookingId.isEmpty) const Text('WARNING: Booking ID is EMPTY - the screen that opened this did not pass an ID. Open it from CEO Notifications by tapping a booking.', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          ElevatedButton(onPressed: _listenAll, child: const Text('Reload / Scan again')),
+          const SizedBox(height: 8),
+          Text('Diag: $_diag'),
           const SizedBox(height: 12),
           const Text('Tap a booking below to open its progress:', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          if (_allBookings.isEmpty) const Text('No bookings at ceoBookings / bookings yet. Create a booking first, then open it from CEO Notifications.'),
+          if (_allBookings.isEmpty) const Text('No bookings found at ceoBookings / bookings yet. Create a booking first, then open it from CEO Notifications.'),
           ..._allBookings.map((m) => Card(child: ListTile(title: Text((m['nurseName'] ?? 'Nurse').toString()), subtitle: Text('ID: ${m['bookingId']} - Status: ${m['status'] ?? ''}'), onTap: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => CEOBookingProgressScreen(bookingId: (m['bookingId'] ?? m['_key']).toString())))))),
         ]),
       );
@@ -278,6 +278,8 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text('Booking ID: ${widget.bookingId}  |  Live: ${_liveSource.isEmpty ? _diag : _liveSource}'),
+            TextButton(onPressed: _listenAll, child: const Text('Reload')),
             // Header Card
             Card(
               child: Padding(
