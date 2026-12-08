@@ -4,6 +4,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'dart:math' as math;
+import 'package:flutter/services.dart';
 
 /// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT
 /// SAVE: Privately at RTDB
@@ -38,6 +41,12 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   StreamSubscription? _fsSub;
   Timer? _refreshTimer;
 
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final Map<String, int> _lastStep = {};
+  bool _firstLoadDone = false;
+  bool _soundOn = true;
+  bool _journeyChecking = false;
+
   final Color darkPink = const Color(0xFF8E0038);
   final Color darkBg = const Color(0xFF4A001E);
   final Color cardBg = const Color(0xFF5A0A2E);
@@ -47,6 +56,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void initState() {
     super.initState();
     _collectIdentities().then((_) => _loadAllFromFirestoreNurse());
+    SharedPreferences.getInstance().then((p) { _soundOn = p.getBool('soundEnabled') ?? p.getBool('soundOn') ?? true; });
     // Re-read every 10 sec like Uber - so journey updates show live
     _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) _loadAllFromFirestoreNurse(silent: true);
@@ -167,6 +177,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     bookings = merged.values.toList();
     bookings.sort((a, b) => _time(b).compareTo(_time(a)));
     if (mounted) setState(() => isLoading = false);
+    _checkJourneyAndSound();
   }
 
   // ===== ALL LOGICS - KEPT =====
@@ -254,6 +265,76 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(_status(b)) ||
       (b['trackingAllowed'] == true || b['canClientTrack'] == true);
   double _myRating(Map b) => _num(b['rating'] ?? 0);
+
+  void _playStageSound() {
+    if (!_soundOn) return;
+    try { SystemSound.play(SystemSoundType.alert); } catch (_) {}
+  }
+
+  double _haversine(double lat1, double lon1, double lat2, double lon2) {
+    const r = 6371000.0;
+    final dLat = (lat2 - lat1) * math.pi / 180;
+    final dLon = (lon2 - lon1) * math.pi / 180;
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) + math.cos(lat1 * math.pi / 180) * math.cos(lat2 * math.pi / 180) * math.sin(dLon / 2) * math.sin(dLon / 2);
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+  }
+
+  String _stageFor(double dist) {
+    if (dist <= 100) return 'Arrived';
+    if (dist <= 200) return '200m away';
+    if (dist <= 500) return '500m away';
+    if (dist <= 1000) return '1km away';
+    if (dist <= 2000) return '2km away';
+    return '5km away';
+  }
+
+  Future<void> _checkJourneyAndSound() async {
+    for (final b in bookings) {
+      final step = _step(b);
+      final id = _key(b);
+      if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) _playStageSound();
+      _lastStep[id] = step;
+    }
+    _firstLoadDone = true;
+    if (_journeyChecking) return;
+    _journeyChecking = true;
+    try {
+      for (final b in List<Map>.from(bookings)) {
+        final s = _status(b);
+        if (!['accepted', 'on_the_way'].contains(s)) continue;
+        final nid = (b['nurseId'] ?? '').toString();
+        final pLat = _num(b['patientLat'] ?? b['patientLatitude']);
+        final pLng = _num(b['patientLng'] ?? b['patientLongitude']);
+        if (nid.isEmpty || pLat == 0 || pLng == 0) continue;
+        final snap = await FirebaseDatabase.instance.ref('nurses/$nid').get();
+        if (!snap.exists || snap.value is! Map) continue;
+        final n = Map<String, dynamic>.from(snap.value as Map);
+        final nLat = _num(n['lat'] ?? n['latitude']);
+        final nLng = _num(n['lng'] ?? n['longitude']);
+        if (nLat == 0 || nLng == 0) continue;
+        final dist = _haversine(pLat, pLng, nLat, nLng);
+        final etaMin = (dist / 1000 / 30 * 60).ceil();
+        if (dist <= 100) {
+          await _updateAll(b, {'status': 'arrived', 'arrivedBy': 'system_auto', 'arrivedAt': DateTime.now().millisecondsSinceEpoch, 'proximityMessage': 'Nurse has arrived', 'proximityEta': 'Your nurse is at your home now', 'nurseDistanceMeters': dist, 'journeyUpdate': 'Arrived'});
+          _playStageSound();
+          _toast('Nurse has arrived at your home');
+          continue;
+        }
+        final msg = 'Nurse is ${_stageFor(dist)} - on the way to you';
+        if ((b['proximityMessage'] ?? '') != msg) {
+          await _updateAll(b, {'proximityMessage': msg, 'proximityEta': 'About $etaMin min away', 'nurseDistanceMeters': dist, 'journeyUpdate': _stageFor(dist)});
+        }
+      }
+    } catch (_) {} finally { _journeyChecking = false; }
+  }
+
+  void _openNotifications() {
+    showModalBottomSheet(context: context, backgroundColor: cardBg, shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))), builder: (_) => Padding(padding: const EdgeInsets.all(16), child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Notifications', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)), const SizedBox(height: 12), if (bookings.isEmpty) const Text('No notifications yet.', style: TextStyle(color: Colors.white70)), ...bookings.take(10).map((b) => ListTile(title: Text('${_key(b)} - ${b['nurseName'] ?? ''}', style: const TextStyle(color: Colors.white)), subtitle: Text('Status: ${_status(b)}', style: const TextStyle(color: Colors.white70))))])));
+  }
+
+  void _openSettings() {
+    try { Navigator.pushNamed(context, '/client-settings'); } catch (_) { try { Navigator.pushNamed(context, '/nurse-settings'); } catch (_) { _toast('Settings - add route /client-settings in main.dart'); } }
+  }
 
   void _toast(String m) {
     if (!mounted) return;
@@ -420,11 +501,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       ));
       return;
     }
-    try {
-      Navigator.pushNamed(context, '/track-nurse', arguments: b);
-    } catch (_) {
-      _toast('Tracking unlocked');
-    }
+    Navigator.push(context, MaterialPageRoute(builder: (_) => _TrackNurseScreen(booking: Map<String, dynamic>.from(b as Map))));
   }
 
   Future<void> _rateNurse(Map b) async {
@@ -640,14 +717,25 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     final showList = _tab == 'My Bookings' ? myList : history;
 
     return Scaffold(
+      key: _scaffoldKey,
       backgroundColor: darkBg,
+      drawer: Drawer(backgroundColor: darkBg, child: ListView(children: [
+        DrawerHeader(decoration: BoxDecoration(color: darkPink), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.person, color: Colors.white, size: 40), const SizedBox(height: 8), Text(myName ?? 'Client', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), Text(myEmails.isNotEmpty ? myEmails.first : '', style: const TextStyle(color: Colors.white70))])),
+        ListTile(leading: const Icon(Icons.book, color: Colors.white), title: const Text('Book a Nurse', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/book-nurse'); }),
+        ListTile(leading: const Icon(Icons.list_alt, color: Colors.white), title: const Text('My Bookings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _toast('You are on My Bookings'); }),
+        ListTile(leading: const Icon(Icons.settings, color: Colors.white), title: const Text('Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _openSettings(); }),
+        ListTile(leading: const Icon(Icons.volume_up, color: Colors.white), title: const Text('Sound Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); try { Navigator.pushNamed(context, '/sound-settings'); } catch (_) { _toast('Add route /sound-settings in main.dart'); } }),
+        ListTile(leading: const Icon(Icons.notifications, color: Colors.white), title: const Text('Notifications', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _openNotifications(); }),
+        const Divider(color: Colors.white24),
+        ListTile(leading: const Icon(Icons.logout, color: Colors.white), title: const Text('Logout', style: TextStyle(color: Colors.white)), onTap: () async { Navigator.pop(context); await FirebaseAuth.instance.signOut(); if (mounted) Navigator.pushNamedAndRemoveUntil(context, '/login', (r) => false); }),
+      ])),
       appBar: AppBar(
         backgroundColor: darkPink, foregroundColor: Colors.white,
-        leading: IconButton(icon: const Icon(Icons.menu), onPressed: () {}),
+        leading: IconButton(icon: const Icon(Icons.menu), onPressed: () => _scaffoldKey.currentState?.openDrawer()),
         title: const Text('My Bookings'),
         actions: [
-          IconButton(icon: const Icon(Icons.settings), onPressed: () {}),
-          IconButton(icon: const Icon(Icons.notifications), onPressed: () {}),
+          IconButton(icon: const Icon(Icons.settings), onPressed: _openSettings),
+          IconButton(icon: const Icon(Icons.notifications), onPressed: _openNotifications),
         ],
       ),
       body: isLoading
@@ -823,6 +911,93 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           const SizedBox(width: 8),
           Expanded(child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Book Another', style: TextStyle(fontSize: 12)))),
         ]),
+      ]),
+    );
+  }
+}
+
+
+class _TrackNurseScreen extends StatefulWidget {
+  final Map<String, dynamic> booking;
+  const _TrackNurseScreen({required this.booking});
+  @override
+  State<_TrackNurseScreen> createState() => _TrackNurseScreenState();
+}
+
+class _TrackNurseScreenState extends State<_TrackNurseScreen> {
+  GoogleMapController? _ctrl;
+  StreamSubscription<DatabaseEvent>? _nurseSub;
+  StreamSubscription<DatabaseEvent>? _bookSub;
+  double? _nLat, _nLng;
+  String _status = 'on_the_way';
+  String _msg = 'Nurse is on the way to you';
+  double _dist = 0;
+  String _nurseName = '';
+  String _nursePhoto = '';
+
+  double _num(dynamic x) => x is num ? x.toDouble() : double.tryParse(x?.toString() ?? '') ?? 0;
+  double _haversine(double lat1, double lon1, double lat2, double lon2) {
+    const r = 6371000.0;
+    final dLat = (lat2 - lat1) * math.pi / 180;
+    final dLon = (lon2 - lon1) * math.pi / 180;
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) + math.cos(lat1 * math.pi / 180) * math.cos(lat2 * math.pi / 180) * math.sin(dLon / 2) * math.sin(dLon / 2);
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _status = (widget.booking['status'] ?? 'on_the_way').toString();
+    _nurseName = (widget.booking['nurseName'] ?? 'Nurse').toString();
+    final nid = (widget.booking['nurseId'] ?? '').toString();
+    if (nid.isNotEmpty) {
+      _nurseSub = FirebaseDatabase.instance.ref('nurses/$nid').onValue.listen((e) {
+        if (e.snapshot.value is! Map) return;
+        final n = Map<String, dynamic>.from(e.snapshot.value as Map);
+        final la = _num(n['lat'] ?? n['latitude']);
+        final lo = _num(n['lng'] ?? n['longitude']);
+        if (la == 0 || lo == 0) return;
+        _nursePhoto = (n['photo'] ?? n['photoURL'] ?? '').toString();
+        final pLat = _num(widget.booking['patientLat'] ?? widget.booking['patientLatitude']);
+        final pLng = _num(widget.booking['patientLng'] ?? widget.booking['patientLongitude']);
+        final d = pLat == 0 ? 0.0 : _haversine(pLat, pLng, la, lo);
+        if (!mounted) return;
+        setState(() { _nLat = la; _nLng = lo; _dist = d; if (d > 0 && d <= 100) _status = 'arrived'; if (d > 100) _msg = d <= 200 ? 'Nurse is 200m away' : d <= 500 ? 'Nurse is 500m away' : d <= 1000 ? 'Nurse is 1km away' : d <= 2000 ? 'Nurse is 2km away' : 'Nurse is on the way to you'; else if (d <= 100) _msg = 'Nurse has arrived'; });
+        if (_ctrl != null) _ctrl!.animateCamera(CameraUpdate.newLatLng(LatLng(la, lo)));
+      });
+      _bookSub = FirebaseDatabase.instance.ref('bookingsByNurse/$nid/${widget.booking['bookingId'] ?? widget.booking['key'] ?? ''}').onValue.listen((e) {
+        if (e.snapshot.value is! Map) return;
+        final b = Map<String, dynamic>.from(e.snapshot.value as Map);
+        if (!mounted) return;
+        setState(() { _status = (b['status'] ?? _status).toString(); if ((b['proximityMessage'] ?? '').toString().isNotEmpty) _msg = b['proximityMessage'].toString(); });
+      });
+    }
+  }
+
+  @override
+  void dispose() { _nurseSub?.cancel(); _bookSub?.cancel(); _ctrl?.dispose(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    final pLat = _num(widget.booking['patientLat'] ?? widget.booking['patientLatitude']);
+    final pLng = _num(widget.booking['patientLng'] ?? widget.booking['patientLongitude']);
+    final eta = (_dist / 1000 / 30 * 60).ceil();
+    final Set<Marker> markers = {};
+    if (_nLat != null && _nLng != null) markers.add(Marker(markerId: const MarkerId('nurse'), position: LatLng(_nLat!, _nLng!), infoWindow: InfoWindow(title: _nurseName, snippet: _msg)));
+    if (pLat != 0 && pLng != 0) markers.add(Marker(markerId: const MarkerId('patient'), position: LatLng(pLat, pLng), infoWindow: const InfoWindow(title: 'Your Home'), icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed)));
+    return Scaffold(
+      appBar: AppBar(title: Text('Track $_nurseName'), backgroundColor: const Color(0xFF8E0038), foregroundColor: Colors.white),
+      body: Stack(children: [
+        GoogleMap(initialCameraPosition: CameraPosition(target: LatLng(_nLat ?? pLat, _nLng ?? pLng), zoom: 14), markers: markers, myLocationEnabled: true, onMapCreated: (c) => _ctrl = c),
+        Positioned(left: 12, right: 12, bottom: 16, child: Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: Colors.black.withOpacity(0.85), borderRadius: BorderRadius.circular(14)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [CircleAvatar(backgroundImage: _nursePhoto.isNotEmpty ? NetworkImage(_nursePhoto) : null, child: _nursePhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null), const SizedBox(width: 10), Expanded(child: Text(_nurseName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), decoration: BoxDecoration(color: _status == 'arrived' ? Colors.green : Colors.blue, borderRadius: BorderRadius.circular(12)), child: Text(_status.toUpperCase(), style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)))]),
+          const SizedBox(height: 8),
+          Text(_msg, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          Text(_dist > 0 ? '${(_dist / 1000).toStringAsFixed(2)} km away - About $eta min' : 'Waiting for nurse location...', style: const TextStyle(color: Colors.white70)),
+          const SizedBox(height: 8),
+          LinearProgressIndicator(value: _dist > 0 ? ((5000 - _dist) / 5000).clamp(0.0, 1.0) : 0, backgroundColor: Colors.white30, valueColor: const AlwaysStoppedAnimation<Color>(Colors.white)),
+        ]))),
       ]),
     );
   }
