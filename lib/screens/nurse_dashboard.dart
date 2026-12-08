@@ -5,11 +5,13 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Nurse Dashboard - YOUR DESIGN KEPT 100% - SAME AS SCREENSHOT
-/// FIXED: Menu / Settings / Bell / See My Job Offers / Tabs now all respond to click.
-/// SAVE: Firestore PRIVATE + RTDB PRIVATE
+/// Nurse Dashboard - YOUR DESIGN KEPT - SAVE/READ LOGIC UNTOUCHED
+/// MENU: my_job_offer / nurse_settings / sos / nurse_group_chat / sound_settings / nurse_complaint
+/// MAP: Whole space = Google Live Map (Nurse blue pin + Patient red pin), like client own.
+/// SAVE: Firestore PRIVATE + RTDB PRIVATE - NOT TOUCHED
 /// AUTO ARRIVAL: 100m -> auto Arrived green
 /// AUTO START WORK: stays 2 mins after Arrived -> auto Start Work + Timer
 /// UBER JOURNEY: 5km / 2km / 1km / 500m / 200m / Arrived
@@ -42,6 +44,14 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   double? _cachedPatientLng;
   String _lastProximityStage = '';
 
+  // ===== GOOGLE LIVE MAP - NURSE ONLY (no save/read change) =====
+  GoogleMapController? _mapController;
+  double? _nurseLat;
+  double? _nurseLng;
+  StreamSubscription<Position>? _nursePosSub;
+  Set<Marker> _mapMarkers = {};
+  bool _mapMovedToNurse = false;
+
   final Color darkPink = const Color(0xFF8E0038);
   final Color darkBg = const Color(0xFF4A001E);
   final Color cardBg = const Color(0xFF5A0A2E);
@@ -63,6 +73,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _liveClientSub?.cancel();
     _tickTimer?.cancel();
     _arrivalTimer?.cancel();
+    _nursePosSub?.cancel();
+    _mapController?.dispose();
     super.dispose();
   }
 
@@ -74,6 +86,70 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     ownerPhoto = prefs.getString('photo') ?? prefs.getString('photoUrl') ?? '';
     _startLive();
     await _loadAll();
+    _startNurseLiveMap();
+  }
+
+  // ===== MAP ONLY - reads GPS + active booking patient lat/lng already in _offers, no new save =====
+  Future<void> _startNurseLiveMap() async {
+    try {
+      LocationPermission perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
+      if (!await Geolocator.isLocationServiceEnabled()) return;
+      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
+      _onNursePos(pos);
+      _nursePosSub = Geolocator.getPositionStream(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 10)).listen(_onNursePos);
+    } catch (_) {}
+  }
+
+  void _onNursePos(Position pos) {
+    if (!mounted) return;
+    setState(() {
+      _nurseLat = pos.latitude;
+      _nurseLng = pos.longitude;
+    });
+    _updateMapMarkers();
+    if (!_mapMovedToNurse && _mapController != null && _nurseLat != null) {
+      _mapMovedToNurse = true;
+      _mapController!.animateCamera(CameraUpdate.newLatLngZoom(LatLng(_nurseLat!, _nurseLng!), 14));
+    }
+  }
+
+  Map<String, dynamic>? get _activeBookingForMap {
+    try {
+      return _offers.firstWhere((e) => ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close'].contains(_normStatus(e)));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _updateMapMarkers() {
+    if (_nurseLat == null || _nurseLng == null) return;
+    final Set<Marker> m = {};
+    m.add(Marker(markerId: const MarkerId('nurse'), position: LatLng(_nurseLat!, _nurseLng!), infoWindow: InfoWindow(title: 'You - ${ownerName.isEmpty ? 'Nurse' : ownerName}', snippet: 'Live nurse location'), icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure)));
+    final active = _activeBookingForMap;
+    if (active != null) {
+      final pLat = _num(active['patientLat'] ?? active['patientLatitude']);
+      final pLng = _num(active['patientLng'] ?? active['patientLongitude']);
+      if (pLat != 0 && pLng != 0) {
+        m.add(Marker(markerId: const MarkerId('patient'), position: LatLng(pLat, pLng), infoWindow: InfoWindow(title: 'Patient - ${active['patientName'] ?? active['clientName'] ?? ''}', snippet: '${active['patientLocation'] ?? ''}'), icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed), onTap: () => _toast('Patient: ${active['patientName'] ?? active['clientName'] ?? ''} - ${active['patientLocation'] ?? ''}')));
+      }
+    }
+    if (mounted) setState(() => _mapMarkers = m);
+  }
+
+  void _focusPatientOnMap() {
+    final active = _activeBookingForMap;
+    if (active == null) { _toast('No active booking yet - Map go show patient when you accept job'); return; }
+    final pLat = _num(active['patientLat'] ?? active['patientLatitude']);
+    final pLng = _num(active['patientLng'] ?? active['patientLongitude']);
+    if (pLat == 0 || pLng == 0) { _toast('Patient location never set yet - use patient address text'); return; }
+    _mapController?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(pLat, pLng), 15));
+  }
+
+  void _focusMeOnMap() {
+    if (_nurseLat == null || _nurseLng == null) { _toast('Waiting for your GPS...'); return; }
+    _mapController?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(_nurseLat!, _nurseLng!), 15));
   }
 
   List<String> get _myKeys {
@@ -110,6 +186,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   Future<void> _loadAll() async {
     await _getAllIdentities();
     if (mounted) setState(() => _loading = false);
+    _updateMapMarkers();
   }
 
   Future<void> _getAllIdentities() async {
@@ -200,34 +277,23 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (mounted) setState(() {});
   }
 
-  // ===== CLICK FIXES - MENU / SETTINGS / BELL / SEE JOB OFFERS =====
+  // ===== MENU - 6 BUTTONS YOU GAVE =====
   void _openMenu() {
     _scaffoldKey.currentState?.openDrawer();
-    _toast('Menu opened');
   }
 
+  void _goMenu(String route, String label) {
+    Navigator.pop(context);
+    try {
+      Navigator.pushNamed(context, route);
+    } catch (_) {
+      _toast('Open $label - add route $route for main.dart');
+    }
+  }
+
+  // Settings button on AppBar -> nurse_settings.dart
   void _openSettings() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: cardBg,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Nurse Settings', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
-          const SizedBox(height: 12),
-          Text('Name: ${ownerName.isEmpty ? 'Nurse' : ownerName}', style: const TextStyle(color: Colors.white)),
-          Text('Phone: $ownerPhone', style: const TextStyle(color: Colors.white70)),
-          Text('UID: $ownerUid', style: const TextStyle(color: Colors.white70, fontSize: 11)),
-          const SizedBox(height: 12),
-          SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () { Navigator.pop(context); _loadAll(); _toast('Refreshed'); }, child: const Text('Refresh My Bookings'))),
-          const SizedBox(height: 8),
-          SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () async { Navigator.pop(context); await _setNurseBusy(ownerUid, false); _toast('You are now Available'); }, style: OutlinedButton.styleFrom(foregroundColor: Colors.green), child: const Text('Set Available'))),
-          const SizedBox(height: 8),
-          SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () async { Navigator.pop(context); await _setNurseBusy(ownerUid, true); _toast('You are now Busy'); }, style: OutlinedButton.styleFrom(foregroundColor: Colors.orange), child: const Text('Set Busy'))),
-        ]),
-      ),
-    );
+    _goMenu('/nurse-settings', 'Nurse Settings');
   }
 
   void _openNotifications() {
@@ -252,11 +318,12 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _toast('Checking job offers...');
     await _loadAll();
     if (!mounted) return;
+    // Also open the real my_job_offer.dart screen if route dey
+    try { Navigator.pushNamed(context, '/my-job-offer'); } catch (_) {}
     if (_offers.isEmpty) {
       _toast('No job offers yet - UID: $ownerUid - Check if client booked YOU');
       return;
     }
-    // If offers exist, stay here and show My Bookings tab
     setState(() => _tab = 'My Bookings');
     _toast('${_offers.length} job offer(s) found');
   }
@@ -266,7 +333,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _toast(tab == 'My Bookings' ? 'Showing My Bookings' : 'Showing History');
   }
 
-  // ===== ALL LOGICS - KEPT =====
+  // ===== ALL LOGICS - KEPT - NOT TOUCHED =====
   String _normStatus(Map o) {
     var s = (o['status'] ?? 'pending').toString().toLowerCase().trim();
     if (['pending', 'new', 'waiting'].contains(s)) return 'pending';
@@ -665,6 +732,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return Container(width: 26, height: 26, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : Colors.transparent, border: Border.all(color: Colors.white, width: 2)), child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : null);
   }
 
+  // ===== BUILD - MAP FULL SPACE + BOTTOM SHEET FOR BOOKINGS =====
   @override
   Widget build(BuildContext context) {
     final pending = _offers.where((e) => _normStatus(e) == 'pending').length;
@@ -695,6 +763,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       return ['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s);
     }).toList();
     final showList = _tab == 'My Bookings' ? myBookings : history;
+    final activeBooking = _activeBookingForMap;
 
     return Scaffold(
       key: _scaffoldKey,
@@ -704,8 +773,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         child: ListView(children: [
           DrawerHeader(decoration: BoxDecoration(color: darkPink), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.person, color: Colors.white, size: 40), const SizedBox(height: 8), Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), Text(ownerPhone, style: const TextStyle(color: Colors.white70))])),
           ListTile(leading: const Icon(Icons.home, color: Colors.white), title: const Text('Nurse Dashboard', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _toast('You are on Dashboard'); }),
-          ListTile(leading: const Icon(Icons.work, color: Colors.white), title: const Text('My Job Offers', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _seeJobOffers(); }),
-          ListTile(leading: const Icon(Icons.settings, color: Colors.white), title: const Text('Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _openSettings(); }),
+          ListTile(leading: const Icon(Icons.work, color: Colors.white), title: const Text('My Job Offers', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/my-job-offer', 'My Job Offers')),
+          ListTile(leading: const Icon(Icons.settings, color: Colors.white), title: const Text('Nurse Settings', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/nurse-settings', 'Nurse Settings')),
+          ListTile(leading: const Icon(Icons.sos, color: Colors.red), title: const Text('SOS', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/sos', 'SOS')),
+          ListTile(leading: const Icon(Icons.chat, color: Colors.white), title: const Text('Nurse Group Chat', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/nurse-group-chat', 'Nurse Group Chat')),
+          ListTile(leading: const Icon(Icons.volume_up, color: Colors.white), title: const Text('Sound Settings', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/sound-settings', 'Sound Settings')),
+          ListTile(leading: const Icon(Icons.report_problem, color: Colors.white), title: const Text('Nurse Complaint', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/nurse-complaint', 'Nurse Complaint')),
+          const Divider(color: Colors.white24),
           ListTile(leading: const Icon(Icons.logout, color: Colors.white), title: const Text('Logout', style: TextStyle(color: Colors.white)), onTap: () async { Navigator.pop(context); await FirebaseAuth.instance.signOut(); if (mounted) Navigator.pushNamedAndRemoveUntil(context, '/login', (r) => false); }),
         ]),
       ),
@@ -720,58 +794,64 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: Colors.white))
-          : RefreshIndicator(
-              onRefresh: _loadAll,
-              child: ListView(
-                padding: const EdgeInsets.all(12),
-                children: [
-                  Row(children: [
-                    Expanded(child: _topCard('$pending', 'Pending', Colors.orange)),
-                    const SizedBox(width: 10),
-                    Expanded(child: _topCard('$active', 'Active', Colors.green)),
-                    const SizedBox(width: 10),
-                    Expanded(child: _topCard('$completed', 'Completed', Colors.blue)),
-                  ]),
-                  const SizedBox(height: 12),
-                  Row(children: [
-                    Expanded(child: _moneyCard('To Collect (Active)', toCollect, 'Cash from client, NOT CEO', Colors.yellow)),
-                    const SizedBox(width: 10),
-                    Expanded(child: _moneyCard('Collected', collected, 'Cash already collected', Colors.green)),
-                  ]),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: _seeJobOffers,
-                      style: ElevatedButton.styleFrom(backgroundColor: yellowBtn, padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
-                      child: const Text('See My Job Offers', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 16)),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(color: Colors.white.withOpacity(0.15), borderRadius: BorderRadius.circular(10)),
-                    child: Row(children: [
-                      Expanded(child: _tabBtn('My Bookings (${myBookings.length})', _tab == 'My Bookings', () => _onTabChanged('My Bookings'))),
-                      Expanded(child: _tabBtn('History (${history.length})', _tab == 'History', () => _onTabChanged('History'))),
-                    ]),
-                  ),
-                  const SizedBox(height: 12),
-                  if (showList.isEmpty)
-                    Padding(padding: const EdgeInsets.all(20), child: Column(children: [const Text('No job offers yet. Only bookings assigned to YOU show here.', style: TextStyle(color: Colors.white70), textAlign: TextAlign.center), const SizedBox(height: 8), Text('Your UID: $ownerUid', style: const TextStyle(color: Colors.white54, fontSize: 11), textAlign: TextAlign.center), const SizedBox(height: 12), ElevatedButton(onPressed: _seeJobOffers, child: const Text('Tap to Refresh - Check Again'))])),
-                  ...showList.map((o) => _yourCard(o)),
-                ],
+          : Stack(children: [
+              // ===== WHOLE SPACE = GOOGLE LIVE MAP =====
+              GoogleMap(
+                initialCameraPosition: CameraPosition(target: LatLng(_nurseLat ?? 5.6037, _nurseLng ?? -0.1870), zoom: 13),
+                myLocationEnabled: true,
+                myLocationButtonEnabled: false,
+                markers: _mapMarkers,
+                onMapCreated: (c) { _mapController = c; if (_nurseLat != null && _mapController != null) _mapController!.animateCamera(CameraUpdate.newLatLngZoom(LatLng(_nurseLat!, _nurseLng!), 14)); },
               ),
-            ),
+              // Top overlay - small stats, map still visible
+              Positioned(top: 10, left: 12, right: 12, child: Column(children: [
+                Row(children: [
+                  Expanded(child: _topCard('$pending', 'Pending', Colors.orange)),
+                  const SizedBox(width: 8),
+                  Expanded(child: _topCard('$active', 'Active', Colors.green)),
+                  const SizedBox(width: 8),
+                  Expanded(child: _topCard('$completed', 'Completed', Colors.blue)),
+                ]),
+                const SizedBox(height: 8),
+                Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.black.withOpacity(0.7), borderRadius: BorderRadius.circular(10)), child: Row(children: [
+                  Expanded(child: Text(activeBooking != null ? 'Active: ${activeBooking['patientName'] ?? activeBooking['clientName'] ?? ''} - ${_normStatus(activeBooking)}' : 'No active booking yet - Map go show patient when you accept job', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold))),
+                  TextButton(onPressed: _focusPatientOnMap, child: const Text('Patient', style: TextStyle(color: Colors.yellow))),
+                  TextButton(onPressed: _focusMeOnMap, child: const Text('Me', style: TextStyle(color: Colors.lightBlueAccent))),
+                ])),
+                const SizedBox(height: 8),
+                Row(children: [
+                  Expanded(child: _moneyCard('To Collect', toCollect, 'Cash from client', Colors.yellow)),
+                  const SizedBox(width: 8),
+                  Expanded(child: _moneyCard('Collected', collected, 'Cash collected', Colors.green)),
+                ]),
+              ])),
+              // Bottom sheet - drag up to see bookings, map stays behind
+              DraggableScrollableSheet(
+                initialChildSize: 0.32, minChildSize: 0.18, maxChildSize: 0.85,
+                builder: (_, ctrl) => Container(
+                  decoration: BoxDecoration(color: darkBg, borderRadius: const BorderRadius.vertical(top: Radius.circular(20))),
+                  child: ListView(controller: ctrl, padding: const EdgeInsets.all(12), children: [
+                    Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(10)))),
+                    const SizedBox(height: 10),
+                    SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _seeJobOffers, style: ElevatedButton.styleFrom(backgroundColor: yellowBtn, padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))), child: const Text('See My Job Offers', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 16)))),
+                    const SizedBox(height: 12),
+                    Container(padding: const EdgeInsets.all(4), decoration: BoxDecoration(color: Colors.white.withOpacity(0.15), borderRadius: BorderRadius.circular(10)), child: Row(children: [Expanded(child: _tabBtn('My Bookings (${myBookings.length})', _tab == 'My Bookings', () => _onTabChanged('My Bookings'))), Expanded(child: _tabBtn('History (${history.length})', _tab == 'History', () => _onTabChanged('History')))])),
+                    const SizedBox(height: 12),
+                    if (showList.isEmpty) Padding(padding: const EdgeInsets.all(20), child: Column(children: [const Text('No job offers yet. Only bookings assigned to YOU show here.', style: TextStyle(color: Colors.white70), textAlign: TextAlign.center), const SizedBox(height: 8), Text('Your UID: $ownerUid', style: const TextStyle(color: Colors.white54, fontSize: 11), textAlign: TextAlign.center), const SizedBox(height: 12), ElevatedButton(onPressed: _seeJobOffers, child: const Text('Tap to Refresh - Check Again'))])),
+                    ...showList.map((o) => _yourCard(o)),
+                  ]),
+                ),
+              ),
+            ]),
     );
   }
 
   Widget _topCard(String value, String label, Color color) {
-    return Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.white.withOpacity(0.12), borderRadius: BorderRadius.circular(12)), child: Column(children: [Text(value, style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: color)), const SizedBox(height: 4), Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12))]));
+    return Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.black.withOpacity(0.7), borderRadius: BorderRadius.circular(12)), child: Column(children: [Text(value, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: color)), const SizedBox(height: 2), Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11))]));
   }
 
   Widget _moneyCard(String title, double amount, String sub, Color color) {
-    return Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.black.withOpacity(0.25), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white.withOpacity(0.15))), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: const TextStyle(color: Colors.white, fontSize: 12)), const SizedBox(height: 4), Text('GHS ${amount.toStringAsFixed(2)}', style: TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.bold)), const SizedBox(height: 2), Text(sub, style: const TextStyle(color: Colors.white54, fontSize: 10))]));
+    return Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.black.withOpacity(0.7), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white.withOpacity(0.15))), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: const TextStyle(color: Colors.white, fontSize: 11)), const SizedBox(height: 2), Text('GHS ${amount.toStringAsFixed(2)}', style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.bold)), Text(sub, style: const TextStyle(color: Colors.white54, fontSize: 9))]));
   }
 
   Widget _tabBtn(String label, bool active, VoidCallback onTap) {
