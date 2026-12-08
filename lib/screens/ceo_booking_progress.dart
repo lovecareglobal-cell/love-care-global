@@ -12,36 +12,148 @@ class CEOBookingProgressScreen extends StatefulWidget {
 }
 
 class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
-  Map<String, dynamic>? b;
-  StreamSubscription<DatabaseEvent>? _sub;
+  Map<String, dynamic> _merged = {};
+  Map<String, dynamic>? get b => _merged.isEmpty ? null : _merged;
+  final List<StreamSubscription> _subs = [];
   bool _loading = true;
+  String _nurseId = '';
+  final Set<String> _clientKeys = {};
+  bool _clientListening = false;
+  int _lastTs = 0;
+  String _liveSource = '';
 
   @override
   void initState() {
     super.initState();
-    _listen();
+    _listenAll();
   }
 
-  void _listen() {
-    _sub = FirebaseDatabase.instance.ref('bookings/${widget.bookingId}').onValue.listen((e) {
-      final v = e.snapshot.value;
-      if (v is Map) {
-        setState(() {
-          b = Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val)));
-          _loading = false;
-        });
-      } else {
-        setState(() => _loading = false);
+  // ROOT CAUSE FIX: client/nurse never write to bookings/{id} after creation.
+  // They write to ceoBookings, bookingsByNurse, bookingsByClient, Firestore
+  // bookingsByNurse/job_offers/bookings. So CEO must listen to ALL of them
+  // and merge by newest updatedAt, otherwise the balls never move.
+  void _listenAll() {
+    final db = FirebaseDatabase.instance;
+    final fs = FirebaseFirestore.instance;
+    void apply(Map m, String src) {
+      if (m.isEmpty) return;
+      final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
+      final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
+      if (nid.isNotEmpty && _nurseId.isEmpty) { _nurseId = nid; _listenNurseMirrors(); }
+      // MY BOOKINGS saves privately at RTDB under client email-key / uid / phone.
+      // Resolve every client key from the first event, then listen to those private paths too.
+      for (final k in ['clientEmail', 'clientAuthEmail', 'clientId', 'clientUid', 'userId', 'clientPhone']) {
+        final v = (m[k] ?? '').toString().trim();
+        if (v.isEmpty) continue;
+        _clientKeys.add(v.toLowerCase());
+        _clientKeys.add(v.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_'));
+        _clientKeys.add(v);
       }
-    }, onError: (_) {
-      setState(() => _loading = false);
-    });
+      _listenClientMirrors();
+      if (!mounted) return;
+      setState(() {
+        // Newer event wins for status; other fields merge so nothing is lost
+        if (ts >= _lastTs) { _lastTs = ts; _liveSource = src; }
+        for (final e in m.entries) {
+          final k = e.key.toString();
+          if (k == 'status' && ts < _lastTs) continue;
+          _merged[k] = e.value;
+        }
+        _loading = false;
+      });
+    }
+    Map<String, dynamic> asMap(dynamic v) { if (v is Map) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val))); return {}; }
+    _subs.add(db.ref('bookings/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'bookings')));
+    _subs.add(db.ref('ceoBookings/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'ceoBookings')));
+    _subs.add(db.ref('ceoNotifications/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'ceoNotifications')));
+    _subs.add(fs.collection('bookings').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore bookings'); }));
+    // NurseId is not known yet - resolve once, then listen to nurse mirrors
+    db.ref('ceoBookings/${widget.bookingId}/nurseId').get().then((s) { if (s.exists) { _nurseId = s.value.toString(); _listenNurseMirrors(); } });
+    db.ref('bookings/${widget.bookingId}/nurseId').get().then((s) { if (s.exists) { _nurseId = s.value.toString(); _listenNurseMirrors(); } });
+    // Safety: if nothing arrives in 8s, stop spinner - stream will still update later
+    Future.delayed(const Duration(seconds: 8), () { if (mounted && _loading) setState(() => _loading = false); });
+  }
+
+  bool _nurseListening = false;
+  void _listenNurseMirrors() {
+    if (_nurseListening || _nurseId.isEmpty) return;
+    _nurseListening = true;
+    final db = FirebaseDatabase.instance;
+    final fs = FirebaseFirestore.instance;
+    Map<String, dynamic> asMap(dynamic v) { if (v is Map) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val))); return {}; }
+    void apply(Map m, String src) {
+      if (m.isEmpty || !mounted) return;
+      for (final k in ['clientEmail', 'clientAuthEmail', 'clientId', 'clientUid', 'userId', 'clientPhone']) {
+        final v = (m[k] ?? '').toString().trim();
+        if (v.isEmpty) continue;
+        _clientKeys.add(v.toLowerCase());
+        _clientKeys.add(v.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_'));
+        _clientKeys.add(v);
+      }
+      _listenClientMirrors();
+      final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
+      setState(() { if (ts >= _lastTs) _lastTs = ts; for (final e in m.entries) { final k = e.key.toString(); if (k == 'status' && ts < _lastTs) continue; _merged[k] = e.value; } _liveSource = src; _loading = false; });
+    }
+    _subs.add(db.ref('bookingsByNurse/$_nurseId/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'bookingsByNurse')));
+    _subs.add(db.ref('nurseBookings/$_nurseId/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'nurseBookings')));
+    _subs.add(fs.collection('bookingsByNurse').doc(_nurseId).collection('bookings').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore bookingsByNurse'); }));
+    _subs.add(fs.collection('job_offers').doc(_nurseId).collection('offers').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore job_offers'); }));
+  }
+
+  void _listenClientMirrors() {
+    if (_clientListening || _clientKeys.isEmpty) return;
+    _clientListening = true;
+    final db = FirebaseDatabase.instance;
+    final fs = FirebaseFirestore.instance;
+    Map<String, dynamic> asMap(dynamic v) { if (v is Map) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val))); return {}; }
+    void apply(Map m, String src) {
+      if (m.isEmpty || !mounted) return;
+      final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
+      setState(() { if (ts >= _lastTs) _lastTs = ts; for (final e in m.entries) { final k = e.key.toString(); if (k == 'status' && ts < _lastTs) continue; _merged[k] = e.value; } _liveSource = src; _loading = false; });
+    }
+    for (final key in List<String>.from(_clientKeys)) {
+      if (key.isEmpty) continue;
+      // MY BOOKINGS private RTDB saves
+      _subs.add(db.ref('bookingsByClient/$key/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'RTDB bookingsByClient')));
+      _subs.add(db.ref('clientBookings/$key/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'RTDB clientBookings')));
+      // MY BOOKINGS private Firestore reads (fallback)
+      _subs.add(fs.collection('bookingsByClient').doc(key).collection('bookings').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore bookingsByClient'); }));
+    }
   }
 
   @override
   void dispose() {
-    _sub?.cancel();
+    for (final s in _subs) { s.cancel(); }
     super.dispose();
+  }
+
+  // Normalise EVERY status word client/nurse use into CEO timeline
+  String _norm(String raw) {
+    final s = raw.toLowerCase().trim();
+    if (['pending', 'new', 'waiting', ''].contains(s)) return 'pending';
+    if (['accepted', 'accept', 'approved'].contains(s)) return 'accepted';
+    if (['on_the_way', 'onway', 'on_way', 'en_route'].contains(s)) return 'on_the_way';
+    if (['arrived', 'reach', 'reached'].contains(s)) return 'arrived';
+    if (['started', 'work_started', 'working', 'in_progress', 'start_work'].contains(s)) return 'work_started';
+    if (['close', 'closing'].contains(s)) return 'work_started';
+    if (['finished', 'work_completed', 'work_done', 'work_done_by_nurse'].contains(s)) return 'work_done';
+    if (['client_confirmed_finished', 'client_confirmed', 'client_confirmed_finished'].contains(s)) return 'client_confirmed';
+    if (['cash_paid', 'cash_confirmed', 'cash_received_by_nurse', 'nurse_received_cash', 'cash_confirmed_by_nurse'].contains(s)) return 'cash_confirmed';
+    if (['complete', 'completed', 'done', 'rated'].contains(s)) return 'cash_confirmed';
+    if (s.startsWith('cancel') || s.startsWith('refund') || s.contains('reject')) return s;
+    return s;
+  }
+
+  int _rank(String norm) {
+    const order = ['pending', 'accepted', 'on_the_way', 'arrived', 'work_started', 'work_done', 'client_confirmed', 'cash_confirmed'];
+    final i = order.indexOf(norm);
+    return i < 0 ? 0 : i;
+  }
+
+  num _timeFor(String norm) {
+    const keys = {'accepted': ['acceptedAt', 'accepted'], 'on_the_way': ['onTheWayAt', 'on_way_at', 'onTheWay'], 'arrived': ['arrivedAt', 'arrived'], 'work_started': ['workStartedAt', 'startWorkAt', 'workStarted', 'startedAt'], 'work_done': ['workDoneAt', 'workDone', 'finishedAt'], 'client_confirmed': ['clientConfirmedAt', 'clientConfirmedFinishedAt', 'clientConfirmed'], 'cash_confirmed': ['cashConfirmedAt', 'cash80ConfirmedAt', 'cashConfirmed', 'cashPaidAt']};
+    for (final k in (keys[norm] ?? [])) { final v = _num(b?[k] ?? 0); if (v > 0) return v; }
+    return 0;
   }
 
   // ---------- HELPERS ----------
@@ -63,28 +175,45 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
     return 'GHS ${n.toStringAsFixed(0)}';
   }
 
+  Future<void> _writeEverywhere(Map<String, dynamic> update) async {
+    update['lastChangedBy'] = 'ceo';
+    update['lastChangedAt'] = DateTime.now().millisecondsSinceEpoch;
+    update['updatedAt'] = update['lastChangedAt'];
+    final db = FirebaseDatabase.instance;
+    try { await db.ref('bookings/${widget.bookingId}').update(update); } catch (_) {}
+    try { await db.ref('ceoBookings/${widget.bookingId}').update(update); } catch (_) {}
+    try { await db.ref('ceoNotifications/${widget.bookingId}').update({'bookingId': widget.bookingId, 'status': update['status'], 'message': 'Booking ${widget.bookingId} -> ${update['status']}', 'seen': false, 'updatedAt': update['updatedAt']}); } catch (_) {}
+    if (_nurseId.isNotEmpty) {
+      try { await db.ref('bookingsByNurse/$_nurseId/${widget.bookingId}').update(update); } catch (_) {}
+      try { await db.ref('nurseBookings/$_nurseId/${widget.bookingId}').update(update); } catch (_) {}
+    }
+    for (final key in List<String>.from(_clientKeys)) {
+      try { await db.ref('bookingsByClient/$key/${widget.bookingId}').update(update); } catch (_) {}
+      try { await db.ref('clientBookings/$key/${widget.bookingId}').update(update); } catch (_) {}
+    }
+    try { await FirebaseFirestore.instance.collection('bookings').doc(widget.bookingId).set(update, SetOptions(merge: true)); } catch (_) {}
+    if (_nurseId.isNotEmpty) {
+      try { await FirebaseFirestore.instance.collection('bookingsByNurse').doc(_nurseId).collection('bookings').doc(widget.bookingId).set(update, SetOptions(merge: true)); } catch (_) {}
+      try { await FirebaseFirestore.instance.collection('job_offers').doc(_nurseId).collection('offers').doc(widget.bookingId).set(update, SetOptions(merge: true)); } catch (_) {}
+    }
+    if (mounted) setState(() => _merged.addAll(update));
+  }
+
   Future<void> _updateStatus(String status) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final Map<String, dynamic> update = {'status': status};
-
     if (status == 'accepted') update['acceptedAt'] = now;
     if (status == 'on_the_way') update['onTheWayAt'] = now;
     if (status == 'arrived') update['arrivedAt'] = now;
     if (status == 'work_started') update['workStartedAt'] = now;
     if (status == 'work_done') update['workDoneAt'] = now;
     if (status == 'client_confirmed') update['clientConfirmedAt'] = now;
-
-    await FirebaseDatabase.instance.ref('bookings/${widget.bookingId}').update(update);
-
-    // Also update Firestore if exists
-    try {
-      await FirebaseFirestore.instance.collection('bookings').doc(widget.bookingId).update(update);
-    } catch (_) {}
+    await _writeEverywhere(update);
   }
 
   Future<void> _confirmCash() async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    await FirebaseDatabase.instance.ref('bookings/${widget.bookingId}').update({
+    await _writeEverywhere({
       'cashConfirmedAt': now,
       'status': 'cash_confirmed',
       'paymentStatus': 'paid_cash',
@@ -109,22 +238,27 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
       );
     }
 
-    final status = (b!['status'] ?? '').toString();
+    final rawStatus = (b!['status'] ?? '').toString();
+    final status = _norm(rawStatus);
     final nurseName = (b!['nurseName'] ?? b!['nurse_name'] ?? 'Nurse').toString();
     final service = (b!['service'] ?? b!['serviceType'] ?? '').toString();
     final amount = _money(b!['amount'] ?? b!['price'] ?? b!['total']);
-
-    // Timeline states
+    final rank = _rank(status);
+    // A stage is done if its rank <= current rank OR its timestamp exists
+    // OR the booking has rating / cash flags. This is what makes balls
+    // mark themselves automatically from client + nurse updates.
+    bool done(String norm) => _rank(norm) <= rank || _timeFor(norm) > 0;
     final hasPending = true;
-    final hasAccepted = _num(b!['acceptedAt']) > 0 || ['accepted', 'on_the_way', 'arrived', 'work_started', 'work_done', 'client_confirmed', 'cash_confirmed'].contains(status);
-    final hasOnWay = _num(b!['onTheWayAt']) > 0 || ['on_the_way', 'arrived', 'work_started', 'work_done', 'client_confirmed', 'cash_confirmed'].contains(status);
-    final hasArrived = _num(b!['arrivedAt']) > 0 || ['arrived', 'work_started', 'work_done', 'client_confirmed', 'cash_confirmed'].contains(status);
-    final hasWorkStarted = _num(b!['workStartedAt']) > 0 || ['work_started', 'work_done', 'client_confirmed', 'cash_confirmed'].contains(status);
-    final hasWorkDone = _num(b!['workDoneAt']) > 0 || ['work_done', 'client_confirmed', 'cash_confirmed'].contains(status);
-    final hasClientConfirmed = _num(b!['clientConfirmedAt']) > 0 || ['client_confirmed', 'cash_confirmed'].contains(status);
-    final hasCashConfirmed = _num(b!['cashConfirmedAt']) > 0 || status == 'cash_confirmed';
+    final hasAccepted = done('accepted');
+    final hasOnWay = done('on_the_way');
+    final hasArrived = done('arrived');
+    final hasWorkStarted = done('work_started');
+    final hasWorkDone = done('work_done');
+    final hasClientConfirmed = done('client_confirmed');
+    final hasCashConfirmed = done('cash_confirmed') || _num(b!['cash80ConfirmedAt']) > 0;
+    final hasRated = (b!['rated'] == true || b!['rating'] != null || _num(b!['ratedAt']) > 0) && hasCashConfirmed;
 
-    final isCurrentPending = status == 'pending' || status == '';
+    final isCurrentPending = status == 'pending';
     final isCurrentAccepted = status == 'accepted';
     final isCurrentOnWay = status == 'on_the_way';
     final isCurrentArrived = status == 'arrived';
@@ -150,6 +284,9 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
                     Text('Nurse: $nurseName'),
                     Text('Amount: $amount', style: const TextStyle(fontWeight: FontWeight.bold)),
                     Text('Status: $status'),
+                    Text('Live from: ${_liveSource.isEmpty ? 'waiting...' : _liveSource}', style: const TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold)),
+                    if ((b!['proximityMessage'] ?? '').toString().isNotEmpty) Text('${b!['proximityMessage']}', style: const TextStyle(color: Colors.blue, fontSize: 12)),
+                    if ((b!['arrivedBy'] ?? '') == 'system_auto') const Text('Arrived automatically - nurse reached home', style: TextStyle(color: Colors.green, fontSize: 12)),
                     Text('Booking ID: ${widget.bookingId}'),
                   ],
                 ),
@@ -161,13 +298,14 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
 
             // ===== TIMELINE =====
             _row('Pending', 'Booking created', _num(b!['createdAt']), hasPending, isCurrentPending),
-            _row('Accepted', 'Nurse accepted job', _num(b!['acceptedAt']), hasAccepted, isCurrentAccepted),
-            _row('On The Way', 'Nurse is on the way', _num(b!['onTheWayAt']), hasOnWay, isCurrentOnWay),
-            _row('Arrived', 'Nurse arrived', _num(b!['arrivedAt']), hasArrived, isCurrentArrived),
-            _row('Work Started', 'Work started', _num(b!['workStartedAt']), hasWorkStarted, isCurrentWorkStarted),
-            _row('Work Done', 'Work completed', _num(b!['workDoneAt']), hasWorkDone, isCurrentWorkDone),
-            _row('Client Confirmed', 'Client confirmed work', _num(b!['clientConfirmedAt']), hasClientConfirmed, false),
-            _row('Cash Confirmed', 'Cash payment confirmed', _num(b!['cashConfirmedAt']), hasCashConfirmed, false),
+            _row('Accepted', 'Nurse accepted job', _timeFor('accepted'), hasAccepted, isCurrentAccepted),
+            _row('On The Way', 'Nurse is on the way', _timeFor('on_the_way'), hasOnWay, isCurrentOnWay),
+            _row('Arrived', 'Nurse arrived', _timeFor('arrived'), hasArrived, isCurrentArrived),
+            _row('Work Started', 'Work started', _timeFor('work_started'), hasWorkStarted, isCurrentWorkStarted),
+            _row('Work Done', 'Work completed', _timeFor('work_done'), hasWorkDone, isCurrentWorkDone),
+            _row('Client Confirmed', 'Client confirmed work', _timeFor('client_confirmed'), hasClientConfirmed, status == 'client_confirmed'),
+            _row('Cash + Rating', 'Cash confirmed + client rated', _timeFor('cash_confirmed'), hasCashConfirmed, status == 'cash_confirmed'),
+            _row('Rated', 'Client rated nurse', _num(b!['ratedAt']), hasRated, hasRated),
 
             const SizedBox(height: 20),
 
