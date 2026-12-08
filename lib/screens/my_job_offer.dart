@@ -182,12 +182,39 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
     return 'GHS ${n.toStringAsFixed(0)}';
   }
 
+  // ---------- FIXED DRAWER ITEM - DARK PINK BOLD ON WHITE, NOT WHITISH ----------
+  Widget _drawerItem({required IconData icon, required String title, required VoidCallback onTap, bool isCurrent = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      child: Container(
+        decoration: BoxDecoration(
+          color: isCurrent ? const Color(0xFF880E4F) : Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFF880E4F).withOpacity(0.35), width: 1),
+        ),
+        child: ListTile(
+          leading: Icon(icon, color: isCurrent ? Colors.white : const Color(0xFF880E4F), size: 28),
+          title: Text(
+            title,
+            style: TextStyle(
+              color: isCurrent ? Colors.white : const Color(0xFF880E4F),
+              fontWeight: FontWeight.bold,
+              fontSize: 17,
+            ),
+          ),
+          trailing: Icon(Icons.arrow_forward_ios, color: isCurrent ? Colors.white : const Color(0xFF880E4F), size: 16),
+          onTap: onTap,
+        ),
+      ),
+    );
+  }
+
   // ---------- BUILD ----------
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       drawer: Drawer(
-        backgroundColor: const Color(0xFFFCE4EC),
+        backgroundColor: Colors.white,
         child: ListView(
           padding: EdgeInsets.zero,
           children: [
@@ -204,10 +231,31 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
                 ],
               ),
             ),
-            ListTile(leading: const Icon(Icons.home, color: Color(0xFF880E4F)), title: const Text('Home'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/home'); }),
-            ListTile(leading: const Icon(Icons.dashboard, color: Color(0xFF880E4F)), title: const Text('Nurse Dashboard'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-dashboard'); }),
-            ListTile(leading: const Icon(Icons.work, color: Color(0xFF880E4F)), title: const Text('My Job Offers'), onTap: () => Navigator.pop(context)),
-            ListTile(leading: const Icon(Icons.settings, color: Color(0xFF880E4F)), title: const Text('Nurse Settings'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-settings'); }),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 10, 16, 4),
+              child: Text('NURSE MENU', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 1)),
+            ),
+            _drawerItem(
+              icon: Icons.home,
+              title: 'Home',
+              onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/home'); },
+            ),
+            _drawerItem(
+              icon: Icons.dashboard,
+              title: 'Nurse Dashboard',
+              onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-dashboard'); },
+            ),
+            _drawerItem(
+              icon: Icons.work,
+              title: 'My Job Offers',
+              isCurrent: true,
+              onTap: () => Navigator.pop(context),
+            ),
+            _drawerItem(
+              icon: Icons.settings,
+              title: 'Nurse Settings',
+              onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-settings'); },
+            ),
           ],
         ),
       ),
