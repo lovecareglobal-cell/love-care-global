@@ -17,10 +17,10 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
   final List<StreamSubscription> _subs = [];
   bool _loading = true;
   String _nurseId = '';
-  final Set<String> _clientKeys = {};
-  bool _clientListening = false;
   int _lastTs = 0;
   String _liveSource = '';
+  List<Map<String, dynamic>> _allBookings = [];
+  String _diag = 'waiting...';
 
   @override
   void initState() {
@@ -39,17 +39,9 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
       if (m.isEmpty) return;
       final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
       final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
+      final cid = (m['clientId'] ?? m['clientUid'] ?? m['userId'] ?? '').toString();
+      if (cid.isNotEmpty) _listenClientMirror(cid);
       if (nid.isNotEmpty && _nurseId.isEmpty) { _nurseId = nid; _listenNurseMirrors(); }
-      // MY BOOKINGS saves privately at RTDB under client email-key / uid / phone.
-      // Resolve every client key from the first event, then listen to those private paths too.
-      for (final k in ['clientEmail', 'clientAuthEmail', 'clientId', 'clientUid', 'userId', 'clientPhone']) {
-        final v = (m[k] ?? '').toString().trim();
-        if (v.isEmpty) continue;
-        _clientKeys.add(v.toLowerCase());
-        _clientKeys.add(v.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_'));
-        _clientKeys.add(v);
-      }
-      _listenClientMirrors();
       if (!mounted) return;
       setState(() {
         // Newer event wins for status; other fields merge so nothing is lost
@@ -70,8 +62,47 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
     // NurseId is not known yet - resolve once, then listen to nurse mirrors
     db.ref('ceoBookings/${widget.bookingId}/nurseId').get().then((s) { if (s.exists) { _nurseId = s.value.toString(); _listenNurseMirrors(); } });
     db.ref('bookings/${widget.bookingId}/nurseId').get().then((s) { if (s.exists) { _nurseId = s.value.toString(); _listenNurseMirrors(); } });
+    // FALLBACK SCAN: if this exact ID is not at bookings/{id} or ceoBookings/{id}
+    // (e.g. it only exists under bookingsByNurse / bookingsByClient / job_offers),
+    // find it by scanning ceoBookings + bookings once, and list ALL bookings
+    // so the CEO screen is never blank.
+    Future<void> scanAll() async {
+      try {
+        for (final path in ['ceoBookings', 'bookings']) {
+          final s = await db.ref(path).get();
+          if (s.exists && s.value is Map) {
+            final List<Map<String, dynamic>> all = [];
+            (s.value as Map).forEach((k, v) {
+              if (v is Map) {
+                final m = asMap(v); m['bookingId'] = m['bookingId'] ?? k.toString(); m['_key'] = k.toString();
+                all.add(m);
+                if (k.toString() == widget.bookingId) apply(m, 'scan:$path');
+                if ((m['bookingId'] ?? '').toString() == widget.bookingId) apply(m, 'scan:$path');
+              }
+            });
+            if (mounted) setState(() { _allBookings = all; _diag = 'scanned $path: ${all.length} bookings'; });
+          }
+        }
+      } catch (e) { if (mounted) setState(() => _diag = 'scan failed: $e'); }
+    }
+    scanAll();
     // Safety: if nothing arrives in 8s, stop spinner - stream will still update later
     Future.delayed(const Duration(seconds: 8), () { if (mounted && _loading) setState(() => _loading = false); });
+  }
+
+  bool _clientListening = false;
+  void _listenClientMirror(String cid) {
+    if (_clientListening || cid.isEmpty) return;
+    _clientListening = true;
+    final db = FirebaseDatabase.instance;
+    Map<String, dynamic> asMap(dynamic v) { if (v is Map) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val))); return {}; }
+    void apply2(Map m, String src) {
+      if (m.isEmpty || !mounted) return;
+      final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
+      setState(() { if (ts >= _lastTs) _lastTs = ts; for (final e in m.entries) { final k = e.key.toString(); if (k == 'status' && ts < _lastTs) continue; _merged[k] = e.value; } _liveSource = src; _loading = false; });
+    }
+    _subs.add(db.ref('bookingsByClient/$cid/${widget.bookingId}').onValue.listen((e) => apply2(asMap(e.snapshot.value), 'bookingsByClient')));
+    _subs.add(db.ref('clientBookings/$cid/${widget.bookingId}').onValue.listen((e) => apply2(asMap(e.snapshot.value), 'clientBookings')));
   }
 
   bool _nurseListening = false;
@@ -83,14 +114,6 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
     Map<String, dynamic> asMap(dynamic v) { if (v is Map) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val))); return {}; }
     void apply(Map m, String src) {
       if (m.isEmpty || !mounted) return;
-      for (final k in ['clientEmail', 'clientAuthEmail', 'clientId', 'clientUid', 'userId', 'clientPhone']) {
-        final v = (m[k] ?? '').toString().trim();
-        if (v.isEmpty) continue;
-        _clientKeys.add(v.toLowerCase());
-        _clientKeys.add(v.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_'));
-        _clientKeys.add(v);
-      }
-      _listenClientMirrors();
       final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
       setState(() { if (ts >= _lastTs) _lastTs = ts; for (final e in m.entries) { final k = e.key.toString(); if (k == 'status' && ts < _lastTs) continue; _merged[k] = e.value; } _liveSource = src; _loading = false; });
     }
@@ -98,27 +121,6 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
     _subs.add(db.ref('nurseBookings/$_nurseId/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'nurseBookings')));
     _subs.add(fs.collection('bookingsByNurse').doc(_nurseId).collection('bookings').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore bookingsByNurse'); }));
     _subs.add(fs.collection('job_offers').doc(_nurseId).collection('offers').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore job_offers'); }));
-  }
-
-  void _listenClientMirrors() {
-    if (_clientListening || _clientKeys.isEmpty) return;
-    _clientListening = true;
-    final db = FirebaseDatabase.instance;
-    final fs = FirebaseFirestore.instance;
-    Map<String, dynamic> asMap(dynamic v) { if (v is Map) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val))); return {}; }
-    void apply(Map m, String src) {
-      if (m.isEmpty || !mounted) return;
-      final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
-      setState(() { if (ts >= _lastTs) _lastTs = ts; for (final e in m.entries) { final k = e.key.toString(); if (k == 'status' && ts < _lastTs) continue; _merged[k] = e.value; } _liveSource = src; _loading = false; });
-    }
-    for (final key in List<String>.from(_clientKeys)) {
-      if (key.isEmpty) continue;
-      // MY BOOKINGS private RTDB saves
-      _subs.add(db.ref('bookingsByClient/$key/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'RTDB bookingsByClient')));
-      _subs.add(db.ref('clientBookings/$key/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'RTDB clientBookings')));
-      // MY BOOKINGS private Firestore reads (fallback)
-      _subs.add(fs.collection('bookingsByClient').doc(key).collection('bookings').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore bookingsByClient'); }));
-    }
   }
 
   @override
@@ -187,10 +189,6 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
       try { await db.ref('bookingsByNurse/$_nurseId/${widget.bookingId}').update(update); } catch (_) {}
       try { await db.ref('nurseBookings/$_nurseId/${widget.bookingId}').update(update); } catch (_) {}
     }
-    for (final key in List<String>.from(_clientKeys)) {
-      try { await db.ref('bookingsByClient/$key/${widget.bookingId}').update(update); } catch (_) {}
-      try { await db.ref('clientBookings/$key/${widget.bookingId}').update(update); } catch (_) {}
-    }
     try { await FirebaseFirestore.instance.collection('bookings').doc(widget.bookingId).set(update, SetOptions(merge: true)); } catch (_) {}
     if (_nurseId.isNotEmpty) {
       try { await FirebaseFirestore.instance.collection('bookingsByNurse').doc(_nurseId).collection('bookings').doc(widget.bookingId).set(update, SetOptions(merge: true)); } catch (_) {}
@@ -229,12 +227,20 @@ class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return Scaffold(appBar: AppBar(title: const Text('Booking Progress')), body: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(height: 12), Text('Loading booking: ${widget.bookingId}'), Text(_diag, style: const TextStyle(fontSize: 12, color: Colors.grey))])) );
     }
     if (b == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('Booking Progress')),
-        body: const Center(child: Text('Booking not found')),
+        body: ListView(padding: const EdgeInsets.all(16), children: [
+          Text('No booking found with ID: ${widget.bookingId}', style: const TextStyle(fontWeight: FontWeight.bold)),
+          Text(_diag, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+          const SizedBox(height: 12),
+          const Text('Tap a booking below to open its progress:', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          if (_allBookings.isEmpty) const Text('No bookings at ceoBookings / bookings yet. Create a booking first, then open it from CEO Notifications.'),
+          ..._allBookings.map((m) => Card(child: ListTile(title: Text((m['nurseName'] ?? 'Nurse').toString()), subtitle: Text('ID: ${m['bookingId']} - Status: ${m['status'] ?? ''}'), onTap: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => CEOBookingProgressScreen(bookingId: (m['bookingId'] ?? m['_key']).toString())))))),
+        ]),
       );
     }
 
