@@ -453,7 +453,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       list.sort((a, b) => _asDouble(a['distance']).compareTo(_asDouble(b['distance'])));
       setState(() {
         onlineNurses = list;
-        _loadError = list.isEmpty ? 'No AVAILABLE nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
+        _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
         if (selectedNurseId != null && busyIds.contains(selectedNurseId)) { selectedNurseId = null; selectedNurseName = ''; selectedNursePhone = ''; }
         if (list.isNotEmpty && selectedNurseId == null) {
           selectedNurseId = list.first['uid']?.toString();
@@ -673,10 +673,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Select a nurse first')));
       return;
     }
-    try {
-      final busyCheck = await FirebaseDatabase.instance.ref('nurses/$selectedNurseId/isBusy').get();
-      if (busyCheck.exists && busyCheck.value == true) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('This nurse just took another booking - please pick another nurse.'))); await _loadNurses(); return; }
-    } catch (_) {}
     if (_clientNameCtrl.text.isEmpty || _clientPhoneCtrl.text.isEmpty || _patientNameCtrl.text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Fill client + patient details first')));
       return;
@@ -1037,7 +1033,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   }
 
   Widget _clockButton(String label, String value, VoidCallback onTap) {
-    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14), decoration: BoxDecoration(border: Border.all(color: Colors.white38), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.schedule, color: Colors.white70, size: 18), const SizedBox(width: 8), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)), Text(_formatTime(value), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16))]))]))));
+    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14), decoration: BoxDecoration(border: Border.all(color: Colors.white38), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.schedule, color: Colors.white70, size: 18), const SizedBox(width: 8), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)), Text(_formatTime(value), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16))]))])));
   }
 
   Widget _sectionTitle(String t) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)));
