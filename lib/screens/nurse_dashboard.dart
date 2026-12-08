@@ -53,6 +53,21 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   String _ownerSpecialty = 'Home Nursing';
   StreamSubscription<DatabaseEvent>? _ownerRatingSub;
 
+  // ===== ONLINE / OFFLINE =====
+  bool _isOnline = true;
+  bool _onlineSaving = false;
+
+  bool _asBool(dynamic v, bool fallback) {
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    if (v is String) {
+      final s = v.toLowerCase().trim();
+      if (['true', '1', 'online', 'available'].contains(s)) return true;
+      if (['false', '0', 'offline', 'busy'].contains(s)) return false;
+    }
+    return fallback;
+  }
+
   // ===== HIDE / SHOW CARDS - MANUAL + AUTO =====
   bool _hideCardsManual = false;
   bool _showDetailsInNav = false;
@@ -116,6 +131,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
           _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0);
           _ownerRatingCount = _num(m['ratingCount'] ?? 0);
           _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? 'Home Nursing').toString();
+          _isOnline = _asBool(m['online'] ?? m['isOnline'] ?? m['is_online'], _isOnline);
+          if ((m['availability'] ?? '').toString().toLowerCase() == 'offline') _isOnline = false;
         });
       }
     } catch (_) {}
@@ -145,6 +162,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         if ((m['photo'] ?? m['photoURL'] ?? m['photoUrl'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL'] ?? m['photoUrl']).toString();
         if ((m['name'] ?? m['fullName'] ?? '').toString().isNotEmpty) ownerName = (m['name'] ?? m['fullName']).toString();
         _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? _ownerSpecialty).toString();
+        _isOnline = _asBool(m['online'] ?? m['isOnline'] ?? m['is_online'], _isOnline);
+        if ((m['availability'] ?? '').toString().toLowerCase() == 'offline') _isOnline = false;
       });
     });
   }
@@ -280,6 +299,24 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _offers.sort((a, b) => _time(b).compareTo(_time(a)));
     if (_monitoringBooking != null) { final mid = _id(_monitoringBooking!); final found = _offers.where((e) => _id(e) == mid); if (found.isNotEmpty) _monitoringBooking = Map<String, dynamic>.from(found.first); }
     if (mounted) setState(() {});
+  }
+
+  Future<void> _toggleOnline(bool value) async {
+    if (_onlineSaving || ownerUid.isEmpty) return;
+    if (!value && _activeBookingForMap != null) { _toast('You have an active booking - finish it before going Offline'); return; }
+    final prev = _isOnline;
+    setState(() { _isOnline = value; _onlineSaving = true; });
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final data = {'online': value, 'isOnline': value, 'is_online': value, 'availability': value ? 'Available' : 'Offline', 'onlineUpdatedAt': now, if (value) 'lastOnlineAt': now, if (!value) 'lastOfflineAt': now};
+    try {
+      await FirebaseDatabase.instance.ref('nurses/$ownerUid').update(data);
+      await FirebaseFirestore.instance.collection('nurses').doc(ownerUid).set(data, SetOptions(merge: true));
+      _toast(value ? 'You are ONLINE - clients can see you' : 'You are OFFLINE - clients cannot see you');
+    } catch (_) {
+      if (mounted) setState(() => _isOnline = prev);
+      _toast('Could not change status - try again');
+    }
+    if (mounted) setState(() => _onlineSaving = false);
   }
 
   void _openMenu() { _scaffoldKey.currentState?.openDrawer(); }
@@ -539,11 +576,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
             Stack(clipBehavior: Clip.none, children: [CircleAvatar(radius: 30, backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null, child: ownerPhoto.isEmpty ? const Icon(Icons.person, color: Colors.white, size: 30) : null), Positioned(bottom: -6, left: 0, right: 0, child: Center(child: Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), decoration: BoxDecoration(color: Colors.amber, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white, width: 1)), child: Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.star, color: Colors.white, size: 12), const SizedBox(width: 2), Text(_ownerRating > 0 ? _ownerRating.toStringAsFixed(1) : '—', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12))]))))]),
             const SizedBox(width: 12),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)), Text(_ownerSpecialty, style: const TextStyle(color: Colors.white70, fontSize: 12)), const SizedBox(height: 4), Text(_ownerRating > 0 ? '⭐ ${_ownerRating.toStringAsFixed(1)} average from ${_ownerRatingCount.toInt()} client(s)' : 'No rating yet - clients go rate you after work', style: const TextStyle(color: Colors.white, fontSize: 12))])),
-            Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.green, borderRadius: BorderRadius.circular(10)), child: const Text('LIVE', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))),
+            Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: _isOnline ? Colors.green : Colors.grey, borderRadius: BorderRadius.circular(10)), child: Text(_isOnline ? 'ONLINE' : 'OFFLINE', style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))),
           ])),
           const SizedBox(height: 8),
           // ===== MANUAL HIDE BUTTON - ALWAYS VISIBLE =====
           SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => setState(() { _hideCardsManual = true; _showDetailsInNav = false; }), style: ElevatedButton.styleFrom(backgroundColor: Colors.blue), child: const Text('👁 Hide - Clear Map', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
+          const SizedBox(height: 8),
+          Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), decoration: BoxDecoration(color: _isOnline ? Colors.green : Colors.black.withOpacity(0.7), borderRadius: BorderRadius.circular(12)), child: Row(children: [Icon(_isOnline ? Icons.wifi : Icons.wifi_off, color: Colors.white), const SizedBox(width: 8), Expanded(child: Text(_isOnline ? 'ONLINE - Visible to clients' : 'OFFLINE - Hidden from clients', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), Switch(value: _isOnline, activeColor: Colors.white, activeTrackColor: Colors.green.shade800, inactiveThumbColor: Colors.white, onChanged: _onlineSaving ? null : _toggleOnline)])),
           if (isNavigating) Padding(padding: const EdgeInsets.only(top: 6), child: SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => setState(() => _showDetailsInNav = false), style: ElevatedButton.styleFrom(backgroundColor: Colors.black54), child: const Text('Hide Details - Back to Clear Map', style: TextStyle(color: Colors.white))))),
           const SizedBox(height: 8),
           Row(children: [Expanded(child: _topCard('$pending', 'Pending', Colors.orange)), const SizedBox(width: 8), Expanded(child: _topCard('$active', 'Active', Colors.green)), const SizedBox(width: 8), Expanded(child: _topCard('$completed', 'Completed', Colors.blue))]),
