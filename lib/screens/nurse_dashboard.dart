@@ -183,7 +183,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   void _onNursePos(Position pos) {
     if (!mounted) return;
     setState(() { _nurseLat = pos.latitude; _nurseLng = pos.longitude; });
-    if (_isOnline) _publishOnlinePresence();
     _updateMapMarkers();
     if (!_mapMovedToNurse && _mapController != null && _nurseLat != null) {
       _mapMovedToNurse = true;
@@ -302,18 +301,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _publishOnlinePresence() async {
-    if (ownerUid.isEmpty || !_isOnline) return;
-    if (_nurseLat == null || _nurseLng == null) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final data = {'online': true, 'isOnline': true, 'is_online': true, 'availability': 'Available', 'lat': _nurseLat, 'lng': _nurseLng, 'latitude': _nurseLat, 'longitude': _nurseLng, 'lastLocationAt': now, 'onlineUpdatedAt': now, 'name': ownerName, 'photo': ownerPhoto, 'phone': ownerPhone, 'specialty': _ownerSpecialty, 'ratingAvg': _ownerRating, 'rating': _ownerRating, 'ratingCount': _ownerRatingCount};
-    try {
-      await FirebaseDatabase.instance.ref('nurses/$ownerUid').update(data);
-      await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').set(data);
-      await FirebaseFirestore.instance.collection('nurses').doc(ownerUid).set(data, SetOptions(merge: true));
-    } catch (_) {}
-  }
-
   Future<void> _toggleOnline(bool value) async {
     if (_onlineSaving || ownerUid.isEmpty) return;
     if (!value && _activeBookingForMap != null) { _toast('You have an active booking - finish it before going Offline'); return; }
@@ -324,11 +311,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     try {
       await FirebaseDatabase.instance.ref('nurses/$ownerUid').update(data);
       await FirebaseFirestore.instance.collection('nurses').doc(ownerUid).set(data, SetOptions(merge: true));
-      if (value) {
-        await _publishOnlinePresence();
-      } else {
-        await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').remove().catchError((_) {});
-      }
       _toast(value ? 'You are ONLINE - clients can see you' : 'You are OFFLINE - clients cannot see you');
     } catch (_) {
       if (mounted) setState(() => _isOnline = prev);
@@ -577,7 +559,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       drawer: Drawer(backgroundColor: darkBg, child: ListView(children: [
         DrawerHeader(decoration: BoxDecoration(color: darkPink), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.person, color: Colors.white, size: 40), const SizedBox(height: 8), Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), Text(ownerPhone, style: const TextStyle(color: Colors.white70))])),
         ListTile(leading: const Icon(Icons.home, color: Colors.white), title: const Text('Nurse Dashboard', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _toast('You are on Dashboard'); }),
-        ListTile(leading: const Icon(Icons.work, color: Colors.white), title: const Text('My Job Offers', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/my-job-offer', 'My Job Offers')),
         ListTile(leading: const Icon(Icons.settings, color: Colors.white), title: const Text('Nurse Settings', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/nurse-settings', 'Nurse Settings')),
         ListTile(leading: const Icon(Icons.sos, color: Colors.red), title: const Text('SOS', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/sos', 'SOS')),
         ListTile(leading: const Icon(Icons.chat, color: Colors.white), title: const Text('Nurse Group Chat', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/nurse-group-chat', 'Nurse Group Chat')),
@@ -620,7 +601,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
           Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(10)))),
           if (hideCards && !_showDetailsInNav) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Row(children: [Expanded(child: Text(isNavigating ? 'Active booking: ${activeBooking!['patientName'] ?? activeBooking['clientName'] ?? ''} - ${_normStatus(activeBooking!)}' : 'Cards hidden - Map is clear', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), TextButton(onPressed: () => setState(() { _hideCardsManual = false; _showDetailsInNav = true; }), child: const Text('Show Booking Card', style: TextStyle(color: Colors.yellow)))])),
           const SizedBox(height: 6),
-          SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _seeJobOffers, style: ElevatedButton.styleFrom(backgroundColor: yellowBtn, padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))), child: const Text('See My Job Offers', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 16)))),
           const SizedBox(height: 12),
           Container(padding: const EdgeInsets.all(4), decoration: BoxDecoration(color: Colors.white.withOpacity(0.15), borderRadius: BorderRadius.circular(10)), child: Row(children: [Expanded(child: _tabBtn('My Bookings (${myBookings.length})', _tab == 'My Bookings', () => _onTabChanged('My Bookings'))), Expanded(child: _tabBtn('History (${history.length})', _tab == 'History', () => _onTabChanged('History')))])),
           const SizedBox(height: 12),
