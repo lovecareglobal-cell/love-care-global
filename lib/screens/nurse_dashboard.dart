@@ -9,7 +9,8 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// Nurse Dashboard - FULL FILE
+/// Nurse Dashboard - FULL FILE - PATCHED
+/// PATCHED ONLY: CEO CENTRAL EVIDENCE BRIDGE - AUTO, NO MANUAL PRESS
 /// MENU: my_job_offer / nurse_settings / sos / nurse_group_chat / sound_settings / nurse_complaint
 /// MAP: Whole space = Google Live Map. Cards AUTO-HIDE when booking ACTIVE, + MANUAL HIDE button always.
 /// TOP: Owner photo + name + specialty + AVERAGE STAR FROM CLIENTS attached to photo, LIVE.
@@ -19,6 +20,7 @@ import 'package:url_launcher/url_launcher.dart';
 /// AUTO ARRIVAL: 100m -> auto Arrived green
 /// AUTO START WORK: stays 2 mins after Arrived -> auto Start Work + Timer
 /// UBER JOURNEY: 5km / 2km / 1km / 500m / 200m / Arrived
+/// CEO BRIDGE: _syncCeoCentral + _logCeoEvidence + nurse_locations GPS - CEO Progress auto-marks itself
 
 class NurseDashboardScreen extends StatefulWidget {
   const NurseDashboardScreen({super.key});
@@ -183,6 +185,9 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   void _onNursePos(Position pos) {
     if (!mounted) return;
     setState(() { _nurseLat = pos.latitude; _nurseLng = pos.longitude; });
+    // ===== PATCHED: AUTO GPS EVIDENCE for CEO - same booking ID, every 10m move =====
+    final activeGps = _activeBookingForMap;
+    if (activeGps != null) { final bidGps = _id(activeGps); FirebaseDatabase.instance.ref('nurse_locations/$bidGps').set({'lat': pos.latitude, 'lng': pos.longitude, 'nurseName': ownerName, 'updatedAt': DateTime.now().millisecondsSinceEpoch}).catchError((_) {}); }
     _updateMapMarkers();
     if (!_mapMovedToNurse && _mapController != null && _nurseLat != null) {
       _mapMovedToNurse = true;
@@ -261,8 +266,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (mounted) setState(() => _loading = false);
     _updateMapMarkers();
   }
-
-  Future<void> _getAllIdentities() async {
+    Future<void> _getAllIdentities() async {
     final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
     if (uid.isNotEmpty) ownerUid = uid;
     final myKeys = _myKeys;
@@ -431,8 +435,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     try { final fs = FirebaseFirestore.instance; final id = _id(o); await fs.collection('bookingsByNurse').doc(ownerUid).collection('bookings').doc(id).set(payload, SetOptions(merge: true)); await fs.collection('job_offers').doc(ownerUid).collection('offers').doc(id).set(payload, SetOptions(merge: true)); final emailKey = _clientEmailKey(o); if (emailKey.isNotEmpty) await fs.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(id).set(payload, SetOptions(merge: true)); await fs.collection('ceoBookings').doc(id).set(payload, SetOptions(merge: true)); } catch (_) {}
     try { final db = FirebaseDatabase.instance; final id = _id(o); await db.ref('bookingsByNurse/$ownerUid/$id').update(payload); final emailKey = _clientEmailKey(o); if (emailKey.isNotEmpty) await db.ref('bookingsByClient/$emailKey/$id').update(payload); await db.ref('ceoBookings/$id').update(payload); await db.ref('ceoNotifications/$id').update({'bookingId': id, 'type': 'journey_update', 'status': _normStatus(o), 'message': 'Journey: $message - $eta', 'seen': false, 'updatedAt': now}); } catch (_) {}
   }
-
-  Future<void> _autoMarkArrived(Map o, double distance) async {
+    Future<void> _autoMarkArrived(Map o, double distance) async {
     if (_arrivalAlreadyMarked) return; _arrivalAlreadyMarked = true; _arrivedAtTime = DateTime.now(); final now = DateTime.now().millisecondsSinceEpoch;
     await _updateStatus(o, 'arrived', extra: {'arrivedAt': now, 'arrivedBy': 'system_auto', 'arrivedAuto': true, 'arrivalDistanceMeters': distance, 'arrivalNote': 'System marked Arrived - Nurse reached client home within ${distance.toStringAsFixed(0)}m', 'proximityStage': 'arrived', 'proximityMessage': 'Nurse has arrived', 'proximityEta': 'Your nurse is at your home now', 'journeyUpdate': 'Nurse has arrived - Your nurse is at your home now'});
     _toast('System: You don reach client home - Arrived marked green automatically');
@@ -448,6 +451,23 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (bookingId.isEmpty) return;
     try { await FirebaseFirestore.instance.collection('ceoBookings').doc(bookingId).set(payload, SetOptions(merge: true)); await FirebaseFirestore.instance.collection('ceoNotifications').doc(bookingId).set({'bookingId': bookingId, 'type': 'booking_update', 'status': payload['status'], 'seen': false, 'updatedAt': DateTime.now().millisecondsSinceEpoch}, SetOptions(merge: true)); } catch (_) {}
     try { await FirebaseDatabase.instance.ref('ceoBookings/$bookingId').update(payload); await FirebaseDatabase.instance.ref('ceoNotifications/$bookingId').update({'bookingId': bookingId, 'type': 'booking_update', 'status': payload['status'], 'message': 'Booking $bookingId -> ${payload['status']}', 'seen': false, 'updatedAt': DateTime.now().millisecondsSinceEpoch}); } catch (_) {}
+  }
+
+  // ===== PATCHED: CEO CENTRAL EVIDENCE BRIDGE - AUTO, NO MANUAL PRESS =====
+  Future<void> _logCeoEvidence(String bookingId, String action, String by, {String proof = ''}) async {
+    if (bookingId.isEmpty) return;
+    try {
+      await FirebaseDatabase.instance.ref('booking_events/$bookingId').push().set({'action': action, 'by': by, 'proof': proof, 'createdAt': DateTime.now().millisecondsSinceEpoch});
+    } catch (_) {}
+  }
+
+  Future<void> _syncCeoCentral(Map o, String bookingId, Map<String, dynamic> payload, {String action = ''}) async {
+    if (bookingId.isEmpty) return;
+    try {
+      await FirebaseDatabase.instance.ref('bookings/$bookingId').update(payload);
+      await FirebaseDatabase.instance.ref('bookings/$bookingId').update({'bookingId': bookingId, 'clientName': o['clientName'] ?? o['patientName'] ?? '', 'nurseName': ownerName, 'nursePhone': ownerPhone, 'service': o['service'] ?? o['serviceType'] ?? '', 'amount': o['nurseCash'] ?? o['total'] ?? o['amount'] ?? 0, 'address': o['patientLocation'] ?? o['location'] ?? '', 'clientLat': o['patientLat'] ?? o['patientLatitude'], 'clientLng': o['patientLng'] ?? o['patientLongitude']});
+    } catch (_) {}
+    if (action.isNotEmpty) await _logCeoEvidence(bookingId, action, 'Nurse - $ownerName', proof: 'Auto from Nurse Dashboard - status: ${payload['status']}');
   }
 
   Future<void> _syncToClient(Map o, String bookingId, Map<String, dynamic> payload) async {
@@ -466,6 +486,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (idx >= 0) { setState(() { _offers[idx]['status'] = newStatus; if (extra != null) _offers[idx].addAll(extra); }); }
     try { final fs = FirebaseFirestore.instance; await fs.collection('bookingsByNurse').doc(nurseId).collection('bookings').doc(id).set(payload, SetOptions(merge: true)); await fs.collection('job_offers').doc(nurseId).collection('offers').doc(id).set(payload, SetOptions(merge: true)); await fs.collection('nurseBookings').doc(nurseId).collection('bookings').doc(id).set(payload, SetOptions(merge: true)); } catch (_) {}
     await _syncToClient(o, id, payload); await _syncToCEO(id, payload);
+    // ===== PATCHED: CEO CENTRAL BRIDGE - 1 line =====
+    await _syncCeoCentral(o, id, payload, action: 'AUTO: Status -> $newStatus');
     try { final db = FirebaseDatabase.instance; await db.ref('bookingsByNurse/$nurseId/$id').update(payload); await db.ref('nurseBookings/$nurseId/$id').update(payload); for (final k in _myKeys) { if (k != nurseId) { try { await db.ref('bookingsByNurse/$k/$id').update(payload); } catch (_) {} try { await db.ref('nurseBookings/$k/$id').update(payload); } catch (_) {} } } } catch (_) {}
     await _loadAll();
   }
@@ -532,8 +554,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   }
 
   Widget _timelineDot(bool done) { return Container(width: 26, height: 26, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : Colors.transparent, border: Border.all(color: Colors.white, width: 2)), child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : null); }
-
-  @override
+    @override
   Widget build(BuildContext context) {
     final pending = _offers.where((e) => _normStatus(e) == 'pending').length;
     final active = _offers.where((e) => ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed', 'cancel_requested', 'cancel_pending_ceo'].contains(_normStatus(e))).length;
@@ -578,7 +599,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
             Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: _isOnline ? Colors.green : Colors.grey, borderRadius: BorderRadius.circular(10)), child: Text(_isOnline ? 'ONLINE' : 'OFFLINE', style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))),
           ])),
           const SizedBox(height: 8),
-          // ===== MANUAL HIDE BUTTON - ALWAYS VISIBLE =====
           SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => setState(() { _hideCardsManual = true; _showDetailsInNav = false; }), style: ElevatedButton.styleFrom(backgroundColor: Colors.blue), child: const Text('👁 Hide - Clear Map', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
           const SizedBox(height: 8),
           Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), decoration: BoxDecoration(color: _isOnline ? Colors.green : Colors.black.withOpacity(0.7), borderRadius: BorderRadius.circular(12)), child: Row(children: [Icon(_isOnline ? Icons.wifi : Icons.wifi_off, color: Colors.white), const SizedBox(width: 8), Expanded(child: Text(_isOnline ? 'ONLINE - Visible to clients' : 'OFFLINE - Hidden from clients', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), Switch(value: _isOnline, activeColor: Colors.white, activeTrackColor: Colors.green.shade800, inactiveThumbColor: Colors.white, onChanged: _onlineSaving ? null : _toggleOnline)])),
