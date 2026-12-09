@@ -210,7 +210,7 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
       _didOpenBookingId = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: found, displayId: _displayId(found))));
+        Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: Map<String, dynamic>.from(found), displayId: _displayId(found))));
       });
     }
   }
@@ -359,7 +359,7 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
         child: Column(
           children: [
             ListTile(
-              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: b, displayId: _displayId(b)))),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: Map<String, dynamic>.from(b), displayId: _displayId(b)))),
               leading: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF880E4F), borderRadius: BorderRadius.circular(10)), child: const Icon(Icons.receipt_long, color: Colors.white)),
               title: Text(_displayId(b), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Color(0xFF880E4F))),
               subtitle: Column(
@@ -396,7 +396,7 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
               child: Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton.icon(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: b, displayId: _displayId(b)))), icon: const Icon(Icons.visibility, size: 18, color: Color(0xFF880E4F)), label: const Text('Open Trace', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Color(0xFF880E4F)))),
+                    child: OutlinedButton.icon(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: Map<String, dynamic>.from(b), displayId: _displayId(b)))), icon: const Icon(Icons.visibility, size: 18, color: Color(0xFF880E4F)), label: const Text('Open Trace', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Color(0xFF880E4F)))),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
