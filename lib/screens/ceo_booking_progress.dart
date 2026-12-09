@@ -1,409 +1,418 @@
-import 'dart:async';
+import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 
-class CEOBookingProgressScreen extends StatefulWidget {
-  final String bookingId;
-  const CEOBookingProgressScreen({super.key, required this.bookingId});
+/// CEO Booking Progress - AUTO / LIVELY / EVIDENCE VERSION
+/// NO manual "Mark as..." buttons. System watches Firebase + GPS + Chat + Cash + Ratings
+/// and marks itself. Every auto-mark is logged with time for CEO trace.
+/// Delete still dey under each booking ID.
 
+class CeoBookingProgressScreen extends StatefulWidget {
+  const CeoBookingProgressScreen({super.key});
   @override
-  State<CEOBookingProgressScreen> createState() => _CEOBookingProgressScreenState();
+  State<CeoBookingProgressScreen> createState() => _CeoBookingProgressScreenState();
 }
 
-class _CEOBookingProgressScreenState extends State<CEOBookingProgressScreen> {
-  Map<String, dynamic> _merged = {};
-  Map<String, dynamic>? get b => _merged.isEmpty ? null : _merged;
-  final List<StreamSubscription> _subs = [];
+class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
+  List<Map<String, dynamic>> _bookings = [];
   bool _loading = true;
-  String _nurseId = '';
-  final Set<String> _clientKeys = {};
-  bool _clientListening = false;
-  int _lastTs = 0;
-  String _liveSource = '';
+  String _filter = 'all';
+  String _search = '';
+
+  @override
+  void initState() { super.initState(); _listenAllBookings(); }
+
+  String _displayId(Map b) {
+    if (b['bookingId'] != null && b['bookingId'].toString().isNotEmpty) return b['bookingId'].toString();
+    final raw = (b['id'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), '');
+    if (raw.length >= 7) return 'bk${raw.substring(raw.length - 7)}';
+    if (raw.isNotEmpty) return 'bk$raw';
+    return 'bk0000000';
+  }
+
+  // LIVELY: onValue, not get() once. Any change for any booking -> list updates instantly.
+  void _listenAllBookings() {
+    FirebaseDatabase.instance.ref('bookings').onValue.listen((e) {
+      final v = e.snapshot.value;
+      final List<Map<String, dynamic>> list = [];
+      if (v is Map) {
+        v.forEach((k, val) {
+          if (val is Map) {
+            final item = Map<String, dynamic>.from(val);
+            item['id'] = k;
+            item['bookingId'] = item['bookingId'] ?? _displayId(item);
+            list.add(item);
+          }
+        });
+      }
+      list.sort((a, b) => (b['createdAt'] ?? 0).toString().compareTo((a['createdAt'] ?? 0).toString()));
+      if (mounted) setState(() { _bookings = list; _loading = false; });
+    });
+  }
+
+  Future<void> _deleteBooking(Map b) async {
+    final displayId = _displayId(b);
+    final realId = (b['id'] ?? '').toString();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text('Delete $displayId ?', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+        content: Text('Delete PERMANENTLY:\n• Main Booking - $displayId\n• ALL chats\n• ALL trace log\n• Cash & Ratings\n\nNo undo. Continue?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Yes, Delete All', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    await FirebaseDatabase.instance.ref('bookings/$realId').remove();
+    await FirebaseDatabase.instance.ref('booking_messages/$realId').remove();
+    await FirebaseDatabase.instance.ref('booking_events/$realId').remove();
+    await FirebaseDatabase.instance.ref('booking_ratings/$realId').remove().catchError((_) {});
+    await FirebaseDatabase.instance.ref('nurse_locations/$realId').remove().catchError((_) {});
+    try { await FirebaseFirestore.instance.collection('bookings').doc(realId).delete(); } catch (_) {}
+    if (mounted) { setState(() => _bookings.removeWhere((x) => x['id'] == realId)); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$displayId deleted with all chats'))); }
+  }
+
+  List<Map<String, dynamic>> get _filtered {
+    var list = _bookings;
+    if (_filter != 'all') list = list.where((b) => _autoStatus(b) == _filter).toList();
+    if (_search.trim().isNotEmpty) {
+      final q = _search.toLowerCase();
+      list = list.where((b) => _displayId(b).toLowerCase().contains(q) || (b['clientName'] ?? '').toString().toLowerCase().contains(q) || (b['nurseName'] ?? '').toString().toLowerCase().contains(q)).toList();
+    }
+    return list;
+  }
+
+  // AUTO STATUS - derived from REAL evidence, not manual button
+  String _autoStatus(Map b) {
+    if (b['clientRating'] != null && b['nurseRating'] != null) return 'rated';
+    if (b['clientRating'] != null || b['nurseRating'] != null) return 'rated';
+    if (b['cashConfirmed'] == true) return 'cash_paid';
+    if (b['workDoneAt'] != null) return 'work_done';
+    if (b['workStartedAt'] != null) return 'work_started';
+    if (b['arrivedAt'] != null) return 'arrived';
+    if (b['onTheWayAt'] != null) return 'on_the_way';
+    if (b['acceptedAt'] != null) return 'accepted';
+    return (b['status'] ?? 'pending').toString();
+  }
+
+  Color _statusColor(String s) {
+    switch (s) {
+      case 'pending': return Colors.orange;
+      case 'accepted': case 'on_the_way': case 'arrived': case 'work_started': return Colors.blue;
+      case 'work_done': case 'cash_paid': case 'rated': case 'client_confirmed': return Colors.green;
+      case 'rejected': case 'cancelled': case 'disputed': return Colors.red;
+      default: return Colors.grey;
+    }
+  }
+
+  String _money(dynamic v) { if (v == null) return 'GHS 0'; final n = v is num ? v : num.tryParse(v.toString()) ?? 0; return 'GHS ${n.toStringAsFixed(0)}'; }
+  String _date(dynamic ms) { if (ms == null) return ''; final n = ms is num ? ms.toInt() : int.tryParse(ms.toString()) ?? 0; if (n <= 0) return ''; final d = DateTime.fromMillisecondsSinceEpoch(n); return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}'; }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: const Text('CEO - Booking Progress (AUTO)', style: TextStyle(fontWeight: FontWeight.bold))),
+      body: Column(
+        children: [
+          const Padding(padding: EdgeInsets.fromLTRB(12, 12, 12, 4), child: Row(children: [Icon(Icons.circle, color: Colors.green, size: 12), SizedBox(width: 6), Text('LIVE - Auto-marking from real events', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold))])),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: TextField(onChanged: (v) => setState(() => _search = v), decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search bk3567543, client, nurse', border: OutlineInputBorder())),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(children: [for (final f in ['all', 'pending', 'accepted', 'on_the_way', 'arrived', 'work_started', 'work_done', 'cash_paid', 'rated', 'disputed']) Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(label: Text(f.replaceAll('_', ' ').toUpperCase()), selected: _filter == f, onSelected: (_) => setState(() => _filter = f)))]),
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: _loading ? const Center(child: CircularProgressIndicator()) : _filtered.isEmpty ? const Center(child: Text('No bookings found')) : ListView.builder(
+              padding: const EdgeInsets.all(12),
+              itemCount: _filtered.length,
+              itemBuilder: (ctx, i) {
+                final b = _filtered[i];
+                final status = _autoStatus(b);
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Column(
+                      children: [
+                        ListTile(
+                          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: b, displayId: _displayId(b)))),
+                          leading: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF880E4F), borderRadius: BorderRadius.circular(10)), child: const Icon(Icons.receipt_long, color: Colors.white)),
+                          title: Text(_displayId(b), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Color(0xFF880E4F))),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SizedBox(height: 3),
+                              Text('Client: ${b['clientName'] ?? 'Client'}  •  Nurse: ${b['nurseName'] ?? 'Nurse'}'),
+                              Text('Service: ${b['service'] ?? b['serviceType'] ?? 'Service'}  •  ${_money(b['amount'] ?? b['price'])}'),
+                              Text('Date: ${_date(b['createdAt'])}'),
+                              const SizedBox(height: 4),
+                              Row(children: [
+                                Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), decoration: BoxDecoration(color: _statusColor(status), borderRadius: BorderRadius.circular(8)), child: Text('AUTO: ${status.toUpperCase().replaceAll('_', ' ')}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold))),
+                                const SizedBox(width: 6),
+                                if (b['cashConfirmed'] == true) const Text('💵 Cash Paid', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold, fontSize: 12)),
+                                if (b['clientRating'] != null || b['nurseRating'] != null) const Text('  ⭐ Rated', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12)),
+                              ]),
+                            ],
+                          ),
+                          trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                          child: Row(children: [
+                            Expanded(child: OutlinedButton.icon(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: b, displayId: _displayId(b)))), icon: const Icon(Icons.visibility, size: 18, color: Color(0xFF880E4F)), label: const Text('Open Trace', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Color(0xFF880E4F))))),
+                            const SizedBox(width: 10),
+                            Expanded(child: ElevatedButton.icon(onPressed: () => _deleteBooking(b), icon: const Icon(Icons.delete_forever, size: 18, color: Colors.white), label: const Text('Delete Booking', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.red))),
+                          ]),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// =====================================================================
+// DETAIL - AUTO WATCHER
+// =====================================================================
+class _BookingTraceDetail extends StatefulWidget {
+  final Map<String, dynamic> booking;
+  final String displayId;
+  const _BookingTraceDetail({required this.booking, required this.displayId});
+  @override
+  State<_BookingTraceDetail> createState() => _BookingTraceDetailState();
+}
+
+class _BookingTraceDetailState extends State<_BookingTraceDetail> {
+  Map<String, dynamic> _b = {};
+  List<Map<String, dynamic>> _messages = [];
+  List<Map<String, dynamic>> _events = [];
+  Map<String, dynamic>? _nurseLoc;
+  String _lastAutoStatus = '';
+  final TextEditingController _msgCtrl = TextEditingController();
+  String get _id => (_b['id'] ?? widget.booking['id']).toString();
+
+  final List<Map<String, String>> _steps = [
+    {'key': 'pending', 'label': 'Pending'},
+    {'key': 'accepted', 'label': 'Accepted'},
+    {'key': 'on_the_way', 'label': 'On The Way'},
+    {'key': 'arrived', 'label': 'Arrived'},
+    {'key': 'work_started', 'label': 'Work Started'},
+    {'key': 'work_done', 'label': 'Work Done'},
+    {'key': 'cash_paid', 'label': 'Cash Paid'},
+    {'key': 'rated', 'label': 'Rated (Both Sides)'},
+  ];
 
   @override
   void initState() {
     super.initState();
-    _listenAll();
-  }
-
-  // ROOT CAUSE FIX: client/nurse never write to bookings/{id} after creation.
-  // They write to ceoBookings, bookingsByNurse, bookingsByClient, Firestore
-  // bookingsByNurse/job_offers/bookings. So CEO must listen to ALL of them
-  // and merge by newest updatedAt, otherwise the balls never move.
-  void _listenAll() {
-    final db = FirebaseDatabase.instance;
-    final fs = FirebaseFirestore.instance;
-    void apply(Map m, String src) {
-      if (m.isEmpty) return;
-      final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
-      final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
-      if (nid.isNotEmpty && _nurseId.isEmpty) { _nurseId = nid; _listenNurseMirrors(); }
-      // MY BOOKINGS saves privately at RTDB under client email-key / uid / phone.
-      // Resolve every client key from the first event, then listen to those private paths too.
-      for (final k in ['clientEmail', 'clientAuthEmail', 'clientId', 'clientUid', 'userId', 'clientPhone']) {
-        final v = (m[k] ?? '').toString().trim();
-        if (v.isEmpty) continue;
-        _clientKeys.add(v.toLowerCase());
-        _clientKeys.add(v.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_'));
-        _clientKeys.add(v);
-      }
-      _listenClientMirrors();
-      if (!mounted) return;
-      setState(() {
-        // Newer event wins for status; other fields merge so nothing is lost
-        if (ts >= _lastTs) { _lastTs = ts; _liveSource = src; }
-        for (final e in m.entries) {
-          final k = e.key.toString();
-          if (k == 'status' && ts < _lastTs) continue;
-          _merged[k] = e.value;
-        }
-        _loading = false;
-      });
-    }
-    Map<String, dynamic> asMap(dynamic v) { if (v is Map) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val))); return {}; }
-    _subs.add(db.ref('bookings/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'bookings')));
-    _subs.add(db.ref('ceoBookings/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'ceoBookings')));
-    _subs.add(db.ref('ceoNotifications/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'ceoNotifications')));
-    _subs.add(fs.collection('bookings').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore bookings'); }));
-    // NurseId is not known yet - resolve once, then listen to nurse mirrors
-    db.ref('ceoBookings/${widget.bookingId}/nurseId').get().then((s) { if (s.exists) { _nurseId = s.value.toString(); _listenNurseMirrors(); } });
-    db.ref('bookings/${widget.bookingId}/nurseId').get().then((s) { if (s.exists) { _nurseId = s.value.toString(); _listenNurseMirrors(); } });
-    // Safety: if nothing arrives in 8s, stop spinner - stream will still update later
-    Future.delayed(const Duration(seconds: 8), () { if (mounted && _loading) setState(() => _loading = false); });
-  }
-
-  bool _nurseListening = false;
-  void _listenNurseMirrors() {
-    if (_nurseListening || _nurseId.isEmpty) return;
-    _nurseListening = true;
-    final db = FirebaseDatabase.instance;
-    final fs = FirebaseFirestore.instance;
-    Map<String, dynamic> asMap(dynamic v) { if (v is Map) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val))); return {}; }
-    void apply(Map m, String src) {
-      if (m.isEmpty || !mounted) return;
-      for (final k in ['clientEmail', 'clientAuthEmail', 'clientId', 'clientUid', 'userId', 'clientPhone']) {
-        final v = (m[k] ?? '').toString().trim();
-        if (v.isEmpty) continue;
-        _clientKeys.add(v.toLowerCase());
-        _clientKeys.add(v.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_'));
-        _clientKeys.add(v);
-      }
-      _listenClientMirrors();
-      final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
-      setState(() { if (ts >= _lastTs) _lastTs = ts; for (final e in m.entries) { final k = e.key.toString(); if (k == 'status' && ts < _lastTs) continue; _merged[k] = e.value; } _liveSource = src; _loading = false; });
-    }
-    _subs.add(db.ref('bookingsByNurse/$_nurseId/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'bookingsByNurse')));
-    _subs.add(db.ref('nurseBookings/$_nurseId/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'nurseBookings')));
-    _subs.add(fs.collection('bookingsByNurse').doc(_nurseId).collection('bookings').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore bookingsByNurse'); }));
-    _subs.add(fs.collection('job_offers').doc(_nurseId).collection('offers').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore job_offers'); }));
-  }
-
-  void _listenClientMirrors() {
-    if (_clientListening || _clientKeys.isEmpty) return;
-    _clientListening = true;
-    final db = FirebaseDatabase.instance;
-    final fs = FirebaseFirestore.instance;
-    Map<String, dynamic> asMap(dynamic v) { if (v is Map) return Map<String, dynamic>.from(v.map((k, val) => MapEntry(k.toString(), val))); return {}; }
-    void apply(Map m, String src) {
-      if (m.isEmpty || !mounted) return;
-      final ts = _num(m['lastChangedAt'] ?? m['updatedAt'] ?? m['time'] ?? m['createdAt'] ?? 0).toInt();
-      setState(() { if (ts >= _lastTs) _lastTs = ts; for (final e in m.entries) { final k = e.key.toString(); if (k == 'status' && ts < _lastTs) continue; _merged[k] = e.value; } _liveSource = src; _loading = false; });
-    }
-    for (final key in List<String>.from(_clientKeys)) {
-      if (key.isEmpty) continue;
-      // MY BOOKINGS private RTDB saves
-      _subs.add(db.ref('bookingsByClient/$key/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'RTDB bookingsByClient')));
-      _subs.add(db.ref('clientBookings/$key/${widget.bookingId}').onValue.listen((e) => apply(asMap(e.snapshot.value), 'RTDB clientBookings')));
-      // MY BOOKINGS private Firestore reads (fallback)
-      _subs.add(fs.collection('bookingsByClient').doc(key).collection('bookings').doc(widget.bookingId).snapshots().listen((d) { if (d.exists) apply(Map<String, dynamic>.from(d.data()!), 'Firestore bookingsByClient'); }));
-    }
+    _b = Map<String, dynamic>.from(widget.booking);
+    _lastAutoStatus = _autoStatus(_b);
+    _listenBooking();
+    _listenMessages();
+    _listenEvents();
+    _listenNurseLocation();
   }
 
   @override
-  void dispose() {
-    for (final s in _subs) { s.cancel(); }
-    super.dispose();
+  void dispose() { _msgCtrl.dispose(); super.dispose(); }
+
+  // AUTO STATUS - same logic as list, from timestamps / cash / ratings
+  String _autoStatus(Map b) {
+    if (b['clientRating'] != null && b['nurseRating'] != null) return 'rated';
+    if (b['clientRating'] != null || b['nurseRating'] != null) return 'rated';
+    if (b['cashConfirmed'] == true) return 'cash_paid';
+    if (b['workDoneAt'] != null) return 'work_done';
+    if (b['workStartedAt'] != null) return 'work_started';
+    if (b['arrivedAt'] != null) return 'arrived';
+    if (b['onTheWayAt'] != null) return 'on_the_way';
+    if (b['acceptedAt'] != null) return 'accepted';
+    return (b['status'] ?? 'pending').toString();
   }
 
-  // Normalise EVERY status word client/nurse use into CEO timeline
-  String _norm(String raw) {
-    final s = raw.toLowerCase().trim();
-    if (['pending', 'new', 'waiting', ''].contains(s)) return 'pending';
-    if (['accepted', 'accept', 'approved'].contains(s)) return 'accepted';
-    if (['on_the_way', 'onway', 'on_way', 'en_route'].contains(s)) return 'on_the_way';
-    if (['arrived', 'reach', 'reached'].contains(s)) return 'arrived';
-    if (['started', 'work_started', 'working', 'in_progress', 'start_work'].contains(s)) return 'work_started';
-    if (['close', 'closing'].contains(s)) return 'work_started';
-    if (['finished', 'work_completed', 'work_done', 'work_done_by_nurse'].contains(s)) return 'work_done';
-    if (['client_confirmed_finished', 'client_confirmed', 'client_confirmed_finished'].contains(s)) return 'client_confirmed';
-    if (['cash_paid', 'cash_confirmed', 'cash_received_by_nurse', 'nurse_received_cash', 'cash_confirmed_by_nurse'].contains(s)) return 'cash_confirmed';
-    if (['complete', 'completed', 'done', 'rated'].contains(s)) return 'cash_confirmed';
-    if (s.startsWith('cancel') || s.startsWith('refund') || s.contains('reject')) return s;
-    return s;
+  double _distanceKm(double lat1, double lon1, double lat2, double lon2) {
+    const r = 6371;
+    final dLat = (lat2 - lat1) * 3.14159 / 180;
+    final dLon = (lon2 - lon1) * 3.14159 / 180;
+    final a = sin(dLat / 2) * sin(dLat / 2) + cos(lat1 * 3.14159 / 180) * cos(lat2 * 3.14159 / 180) * sin(dLon / 2) * sin(dLon / 2);
+    return r * 2 * atan2(sqrt(a), sqrt(1 - a));
   }
 
-  int _rank(String norm) {
-    const order = ['pending', 'accepted', 'on_the_way', 'arrived', 'work_started', 'work_done', 'client_confirmed', 'cash_confirmed'];
-    final i = order.indexOf(norm);
-    return i < 0 ? 0 : i;
+  double? _num(dynamic v) { if (v == null) return null; if (v is num) return v.toDouble(); return double.tryParse(v.toString()); }
+
+  Future<void> _logEvent(String action, String by, {String proof = ''}) async {
+    await FirebaseDatabase.instance.ref('booking_events/$_id').push().set({'action': action, 'by': by, 'proof': proof, 'createdAt': DateTime.now().millisecondsSinceEpoch});
   }
 
-  num _timeFor(String norm) {
-    const keys = {'accepted': ['acceptedAt', 'accepted'], 'on_the_way': ['onTheWayAt', 'on_way_at', 'onTheWay'], 'arrived': ['arrivedAt', 'arrived'], 'work_started': ['workStartedAt', 'startWorkAt', 'workStarted', 'startedAt'], 'work_done': ['workDoneAt', 'workDone', 'finishedAt'], 'client_confirmed': ['clientConfirmedAt', 'clientConfirmedFinishedAt', 'clientConfirmed'], 'cash_confirmed': ['cashConfirmedAt', 'cash80ConfirmedAt', 'cashConfirmed', 'cashPaidAt']};
-    for (final k in (keys[norm] ?? [])) { final v = _num(b?[k] ?? 0); if (v > 0) return v; }
-    return 0;
-  }
-
-  // ---------- HELPERS ----------
-  num _num(dynamic x) {
-    if (x == null) return 0;
-    if (x is num) return x;
-    return num.tryParse(x.toString()) ?? 0;
-  }
-
-  String _date(num ms) {
-    if (ms <= 0) return '';
-    final d = DateTime.fromMillisecondsSinceEpoch(ms.toInt());
-    return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}';
-  }
-
-  String _money(dynamic v) {
-    final n = _num(v);
-    if (n == 0) return 'GHS 0';
-    return 'GHS ${n.toStringAsFixed(0)}';
-  }
-
-  Future<void> _writeEverywhere(Map<String, dynamic> update) async {
-    update['lastChangedBy'] = 'ceo';
-    update['lastChangedAt'] = DateTime.now().millisecondsSinceEpoch;
-    update['updatedAt'] = update['lastChangedAt'];
-    final db = FirebaseDatabase.instance;
-    try { await db.ref('bookings/${widget.bookingId}').update(update); } catch (_) {}
-    try { await db.ref('ceoBookings/${widget.bookingId}').update(update); } catch (_) {}
-    try { await db.ref('ceoNotifications/${widget.bookingId}').update({'bookingId': widget.bookingId, 'status': update['status'], 'message': 'Booking ${widget.bookingId} -> ${update['status']}', 'seen': false, 'updatedAt': update['updatedAt']}); } catch (_) {}
-    if (_nurseId.isNotEmpty) {
-      try { await db.ref('bookingsByNurse/$_nurseId/${widget.bookingId}').update(update); } catch (_) {}
-      try { await db.ref('nurseBookings/$_nurseId/${widget.bookingId}').update(update); } catch (_) {}
-    }
-    for (final key in List<String>.from(_clientKeys)) {
-      try { await db.ref('bookingsByClient/$key/${widget.bookingId}').update(update); } catch (_) {}
-      try { await db.ref('clientBookings/$key/${widget.bookingId}').update(update); } catch (_) {}
-    }
-    try { await FirebaseFirestore.instance.collection('bookings').doc(widget.bookingId).set(update, SetOptions(merge: true)); } catch (_) {}
-    if (_nurseId.isNotEmpty) {
-      try { await FirebaseFirestore.instance.collection('bookingsByNurse').doc(_nurseId).collection('bookings').doc(widget.bookingId).set(update, SetOptions(merge: true)); } catch (_) {}
-      try { await FirebaseFirestore.instance.collection('job_offers').doc(_nurseId).collection('offers').doc(widget.bookingId).set(update, SetOptions(merge: true)); } catch (_) {}
-    }
-    if (mounted) setState(() => _merged.addAll(update));
-  }
-
-  Future<void> _updateStatus(String status) async {
+  // AUTO: when status changes by evidence, log it + save status field so list updates
+  Future<void> _autoMark(String newStatus, String proof) async {
+    if (newStatus == _lastAutoStatus) return;
+    _lastAutoStatus = newStatus;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final Map<String, dynamic> update = {'status': status};
-    if (status == 'accepted') update['acceptedAt'] = now;
-    if (status == 'on_the_way') update['onTheWayAt'] = now;
-    if (status == 'arrived') update['arrivedAt'] = now;
-    if (status == 'work_started') update['workStartedAt'] = now;
-    if (status == 'work_done') update['workDoneAt'] = now;
-    if (status == 'client_confirmed') update['clientConfirmedAt'] = now;
-    await _writeEverywhere(update);
+    final Map<String, dynamic> update = {'status': newStatus, 'lastAutoMarkedAt': now, 'lastAutoProof': proof};
+    if (newStatus == 'accepted') update['acceptedAt'] = now;
+    if (newStatus == 'on_the_way') update['onTheWayAt'] = now;
+    if (newStatus == 'arrived') update['arrivedAt'] = now;
+    if (newStatus == 'work_started') update['workStartedAt'] = now;
+    if (newStatus == 'work_done') update['workDoneAt'] = now;
+    await FirebaseDatabase.instance.ref('bookings/$_id').update(update);
+    await _logEvent('AUTO-MARKED: $newStatus', 'SYSTEM (Auto)', proof: proof);
   }
 
-  Future<void> _confirmCash() async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    await _writeEverywhere({
-      'cashConfirmedAt': now,
-      'status': 'cash_confirmed',
-      'paymentStatus': 'paid_cash',
+  void _listenBooking() {
+    FirebaseDatabase.instance.ref('bookings/$_id').onValue.listen((e) {
+      final v = e.snapshot.value;
+      if (v is Map && mounted) {
+        setState(() { _b = Map<String, dynamic>.from(v); _b['id'] = _id; });
+        final s = _autoStatus(_b);
+        if (s != _lastAutoStatus && s != 'pending') {
+          // Evidence already in booking (acceptedAt, cashConfirmed, ratings) -> log once
+          _logEvent('AUTO-DETECTED: $s from booking data', 'SYSTEM (Auto)', proof: 'acceptedAt/cash/rating timestamp in booking');
+          _lastAutoStatus = s;
+        }
+        _checkGpsAutoMark();
+      }
     });
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cash confirmed')),
-      );
-    }
   }
 
-  // ---------- BUILD ----------
+  void _listenMessages() {
+    FirebaseDatabase.instance.ref('booking_messages/$_id').onValue.listen((e) {
+      final v = e.snapshot.value;
+      final List<Map<String, dynamic>> list = [];
+      if (v is Map) {
+        v.forEach((k, val) { if (val is Map) { final m = Map<String, dynamic>.from(val); m['id'] = k; list.add(m); } });
+        list.sort((a, b) => (a['createdAt'] ?? 0).toString().compareTo((b['createdAt'] ?? 0).toString()));
+      }
+      if (mounted) setState(() => _messages = list);
+      // AUTO from chat keywords - real evidence, not manual button
+      if (list.isNotEmpty) {
+        final last = list.last;
+        final text = (last['text'] ?? '').toString().toLowerCase();
+        final sender = (last['sender'] ?? '').toString();
+        if (sender == 'nurse') {
+          if (text.contains('on my way') || text.contains('on the way') || text.contains('coming')) _autoMark('on_the_way', 'Nurse chat: "$text"');
+          if (text.contains('arrived') || text.contains('i am here') || text.contains("i'm here")) _autoMark('arrived', 'Nurse chat: "$text"');
+          if (text.contains('start') && text.contains('work')) _autoMark('work_started', 'Nurse chat: "$text"');
+          if (text.contains('done') || text.contains('finish')) _autoMark('work_done', 'Nurse chat: "$text"');
+        }
+        if (text.contains('paid') || text.contains('cash')) _autoMark('cash_paid', 'Chat mentions cash: "$text"');
+      }
+    });
+  }
+
+  void _listenEvents() {
+    FirebaseDatabase.instance.ref('booking_events/$_id').onValue.listen((e) {
+      final v = e.snapshot.value;
+      final List<Map<String, dynamic>> list = [];
+      if (v is Map) {
+        v.forEach((k, val) { if (val is Map) { final m = Map<String, dynamic>.from(val); m['id'] = k; list.add(m); } });
+        list.sort((a, b) => (b['createdAt'] ?? 0).toString().compareTo((a['createdAt'] ?? 0).toString()));
+      }
+      if (mounted) setState(() => _events = list);
+    });
+  }
+
+  // AUTO from GPS: nurse_locations / bookingId -> {lat, lng, updatedAt}
+  void _listenNurseLocation() {
+    FirebaseDatabase.instance.ref('nurse_locations/$_id').onValue.listen((e) {
+      final v = e.snapshot.value;
+      if (v is Map && mounted) setState(() => _nurseLoc = Map<String, dynamic>.from(v));
+      _checkGpsAutoMark();
+    });
+  }
+
+  void _checkGpsAutoMark() {
+    final clientLat = _num(_b['clientLat'] ?? _b['lat']);
+    final clientLng = _num(_b['clientLng'] ?? _b['lng']);
+    final nurseLat = _num(_nurseLoc?['lat']);
+    final nurseLng = _num(_nurseLoc?['lng']);
+    if (clientLat == null || clientLng == null || nurseLat == null || nurseLng == null) return;
+    final dist = _distanceKm(nurseLat, nurseLng, clientLat, clientLng);
+    // Nurse don start move = On The Way (if still far but moving - we mark from first GPS after accept)
+    if (dist > 0.5 && _autoStatus(_b) == 'accepted') _autoMark('on_the_way', 'GPS: Nurse moving, ${dist.toStringAsFixed(2)} km away');
+    // Nurse reach = Arrived (within 200m)
+    if (dist <= 0.2) _autoMark('arrived', 'GPS: Nurse within ${dist.toStringAsFixed(2)} km of client');
+  }
+
+  Future<void> _sendCeoMessage() async {
+    final t = _msgCtrl.text.trim();
+    if (t.isEmpty) return;
+    _msgCtrl.clear();
+    await FirebaseDatabase.instance.ref('booking_messages/$_id').push().set({'sender': 'ceo', 'senderName': 'CEO / Admin', 'text': t, 'createdAt': DateTime.now().millisecondsSinceEpoch});
+    await _logEvent('CEO sent message: $t', 'CEO');
+  }
+
+  Future<void> _deleteThisBooking() async {
+    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: Text('Delete ${widget.displayId} ?', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)), content: const Text('Delete main booking + ALL chats + ALL trace log. No undo.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Yes, Delete All', style: TextStyle(color: Colors.white)))]));
+    if (confirm != true) return;
+    await FirebaseDatabase.instance.ref('bookings/$_id').remove();
+    await FirebaseDatabase.instance.ref('booking_messages/$_id').remove();
+    await FirebaseDatabase.instance.ref('booking_events/$_id').remove();
+    await FirebaseDatabase.instance.ref('nurse_locations/$_id').remove().catchError((_) {});
+    try { await FirebaseFirestore.instance.collection('bookings').doc(_id).delete(); } catch (_) {}
+    if (mounted) { Navigator.pop(context); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${widget.displayId} deleted with all chats'))); }
+  }
+
+  String _date(dynamic ms) { if (ms == null) return ''; final n = ms is num ? ms.toInt() : int.tryParse(ms.toString()) ?? 0; if (n <= 0) return ''; final d = DateTime.fromMillisecondsSinceEpoch(n); return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}'; }
+  String _money(dynamic v) { if (v == null) return 'GHS 0'; final n = v is num ? v : num.tryParse(v.toString()) ?? 0; return 'GHS ${n.toStringAsFixed(0)}'; }
+
+  Widget _ratingCard(String who, dynamic stars, dynamic comment, String emptyText) {
+    return Expanded(child: Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade300)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(who, style: const TextStyle(fontWeight: FontWeight.bold)), const SizedBox(height: 6), Text(stars == null ? '⭐ Not rated yet' : '⭐ $stars / 5', style: TextStyle(fontWeight: FontWeight.bold, color: stars == null ? Colors.black45 : Colors.orange)), const SizedBox(height: 4), Text(comment?.toString() ?? emptyText, style: const TextStyle(color: Colors.black54, fontSize: 13))])));
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    }
-    if (b == null) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Booking Progress')),
-        body: const Center(child: Text('Booking not found')),
-      );
-    }
-
-    final rawStatus = (b!['status'] ?? '').toString();
-    final status = _norm(rawStatus);
-    final nurseName = (b!['nurseName'] ?? b!['nurse_name'] ?? 'Nurse').toString();
-    final service = (b!['service'] ?? b!['serviceType'] ?? '').toString();
-    final amount = _money(b!['amount'] ?? b!['price'] ?? b!['total']);
-    final rank = _rank(status);
-    // A stage is done if its rank <= current rank OR its timestamp exists
-    // OR the booking has rating / cash flags. This is what makes balls
-    // mark themselves automatically from client + nurse updates.
-    bool done(String norm) => _rank(norm) <= rank || _timeFor(norm) > 0;
-    final hasPending = true;
-    final hasAccepted = done('accepted');
-    final hasOnWay = done('on_the_way');
-    final hasArrived = done('arrived');
-    final hasWorkStarted = done('work_started');
-    final hasWorkDone = done('work_done');
-    final hasClientConfirmed = done('client_confirmed');
-    final hasCashConfirmed = done('cash_confirmed') || _num(b!['cash80ConfirmedAt']) > 0;
-    final hasRated = (b!['rated'] == true || b!['rating'] != null || _num(b!['ratedAt']) > 0) && hasCashConfirmed;
-
-    final isCurrentPending = status == 'pending';
-    final isCurrentAccepted = status == 'accepted';
-    final isCurrentOnWay = status == 'on_the_way';
-    final isCurrentArrived = status == 'arrived';
-    final isCurrentWorkStarted = status == 'work_started';
-    final isCurrentWorkDone = status == 'work_done';
-
+    final status = _autoStatus(_b);
+    final idx = _steps.indexWhere((s) => s['key'] == status);
+    final currentIdx = idx < 0 ? 0 : idx;
+    final cashDone = _b['cashConfirmed'] == true || status == 'cash_paid' || status == 'rated';
     return Scaffold(
-      appBar: AppBar(title: const Text('Booking Progress')),
+      appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, leading: IconButton(icon: const Icon(Icons.arrow_back, color: Colors.white), onPressed: () => Navigator.pop(context)), title: Text('${widget.displayId} - AUTO', style: const TextStyle(fontWeight: FontWeight.bold)), actions: [IconButton(onPressed: _deleteThisBooking, icon: const Icon(Icons.delete_forever, color: Colors.white))]),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Header Card
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(service, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 6),
-                    Text('Nurse: $nurseName'),
-                    Text('Amount: $amount', style: const TextStyle(fontWeight: FontWeight.bold)),
-                    Text('Status: $status'),
-                    Text('Live from: ${_liveSource.isEmpty ? 'waiting...' : _liveSource}', style: const TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold)),
-                    if ((b!['proximityMessage'] ?? '').toString().isNotEmpty) Text('${b!['proximityMessage']}', style: const TextStyle(color: Colors.blue, fontSize: 12)),
-                    if ((b!['arrivedBy'] ?? '') == 'system_auto') const Text('Arrived automatically - nurse reached home', style: TextStyle(color: Colors.green, fontSize: 12)),
-                    Text('Booking ID: ${widget.bookingId}'),
-                  ],
-                ),
-              ),
-            ),
+            const Row(children: [Icon(Icons.circle, color: Colors.green, size: 12), SizedBox(width: 6), Text('LIVE AUTO - No manual marking', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold))]),
+            const SizedBox(height: 10),
+            Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(widget.displayId, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))), const SizedBox(height: 6), Text('Service: ${_b['service'] ?? _b['serviceType'] ?? 'Service'}'), Text('Client: ${_b['clientName'] ?? 'Client'}  •  Phone: ${_b['clientPhone'] ?? _b['phone'] ?? '-'}'), Text('Nurse: ${_b['nurseName'] ?? 'Nurse'}  •  Phone: ${_b['nursePhone'] ?? '-'}'), Text('Amount: ${_money(_b['amount'] ?? _b['price'])}'), Text('Address: ${_b['address'] ?? '-'}'), Text('Created: ${_date(_b['createdAt'])}'), const SizedBox(height: 8), Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), decoration: BoxDecoration(color: const Color(0xFF880E4F), borderRadius: BorderRadius.circular(8)), child: Text('AUTO STATUS: ${status.toUpperCase().replaceAll('_', ' ')}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), if (_nurseLoc != null) Text('Nurse Live GPS: ${_nurseLoc!['lat']}, ${_nurseLoc!['lng']}', style: const TextStyle(color: Colors.black54, fontSize: 12))]))),
             const SizedBox(height: 16),
-            const Text('Progress Timeline', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text('Booking Journey - Auto from Evidence', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const SizedBox(height: 10),
+            Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(children: [for (int i = 0; i < _steps.length; i++) Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Column(children: [Container(width: 30, height: 30, decoration: BoxDecoration(shape: BoxShape.circle, color: i <= currentIdx ? const Color(0xFF880E4F) : Colors.grey.shade300), child: Icon(i < currentIdx ? Icons.check : i == currentIdx ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: Colors.white, size: 16)), if (i != _steps.length - 1) Container(width: 3, height: 22, color: i < currentIdx ? const Color(0xFF880E4F) : Colors.grey.shade300)]), const SizedBox(width: 10), Expanded(child: Padding(padding: const EdgeInsets.only(top: 4), child: Text(_steps[i]['label']!, style: TextStyle(fontWeight: i == currentIdx ? FontWeight.bold : FontWeight.w600, color: i <= currentIdx ? Colors.black87 : Colors.black45))))), if (i == currentIdx) const Text('◀ AUTO HERE', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold, fontSize: 12))]), const SizedBox(height: 10), const Text('No button to press. System marks itself when GPS / Chat / Cash / Rating evidence arrives.', style: TextStyle(color: Colors.black54, fontSize: 12), textAlign: TextAlign.center)])))),
+            const SizedBox(height: 16),
+            const Text('💵 Cash Payment - Auto', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const SizedBox(height: 8),
+            Card(color: cashDone ? Colors.green.shade50 : Colors.white, child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(cashDone ? '✅ AUTO: Cash Paid - ${_money(_b['cashAmount'] ?? _b['amount'] ?? _b['price'])}' : '⏳ Waiting for cash evidence - ${_money(_b['amount'] ?? _b['price'])}', style: const TextStyle(fontWeight: FontWeight.bold)), if (cashDone) Text('Confirmed at: ${_date(_b['cashConfirmedAt'])}  •  By: ${_b['cashConfirmedBy'] ?? 'System'}', style: const TextStyle(color: Colors.black54, fontSize: 13)), const SizedBox(height: 4), const Text('Auto-marks when cashConfirmed = true OR chat says "paid / cash" OR client confirms.', style: TextStyle(color: Colors.black54, fontSize: 12))]))),
+            const SizedBox(height: 16),
+            const Text('⭐ Ratings - Both Sides (Auto)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const SizedBox(height: 8),
+            Row(children: [_ratingCard('Client → Nurse', _b['clientRating'] ?? _b['ratingByClient'], _b['clientRatingComment'] ?? _b['ratingComment'], 'Client never rate nurse yet'), const SizedBox(width: 10), _ratingCard('Nurse → Client', _b['nurseRating'] ?? _b['ratingByNurse'], _b['nurseRatingComment'], 'Nurse never rate client yet')]),
+            const SizedBox(height: 16),
+            const Text('💬 Full Chat - Live Trace', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const SizedBox(height: 8),
+            Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(children: [SizedBox(height: 300, child: _messages.isEmpty ? const Center(child: Text('No messages yet for this booking ID')) : ListView.builder(itemCount: _messages.length, itemBuilder: (ctx, i) { final m = _messages[i]; final sender = (m['sender'] ?? '').toString(); final isCeo = sender == 'ceo'; final isNurse = sender == 'nurse'; return Align(alignment: isCeo ? Alignment.centerRight : Alignment.centerLeft, child: Container(margin: const EdgeInsets.symmetric(vertical: 4), padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: isCeo ? const Color(0xFF880E4F) : isNurse ? Colors.blue.shade50 : Colors.green.shade50, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade300)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('${isCeo ? 'CEO' : isNurse ? 'NURSE' : 'CLIENT'} • ${m['senderName'] ?? ''}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.black54)), Text((m['text'] ?? '').toString(), style: TextStyle(color: isCeo ? Colors.white : Colors.black87)), Text(_date(m['createdAt']), style: TextStyle(fontSize: 10, color: isCeo ? Colors.white70 : Colors.black45))]))); })), const SizedBox(height: 8), Row(children: [Expanded(child: TextField(controller: _msgCtrl, decoration: const InputDecoration(hintText: 'CEO message for this booking ID...', border: OutlineInputBorder()))), const SizedBox(width: 8), IconButton(onPressed: _sendCeoMessage, icon: const Icon(Icons.send, color: Color(0xFF880E4F)))])]))),
+            const SizedBox(height: 16),
+            const Text('🕵️ Trace Log - Auto Evidence', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const SizedBox(height: 8),
+            Card(child: Padding(padding: const EdgeInsets.all(12), child: _events.isEmpty ? const Text('No trace yet. System go log every auto-mark with time + proof here.', style: TextStyle(color: Colors.black54)) : Column(children: [for (final ev in _events) Padding(padding: const EdgeInsets.symmetric(vertical: 5), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.history, size: 18, color: Color(0xFF880E4F)), const SizedBox(width: 8), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text((ev['action'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w600)), if (ev['proof'] != null && ev['proof'].toString().isNotEmpty) Text('Proof: ${ev['proof']}', style: const TextStyle(color: Colors.black54, fontSize: 12)), Text('By: ${ev['by'] ?? '-'}  •  ${_date(ev['createdAt'])}', style: const TextStyle(color: Colors.black54, fontSize: 12))]))]))]))),
             const SizedBox(height: 12),
-
-            // ===== TIMELINE =====
-            _row('Pending', 'Booking created', _num(b!['createdAt']), hasPending, isCurrentPending),
-            _row('Accepted', 'Nurse accepted job', _timeFor('accepted'), hasAccepted, isCurrentAccepted),
-            _row('On The Way', 'Nurse is on the way', _timeFor('on_the_way'), hasOnWay, isCurrentOnWay),
-            _row('Arrived', 'Nurse arrived', _timeFor('arrived'), hasArrived, isCurrentArrived),
-            _row('Work Started', 'Work started', _timeFor('work_started'), hasWorkStarted, isCurrentWorkStarted),
-            _row('Work Done', 'Work completed', _timeFor('work_done'), hasWorkDone, isCurrentWorkDone),
-            _row('Client Confirmed', 'Client confirmed work', _timeFor('client_confirmed'), hasClientConfirmed, status == 'client_confirmed'),
-            _row('Cash + Rating', 'Cash confirmed + client rated', _timeFor('cash_confirmed'), hasCashConfirmed, status == 'cash_confirmed'),
-            _row('Rated', 'Client rated nurse', _num(b!['ratedAt']), hasRated, hasRated),
-
-            const SizedBox(height: 20),
-
-            // ===== ACTION BUTTONS =====
-            if (status == 'pending' || status == '')
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => _updateStatus('accepted'),
-                  child: const Text('Accept Job'),
-                ),
-              ),
-            if (status == 'accepted')
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => _updateStatus('on_the_way'),
-                  child: const Text('On The Way'),
-                ),
-              ),
-            if (status == 'on_the_way')
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => _updateStatus('arrived'),
-                  child: const Text('Mark Arrived'),
-                ),
-              ),
-            if (status == 'arrived')
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => _updateStatus('work_started'),
-                  child: const Text('Start Work'),
-                ),
-              ),
-            if (status == 'work_started')
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => _updateStatus('work_done'),
-                  child: const Text('Mark Work Done'),
-                ),
-              ),
-            if (status == 'work_done')
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => _updateStatus('client_confirmed'),
-                  child: const Text('Client Confirmed'),
-                ),
-              ),
-            if (status == 'client_confirmed')
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: _confirmCash,
-                  style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-                  child: const Text('Confirm Cash Received', style: TextStyle(color: Colors.white)),
-                ),
-              ),
-            const SizedBox(height: 12),
+            SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: _deleteThisBooking, icon: const Icon(Icons.delete_forever, color: Colors.white), label: const Text('Delete This Booking + All Chats', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.red, padding: const EdgeInsets.symmetric(vertical: 14)))),
+            const SizedBox(height: 24),
           ],
         ),
-      ),
-    );
-  }
-
-  // FIXED: num instead of int - so _num(double) works
-  Widget _row(String title, String sub, num ms, bool done, bool current) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            done ? Icons.check_circle : Icons.radio_button_unchecked,
-            color: done ? Colors.green : (current ? Colors.orange : Colors.grey),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontWeight: current ? FontWeight.bold : FontWeight.normal,
-                    color: current ? Colors.orange : null,
-                  ),
-                ),
-                Text(sub, style: const TextStyle(color: Colors.grey, fontSize: 13)),
-                if (ms > 0) Text(_date(ms.toInt()), style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                if (current) const Text('Current step', style: TextStyle(color: Colors.orange, fontSize: 12, fontWeight: FontWeight.bold)),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }
