@@ -7,10 +7,14 @@ import 'package:flutter/material.dart';
 /// NO manual "Mark as..." buttons. System watches Firebase + GPS + Chat + Cash + Ratings
 /// and marks itself. Every auto-mark is logged with time for CEO trace.
 /// Delete still dey under each booking ID.
-/// PATCHED: Line 394 - removed 2 extra ')' - bracket balance fixed, no redesign
+/// FIXED: Line 394 bracket + CEOBookingProgressScreen alias + bookingId param for main.dart
+
+// ALIAS: main.dart calls it CEOBookingProgressScreen (all caps CEO)
+typedef CEOBookingProgressScreen = CeoBookingProgressScreen;
 
 class CeoBookingProgressScreen extends StatefulWidget {
-  const CeoBookingProgressScreen({super.key});
+  final String? bookingId;
+  const CeoBookingProgressScreen({super.key, this.bookingId});
   @override
   State<CeoBookingProgressScreen> createState() => _CeoBookingProgressScreenState();
 }
@@ -20,6 +24,7 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
   bool _loading = true;
   String _filter = 'all';
   String _search = '';
+  bool _didOpenBookingId = false;
 
   @override
   void initState() { super.initState(); _listenAllBookings(); }
@@ -48,6 +53,21 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
       }
       list.sort((a, b) => (b['createdAt'] ?? 0).toString().compareTo((a['createdAt'] ?? 0).toString()));
       if (mounted) setState(() { _bookings = list; _loading = false; });
+      // If main.dart opened us with bookingId, jump straight to that booking trace
+      if (!_didOpenBookingId && widget.bookingId != null && widget.bookingId!.isNotEmpty && list.isNotEmpty) {
+        final want = widget.bookingId!.toString();
+        Map<String, dynamic>? found;
+        for (final b in list) {
+          if (b['id'].toString() == want || _displayId(b) == want || (b['bookingId'] ?? '').toString() == want) { found = b; break; }
+        }
+        if (found != null && mounted) {
+          _didOpenBookingId = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: found!, displayId: _displayId(found!))));
+          });
+        }
+      }
     });
   }
 
@@ -318,7 +338,7 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
     if (nLat == null || nLng == null || cLat == null || cLng == null) return;
     final dist = _distanceKm(nLat, nLng, cLat, cLng);
     final s = _autoStatus(_b);
-    if (s == 'on_the_way' && dist <= 0.1) { await _autoMark('arrived', 'GPS: Nurse within ${ (dist * 1000).toStringAsFixed(0)}m of client - auto Arrived'); }
+    if (s == 'on_the_way' && dist <= 0.1) { await _autoMark('arrived', 'GPS: Nurse within ${(dist * 1000).toStringAsFixed(0)}m of client - auto Arrived'); }
   }
 
   Future<void> _sendCeoMessage() async {
