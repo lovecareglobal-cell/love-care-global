@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -43,7 +44,12 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
     _listenRtdbBookingsCentral();
     _listenRtdbCeo();
     _listenFirestore();
+    _ticker = Timer.periodic(const Duration(seconds: 30), (_) { if (mounted) setState(() {}); });
   }
+
+  @override
+  void dispose() { _ticker?.cancel(); super.dispose(); }
+
 
   String _normId(String? raw) {
     if (raw == null || raw.isEmpty) return '';
@@ -145,6 +151,39 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
     return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}';
   }
 
+
+  int? _parseMs(dynamic v) {
+    if (v == null) return null;
+    if (v is num) { final n = v.toInt(); if (n <= 0) return null; return n < 10000000000 ? n * 1000 : n; }
+    if (v is Timestamp) return v.millisecondsSinceEpoch;
+    final s = v.toString().trim();
+    if (s.isEmpty) return null;
+    final n = int.tryParse(s);
+    if (n != null) return n < 10000000000 ? n * 1000 : n;
+    final d = DateTime.tryParse(s);
+    if (d != null) return d.millisecondsSinceEpoch;
+    return null;
+  }
+  int? _startMs(Map b) {
+    for (final k in ['startAt','startedAt','startTime','workStartAt','acceptedAt','bookingStart','scheduledStart','startDate','date']) { final v = _parseMs(b[k]); if (v != null) return v; }
+    return _parseMs(b['createdAt'] ?? b['time']);
+  }
+  int? _endMs(Map b) {
+    for (final k in ['endAt','endedAt','endTime','bookingEnd','scheduledEnd','periodEnd','endDate','expiresAt','expiryAt','terminateAt','terminationAt','finishAt']) { final v = _parseMs(b[k]); if (v != null) return v; }
+    final start = _startMs(b);
+    if (start == null) return null;
+    double hours = 0;
+    for (final k in ['durationHours','durationInHours','hours','periodHours','bookingHours']) { final h = _num(b[k]); if (h > 0) { hours = h; break; } }
+    if (hours == 0) { final d = _num(b['durationDays'] ?? b['days'] ?? b['periodDays']); if (d > 0) hours = d * 24; }
+    if (hours == 0) { final m = _num(b['durationMinutes'] ?? b['minutes']); if (m > 0) hours = m / 60; }
+    if (hours == 0) { final raw = (b['duration'] ?? b['period'] ?? '').toString().toLowerCase(); final n = double.tryParse(raw.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0; if (n > 0) hours = raw.contains('day') ? n * 24 : raw.contains('min') ? n / 60 : n; }
+    if (hours <= 0) return null;
+    return start + (hours * 3600000).toInt();
+  }
+  String _dateTimeFull(int ms) { final d = DateTime.fromMillisecondsSinceEpoch(ms); const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; var h = d.hour; final ap = h >= 12 ? 'PM' : 'AM'; h = h % 12; if (h == 0) h = 12; return '${d.day} ${months[d.month - 1]} ${d.year}, $h:${d.minute.toString().padLeft(2, '0')} $ap'; }
+  String _endsLabel(Map b) { final e = _endMs(b); if (e == null) return 'Ends: Not set'; return 'Ends: ${_dateTimeFull(e)}'; }
+  String _remainingLabel(Map b) { final e = _endMs(b); if (e == null) return ''; final diff = e - DateTime.now().millisecondsSinceEpoch; if (diff <= 0) return 'TERMINATED'; final mins = diff ~/ 60000; if (mins < 60) return '$mins min left'; final hrs = mins ~/ 60; if (hrs < 24) return '$hrs h ${mins % 60} min left'; final days = hrs ~/ 24; return '$days d ${hrs % 24} h left'; }
+  Timer? _ticker;
   void _mergeOne(String key, Map<String, dynamic> incoming, String source) {
     final id = _normId((incoming['bookingId'] ?? incoming['key'] ?? incoming['id'] ?? key).toString());
     if (id.isEmpty) return;
@@ -368,6 +407,7 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
                   const SizedBox(height: 3),
                   Text('Client: ${_clientName(b).isEmpty ? '-' : _clientName(b)}  •  Nurse: ${_nurseName(b).isEmpty ? '-' : _nurseName(b)}'),
                   Text('Total: ${_money(_total(b))}  •  Cash to Nurse: ${_money(_nurseCash(b))}  •  CEO Keeps: ${_money(_ceoFee(b))}'),
+                  Text('${_endsLabel(b)}  •  ${_remainingLabel(b)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
                   Text('Date: ${_date(b['createdAt'])}  •  Sources: ${(b['_sources'] as List? ?? []).join(' + ')}'),
                   Text('Central: ${b['_rtdbCentralStatus'] ?? '-'}  •  CEO RTDB: ${b['_rtdbCeoStatus'] ?? '-'}  •  FS CEO: ${b['_fsCeoStatus'] ?? '-'}  •  FS Full: ${b['_fsFullStatus'] ?? '-'}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
                   const SizedBox(height: 4),
@@ -489,14 +529,49 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
     _listenMessages();
     _listenEvents();
     _listenNurseLocation();
+    _ticker = Timer.periodic(const Duration(seconds: 30), (_) { if (mounted) setState(() {}); });
   }
 
   @override
   void dispose() {
+    _ticker?.cancel();
     _msgCtrl.dispose();
     super.dispose();
   }
 
+  double _numD(dynamic x) { if (x == null) return 0; if (x is num) return x.toDouble(); return double.tryParse(x.toString()) ?? 0; }
+  int? _parseMs(dynamic v) {
+    if (v == null) return null;
+    if (v is num) { final n = v.toInt(); if (n <= 0) return null; return n < 10000000000 ? n * 1000 : n; }
+    if (v is Timestamp) return v.millisecondsSinceEpoch;
+    final s = v.toString().trim();
+    if (s.isEmpty) return null;
+    final n = int.tryParse(s);
+    if (n != null) return n < 10000000000 ? n * 1000 : n;
+    final d = DateTime.tryParse(s);
+    if (d != null) return d.millisecondsSinceEpoch;
+    return null;
+  }
+  int? _startMs(Map b) {
+    for (final k in ['startAt','startedAt','startTime','workStartAt','acceptedAt','bookingStart','scheduledStart','startDate','date']) { final v = _parseMs(b[k]); if (v != null) return v; }
+    return _parseMs(b['createdAt'] ?? b['time']);
+  }
+  int? _endMs(Map b) {
+    for (final k in ['endAt','endedAt','endTime','bookingEnd','scheduledEnd','periodEnd','endDate','expiresAt','expiryAt','terminateAt','terminationAt','finishAt']) { final v = _parseMs(b[k]); if (v != null) return v; }
+    final start = _startMs(b);
+    if (start == null) return null;
+    double hours = 0;
+    for (final k in ['durationHours','durationInHours','hours','periodHours','bookingHours']) { final h = _numD(b[k]); if (h > 0) { hours = h; break; } }
+    if (hours == 0) { final d = _numD(b['durationDays'] ?? b['days'] ?? b['periodDays']); if (d > 0) hours = d * 24; }
+    if (hours == 0) { final m = _numD(b['durationMinutes'] ?? b['minutes']); if (m > 0) hours = m / 60; }
+    if (hours == 0) { final raw = (b['duration'] ?? b['period'] ?? '').toString().toLowerCase(); final n = double.tryParse(raw.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0; if (n > 0) hours = raw.contains('day') ? n * 24 : raw.contains('min') ? n / 60 : n; }
+    if (hours <= 0) return null;
+    return start + (hours * 3600000).toInt();
+  }
+  String _dateTimeFull(int ms) { final d = DateTime.fromMillisecondsSinceEpoch(ms); const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; var h = d.hour; final ap = h >= 12 ? 'PM' : 'AM'; h = h % 12; if (h == 0) h = 12; return '${d.day} ${months[d.month - 1]} ${d.year}, $h:${d.minute.toString().padLeft(2, '0')} $ap'; }
+  String _endsLabel(Map b) { final e = _endMs(b); if (e == null) return 'Ends: Not set'; return 'Ends: ${_dateTimeFull(e)}'; }
+  String _remainingLabel(Map b) { final e = _endMs(b); if (e == null) return ''; final diff = e - DateTime.now().millisecondsSinceEpoch; if (diff <= 0) return 'TERMINATED'; final mins = diff ~/ 60000; if (mins < 60) return '$mins min left'; final hrs = mins ~/ 60; if (hrs < 24) return '$hrs h ${mins % 60} min left'; final days = hrs ~/ 24; return '$days d ${hrs % 24} h left'; }
+  Timer? _ticker;
   String _status(Map b) {
     var s = (b['status'] ?? 'pending').toString().toLowerCase().trim();
     if (['pending', 'new', 'waiting'].contains(s)) return 'pending';
@@ -759,6 +834,7 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
                     const SizedBox(height: 6),
                     Text('Service: ${_b['serviceType'] ?? _b['service'] ?? ''}'),
                     Text('Total: ${_money(_total(_b))}  •  Cash to Nurse: ${_money(_nurseCash(_b))}  •  CEO Keeps: ${_money(_ceoFee(_b))}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                    Text('${_endsLabel(_b)}  •  ${_remainingLabel(_b)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
                     Text('Address: ${_b['patientLocation'] ?? _b['address'] ?? _b['location'] ?? ''}'),
                     Text('Merged: ${_status(_b)}  •  Central: ${_b['_rtdbCentralStatus'] ?? '-'}  •  CEO RTDB: ${_b['_rtdbCeoStatus'] ?? '-'}  •  FS CEO: ${_b['_fsCeoStatus'] ?? '-'}  •  FS Full: ${_b['_fsFullStatus'] ?? '-'}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
                     const SizedBox(height: 6),
