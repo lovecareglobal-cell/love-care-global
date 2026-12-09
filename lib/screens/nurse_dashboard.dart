@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+import 'sound_settings.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -30,6 +31,8 @@ class NurseDashboardScreen extends StatefulWidget {
 
 class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   List<Map<String, dynamic>> _offers = [];
+  final Map<String, int> _lastStep = {};
+  bool _firstLoadDone = false;
   bool _loading = true;
   String ownerUid = '';
   String ownerPhone = '';
@@ -325,6 +328,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     }
     _offers = seen.values.toList();
     _offers.sort((a, b) => _time(b).compareTo(_time(a)));
+    for (final o in _offers) { final id = _id(o); final step = _step(o); if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) { SoundService.playStep(step); } _lastStep[id] = step; }
+    _firstLoadDone = true;
     if (_monitoringBooking != null) { final mid = _id(_monitoringBooking!); final found = _offers.where((e) => _id(e) == mid); if (found.isNotEmpty) _monitoringBooking = Map<String, dynamic>.from(found.first); }
     if (mounted) setState(() {});
   }
