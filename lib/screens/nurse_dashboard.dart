@@ -261,6 +261,20 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     try { _liveClientSub?.cancel(); _liveClientSub = FirebaseDatabase.instance.ref('bookingsByClient/$clientEmailKey').onValue.listen((_) => _loadAll()); } catch (_) {}
   }
 
+
+  Map<String, dynamic> _mergeBooking(Map<String, dynamic> existing, Map<String, dynamic> incoming) {
+    final oldStep = _step(existing); final newStep = _step(incoming);
+    final out = Map<String, dynamic>.from(existing);
+    incoming.forEach((k, v) { if (v == null) return; if (v is String && v.isEmpty) return; if (k == 'status') return;
+      if ((k == 'clientConfirmedFinished' || k == 'clientOK' || k == 'cashReceivedByNurse' || k == 'nurseConfirmedCash' || k == 'cashPaidToNurse' || k == 'cashConfirmedByClient' || k == 'rated') && v == true) { out[k] = true; return; }
+      if (out[k] == null || (out[k] is String && out[k].toString().isEmpty)) out[k] = v; else if (newStep >= oldStep) out[k] = v; });
+    if (newStep > oldStep) out['status'] = incoming['status'];
+    else if (newStep == oldStep && incoming['status'] != null) { final inT = int.tryParse('${incoming['lastChangedAt'] ?? incoming['updatedAt'] ?? 0}') ?? 0; final outT = int.tryParse('${out['lastChangedAt'] ?? out['updatedAt'] ?? 0}') ?? 0; if (inT >= outT) out['status'] = incoming['status']; }
+    if ((out['cashReceivedByNurse'] == true || out['nurseConfirmedCash'] == true) && _step(out) < 5) out['status'] = 'cash_received_by_nurse';
+    else if ((out['clientConfirmedFinished'] == true || out['clientOK'] == true) && _step(out) < 4) out['status'] = 'client_confirmed_finished';
+    return out;
+  }
+
   Future<void> _loadAll() async {
     await _getAllIdentities();
     if (mounted) setState(() => _loading = false);
@@ -292,12 +306,22 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         try { final s2 = await db.ref('clientBookings/$ck').get(); if (s2.exists && s2.value is Map) { (s2.value as Map).forEach((k, v) { if (v is Map) { final m = Map<String, dynamic>.from(v); m['__id'] = k.toString(); rtBooked.add(m); } }); } } catch (_) {}
       }
     } catch (_) {}
+    // Firestore copies too - client confirms/cash/rating are written here as well as RTDB.
+    try {
+      final fs = FirebaseFirestore.instance;
+      for (final k in myKeys) {
+        for (final coll in ['bookings']) {
+          try { final s = await fs.collection('bookingsByNurse').doc(k).collection(coll).get(); for (final d in s.docs) { final m = Map<String, dynamic>.from(d.data()); m['__id'] = d.id; rtBooked.add(m); } } catch (_) {}
+        }
+        try { final s = await fs.collection('job_offers').doc(k).collection('offers').get(); for (final d in s.docs) { final m = Map<String, dynamic>.from(d.data()); m['__id'] = d.id; rtBooked.add(m); } } catch (_) {}
+      }
+    } catch (_) {}
     final Map<String, Map<String, dynamic>> seen = {};
     for (final m in rtBooked) {
       final id = m['__id'].toString();
       final nid = (m['nurseId'] ?? '').toString();
       if (nid.isNotEmpty && nid != ownerUid && !_myKeys.contains(nid)) { if (!seen.containsKey(id)) continue; }
-      if (!seen.containsKey(id)) { seen[id] = m; } else { seen[id]!.addAll(m); }
+      if (!seen.containsKey(id)) { seen[id] = m; } else { seen[id] = _mergeBooking(seen[id]!, m); }
     }
     _offers = seen.values.toList();
     _offers.sort((a, b) => _time(b).compareTo(_time(a)));
@@ -341,6 +365,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   void _onTabChanged(String tab) { setState(() => _tab = tab); _toast(tab == 'My Bookings' ? 'Showing My Bookings' : 'Showing History'); }
 
   String _normStatus(Map o) {
+    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true) return (o['rated'] == true || o['rating'] != null) ? 'completed' : 'cash_received_by_nurse';
+    if ((o['clientConfirmedFinished'] == true || o['clientOK'] == true) && (o['status'] ?? '').toString().toLowerCase().trim() == 'work_done_by_nurse') return 'client_confirmed_finished';
     var s = (o['status'] ?? 'pending').toString().toLowerCase().trim();
     if (['pending', 'new', 'waiting'].contains(s)) return 'pending';
     if (['accepted', 'accept', 'approved'].contains(s)) return 'accepted';
@@ -525,6 +551,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
 
   Future<void> _confirmCashReceived(Map o) async {
     if (_timerStarted(o) && !_timerDone(o)) { _toast('Timer never finish yet - ${_remainingText(o)}'); return; }
+    if (_normStatus(o) == 'cash_received_by_nurse' || _normStatus(o) == 'completed') { _toast('Cash already confirmed by client - you are Available again.'); await _setNurseBusy(ownerUid, false); return; }
     if (_normStatus(o) != 'cash_confirmed' && _normStatus(o) != 'client_confirmed_finished') { _toast('Wait - Client must confirm finished + cash paid first'); return; }
     final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Received?'), content: Text('Confirm you received cash: ${o['nurseCash'] ?? o['payLater'] ?? ''} from client?'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Received'))]));
     if (ok != true) return; final now = DateTime.now().millisecondsSinceEpoch;
@@ -546,6 +573,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   Future<void> _rejectCancelRequest(Map o) async { await _updateStatus(o, 'in_progress', extra: {'cancelRequestedBy': '', 'cancelRejectedBy': 'nurse'}); _toast('You reject cancel - Work continue, timer still dey run'); }
 
   int _step(Map o) {
+    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true) return 5;
+    if (o['clientConfirmedFinished'] == true || o['clientOK'] == true) return 4;
     final s = _normStatus(o);
     if (s == 'pending') return 0; if (s == 'accepted') return 1;
     if (['on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return 2;
