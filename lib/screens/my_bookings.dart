@@ -182,6 +182,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
 
   // ===== ALL LOGICS - KEPT =====
   String _status(Map b) {
+    if (b['cashReceivedByNurse'] == true || b['nurseConfirmedCash'] == true) return 'cash_received_by_nurse';
+    if ((b['clientConfirmedFinished'] == true || b['clientOK'] == true) && ['work_done_by_nurse','client_confirmed_finished','cash_confirmed','cash_received_by_nurse','completed'].contains((b['status'] ?? '').toString().toLowerCase().trim())) return (b['status'] ?? '').toString().toLowerCase().trim() == 'work_done_by_nurse' ? 'client_confirmed_finished' : (b['status'] ?? '').toString().toLowerCase().trim();
     var s = (b['status'] ?? 'pending').toString().toLowerCase().trim();
     if (['pending', 'new', 'waiting'].contains(s)) return 'pending';
     if (['accepted', 'accept', 'approved'].contains(s)) return 'accepted';
@@ -418,8 +420,12 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       ],
     ));
     if (ok != true) return;
-    await _updateAll(b, {'status': 'client_confirmed_finished', 'clientConfirmedFinished': true});
-    _toast('Confirmed - Please pay cash to nurse');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    b['status'] = 'client_confirmed_finished'; b['clientConfirmedFinished'] = true; b['clientOK'] = true; b['clientConfirmedAt'] = now; b['clientConfirmedFinishedAt'] = now;
+    if (mounted) setState(() {});
+    await _updateAll(b, {'status': 'client_confirmed_finished', 'clientConfirmedFinished': true, 'clientOK': true, 'clientConfirmedAt': now, 'clientConfirmedFinishedAt': now});
+    if (mounted) setState(() {});
+    _toast('Confirmed - Client OK marked - Please pay cash to nurse');
   }
 
   Future<void> _confirmCashPaid(Map b) async {
@@ -440,8 +446,13 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       ],
     ));
     if (confirm != true) return;
-    await _updateAll(b, {'status': 'cash_confirmed', 'cashPaidToNurse': true, 'cashConfirmedByClient': true});
-    _toast('Cash confirmed - Nurse go confirm e receive am');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    b['status'] = 'cash_received_by_nurse'; b['cashPaidToNurse'] = true; b['cashConfirmedByClient'] = true; b['cashReceivedByNurse'] = true; b['nurseConfirmedCash'] = true; b['cashReceivedAt'] = now; b['cashConfirmedAt'] = now;
+    if (mounted) setState(() {});
+    await _updateAll(b, {'status': 'cash_received_by_nurse', 'cashPaidToNurse': true, 'cashConfirmedByClient': true, 'cashConfirmed': true, 'cashReceivedByNurse': true, 'nurseConfirmedCash': true, 'cashReceivedAt': now, 'cashConfirmedAt': now});
+    if (mounted) setState(() {});
+    _toast('Cash paid - Nurse confirmed automatically - Please rate nurse');
+    await _rateNurse(b);
   }
 
   Future<void> _requestCancel(Map b) async {
@@ -565,6 +576,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
 
   // ===== UI - SAME DESIGN AS NURSE DASHBOARD =====
   int _step(Map b) {
+    if (b['cashReceivedByNurse'] == true || b['nurseConfirmedCash'] == true) return 5;
+    if (b['clientConfirmedFinished'] == true || b['clientOK'] == true) return 4;
     final s = _status(b);
     if (s == 'pending') return 0;
     if (s == 'accepted') return 1;
