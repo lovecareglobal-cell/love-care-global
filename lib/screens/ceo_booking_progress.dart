@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 ///  D. Firestore collectionGroup bookings/offers <- Full booking: totalAmount=50, nurseCash=40, ceoFee=10
 /// STATUS: copied 1:1 from _normStatus / _status in both files
 /// MONEY: Total from totalAmount/total, Cash from nurseCash/payLater OR bookings.amount (central), CEO = Total - Cash
+/// FIX: No FieldPath.documentId() - collectionGroup filtered by doc.id in Dart
 
 typedef CEOBookingProgressScreen = CeoBookingProgressScreen;
 
@@ -27,18 +28,35 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
   String _filter = 'all';
   String _search = '';
   bool _didOpenBookingId = false;
-  List<Map<String, dynamic>> get _bookings => _merged.values.toList()..sort((a, b) => _time(b).compareTo(_time(a)));
+
+  List<Map<String, dynamic>> get _bookings {
+    final list = _merged.values.toList();
+    list.sort((a, b) => _time(b).compareTo(_time(a)));
+    return list;
+  }
+
   int _time(Map b) => int.tryParse('${b['createdAt'] ?? b['time'] ?? b['updatedAt'] ?? 0}') ?? 0;
 
   @override
-  void initState() { super.initState(); _listenRtdbBookingsCentral(); _listenRtdbCeo(); _listenFirestore(); }
+  void initState() {
+    super.initState();
+    _listenRtdbBookingsCentral();
+    _listenRtdbCeo();
+    _listenFirestore();
+  }
 
-  String _normId(String? raw) { if (raw == null || raw.isEmpty) return ''; final s = raw.toString().trim(); if (s.startsWith('BK_')) return s; if (s.startsWith('bk')) return 'BK_${s.substring(2)}'; return s; }
+  String _normId(String? raw) {
+    if (raw == null || raw.isEmpty) return '';
+    final s = raw.toString().trim();
+    if (s.startsWith('BK_')) return s;
+    if (s.startsWith('bk')) return 'BK_${s.substring(2)}';
+    return s;
+  }
+
   String _displayId(Map b) => _normId((b['bookingId'] ?? b['key'] ?? b['id'] ?? '').toString());
   String _clientName(Map b) => (b['clientName'] ?? b['patientName'] ?? b['client'] ?? '').toString();
   String _nurseName(Map b) => (b['nurseName'] ?? b['nurse'] ?? b['assignedNurseName'] ?? '').toString();
 
-  // ===== STATUS 1:1 from nurse _normStatus + client _status =====
   String _status(Map b) {
     var s = (b['status'] ?? 'pending').toString().toLowerCase().trim();
     if (['pending', 'new', 'waiting'].contains(s)) return 'pending';
@@ -63,6 +81,7 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
     if (['closed_no_rebook'].contains(s)) return 'closed_no_rebook';
     return s;
   }
+
   int _step(Map b) {
     final s = _status(b);
     if (s == 'pending') return 0;
@@ -73,6 +92,7 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
     if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 5;
     return 0;
   }
+
   String _label(Map b) {
     final s = _status(b);
     if (s == 'pending') return 'PENDING';
@@ -90,36 +110,56 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
     if (s == 'refund_paid') return 'REFUND PAID';
     return s.toUpperCase();
   }
-  double _num(dynamic x) { if (x == null) return 0; if (x is num) return x.toDouble(); return double.tryParse(x.toString()) ?? 0; }
-  // Total: ONLY from total fields, NEVER from central bookings.amount (that one is cash)
+
+  double _num(dynamic x) {
+    if (x == null) return 0;
+    if (x is num) return x.toDouble();
+    return double.tryParse(x.toString()) ?? 0;
+  }
+
   double _total(Map b) => _num(b['totalAmount'] ?? b['total'] ?? b['grandTotal']);
-  // Cash: nurseCash fields first, then central bookings.amount (stored as _centralCash), then 80% fallback
+
   double _nurseCash(Map b) {
     final c = _num(b['nurseCash'] ?? b['nurseCashAmount'] ?? b['payLater']);
     if (c > 0) return c;
     final central = _num(b['_centralCash']);
     if (central > 0) return central;
     if (_total(b) > 0) return _total(b) * 0.8;
-    return _num(b['amount']); // last fallback if only amount exists
+    return _num(b['amount']);
   }
-  double _ceoFee(Map b) { final v = _num(b['ceoFee'] ?? b['amountPaid']); if (v > 0) return v; if (_total(b) > 0) return _total(b) * 0.20; return 0; }
+
+  double _ceoFee(Map b) {
+    final v = _num(b['ceoFee'] ?? b['amountPaid']);
+    if (v > 0) return v;
+    if (_total(b) > 0) return _total(b) * 0.20;
+    return 0;
+  }
+
   String _money(double v) => 'GHS ${v.toStringAsFixed(2)}';
-  String _date(dynamic ms) { if (ms == null) return ''; final n = ms is num ? ms.toInt() : int.tryParse(ms.toString()) ?? 0; if (n <= 0) return ''; final d = DateTime.fromMillisecondsSinceEpoch(n); return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}'; }
+
+  String _date(dynamic ms) {
+    if (ms == null) return '';
+    final n = ms is num ? ms.toInt() : int.tryParse(ms.toString()) ?? 0;
+    if (n <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(n);
+    return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}';
+  }
 
   void _mergeOne(String key, Map<String, dynamic> incoming, String source) {
     final id = _normId((incoming['bookingId'] ?? incoming['key'] ?? incoming['id'] ?? key).toString());
     if (id.isEmpty) return;
     final existing = _merged[id];
-    // SOURCE-AWARE: RTDB bookings.amount = CASH, not Total. Save it as _centralCash, don't let it overwrite Total.
     final Map<String, dynamic> norm = Map<String, dynamic>.from(incoming);
     if (source == 'rtdb-central' && norm['amount'] != null) {
       norm['_centralCash'] = norm['amount'];
-      norm.remove('amount'); // don't let central cash pollute total
-      // If central also has totalAmount/total, keep them as total
+      norm.remove('amount');
     }
     if (existing == null) {
       final m = Map<String, dynamic>.from(norm);
-      m['id'] = id; m['bookingId'] = id; m['key'] = id; m['_sources'] = [source];
+      m['id'] = id;
+      m['bookingId'] = id;
+      m['key'] = id;
+      m['_sources'] = <String>[source];
       m['_rtdbCentralStatus'] = source == 'rtdb-central' ? incoming['status'] : null;
       m['_rtdbCeoStatus'] = source == 'rtdb-ceo' ? incoming['status'] : null;
       m['_fsCeoStatus'] = source == 'fs-ceo' ? incoming['status'] : null;
@@ -129,20 +169,29 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
       norm.forEach((k, v) {
         if (v == null) return;
         if (v is String && v.isEmpty) return;
-        if (k == 'status') { if (_step({...existing, 'status': v}) > _step(existing)) existing['status'] = v; return; }
-        if (existing[k] == null || (existing[k] is String && existing[k].toString().isEmpty) || (_num(existing[k]) == 0 && _num(v) != 0)) existing[k] = v;
+        if (k == 'status') {
+          if (_step(<String, dynamic>{...existing, 'status': v}) > _step(existing)) existing['status'] = v;
+          return;
+        }
+        if (existing[k] == null || (existing[k] is String && existing[k].toString().isEmpty) || (_num(existing[k]) == 0 && _num(v) != 0)) {
+          existing[k] = v;
+        }
       });
-      existing['_sources'] = [...(existing['_sources'] as List? ?? []), source].toSet().toList();
+      final List<String> srcs = List<String>.from(existing['_sources'] as List? ?? <String>[]);
+      if (!srcs.contains(source)) srcs.add(source);
+      existing['_sources'] = srcs;
       if (source == 'rtdb-central') existing['_rtdbCentralStatus'] = incoming['status'];
       if (source == 'rtdb-ceo') existing['_rtdbCeoStatus'] = incoming['status'];
       if (source == 'fs-ceo') existing['_fsCeoStatus'] = incoming['status'];
       if (source.startsWith('fs-full')) existing['_fsFullStatus'] = incoming['status'];
-      // Most advanced status wins across all 4 sources
       String bestStatus = existing['status']?.toString() ?? 'pending';
       int bestStep = _step({'status': bestStatus});
       for (final k in ['_rtdbCentralStatus', '_rtdbCeoStatus', '_fsCeoStatus', '_fsFullStatus']) {
         final s = existing[k]?.toString();
-        if (s != null && _step({'status': s}) > bestStep) { bestStep = _step({'status': s}); bestStatus = s; }
+        if (s != null && _step({'status': s}) > bestStep) {
+          bestStep = _step({'status': s});
+          bestStatus = s;
+        }
       }
       existing['status'] = bestStatus;
       if (incoming['cashConfirmed'] == true) existing['cashConfirmed'] = true;
@@ -159,49 +208,77 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
     final found = _merged[want];
     if (found != null && mounted) {
       _didOpenBookingId = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) { if (!mounted) return; Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: found, displayId: _displayId(found)))); });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: found, displayId: _displayId(found))));
+      });
     }
   }
 
   void _listenRtdbBookingsCentral() {
-    // A. RTDB bookings - Nurse _syncCeoCentral (has nurseName + amount=cash + evidence)
     FirebaseDatabase.instance.ref('bookings').onValue.listen((e) {
       final v = e.snapshot.value;
-      if (v is Map) v.forEach((k, val) { if (val is Map) { final m = Map<String, dynamic>.from(val); m['id'] = k; m['bookingId'] = m['bookingId'] ?? k; _mergeOne(k.toString(), m, 'rtdb-central'); } });
+      if (v is Map) {
+        v.forEach((k, val) {
+          if (val is Map) {
+            final m = Map<String, dynamic>.from(val);
+            m['id'] = k;
+            m['bookingId'] = m['bookingId'] ?? k;
+            _mergeOne(k.toString(), m, 'rtdb-central');
+          }
+        });
+      }
     });
   }
+
   void _listenRtdbCeo() {
-    // B. RTDB ceoBookings - Nurse _syncToCEO + Client _updateAll (status only)
     FirebaseDatabase.instance.ref('ceoBookings').onValue.listen((e) {
       final v = e.snapshot.value;
-      if (v is Map) v.forEach((k, val) { if (val is Map) { final m = Map<String, dynamic>.from(val); m['id'] = k; m['bookingId'] = m['bookingId'] ?? k; _mergeOne(k.toString(), m, 'rtdb-ceo'); } });
+      if (v is Map) {
+        v.forEach((k, val) {
+          if (val is Map) {
+            final m = Map<String, dynamic>.from(val);
+            m['id'] = k;
+            m['bookingId'] = m['bookingId'] ?? k;
+            _mergeOne(k.toString(), m, 'rtdb-ceo');
+          }
+        });
+      }
     });
   }
+
   void _listenFirestore() {
-    // C. Firestore ceoBookings - Nurse _syncToCEO (status only)
     FirebaseFirestore.instance.collection('ceoBookings').snapshots().listen((snap) {
       for (final doc in snap.docs) {
         final m = Map<String, dynamic>.from(doc.data());
-        m['id'] = doc.id; m['bookingId'] = m['bookingId'] ?? doc.id;
-        m.forEach((k, v) { if (v is Timestamp) m[k] = v.millisecondsSinceEpoch; });
+        m['id'] = doc.id;
+        m['bookingId'] = m['bookingId'] ?? doc.id;
+        m.forEach((k, v) {
+          if (v is Timestamp) m[k] = v.millisecondsSinceEpoch;
+        });
         _mergeOne(doc.id, m, 'fs-ceo');
       }
     }, onError: (_) {});
-    // D. Firestore full bookings: bookingsByClient/*/bookings + bookingsByNurse/*/bookings + nurseBookings/*/bookings
     FirebaseFirestore.instance.collectionGroup('bookings').snapshots().listen((snap) {
       for (final doc in snap.docs) {
         final m = Map<String, dynamic>.from(doc.data());
-        m['id'] = m['bookingId'] ?? m['key'] ?? doc.id; m['bookingId'] = m['bookingId'] ?? doc.id; m['key'] = m['key'] ?? doc.id;
-        m.forEach((k, v) { if (v is Timestamp) m[k] = v.millisecondsSinceEpoch; });
+        m['id'] = m['bookingId'] ?? m['key'] ?? doc.id;
+        m['bookingId'] = m['bookingId'] ?? doc.id;
+        m['key'] = m['key'] ?? doc.id;
+        m.forEach((k, v) {
+          if (v is Timestamp) m[k] = v.millisecondsSinceEpoch;
+        });
         _mergeOne(m['id'].toString(), m, 'fs-full-bookings');
       }
     }, onError: (_) {});
-    // D2. job_offers/*/offers
     FirebaseFirestore.instance.collectionGroup('offers').snapshots().listen((snap) {
       for (final doc in snap.docs) {
         final m = Map<String, dynamic>.from(doc.data());
-        m['id'] = m['bookingId'] ?? m['key'] ?? doc.id; m['bookingId'] = m['bookingId'] ?? doc.id;
-        m.forEach((k, v) { if (v is Timestamp) m[k] = v.millisecondsSinceEpoch; });
+        m['id'] = m['bookingId'] ?? m['key'] ?? doc.id;
+        m['bookingId'] = m['bookingId'] ?? doc.id;
+        m.forEach((k, v) {
+          if (v is Timestamp) m[k] = v.millisecondsSinceEpoch;
+        });
         _mergeOne(m['id'].toString(), m, 'fs-full-offers');
       }
     }, onError: (_) {});
@@ -210,11 +287,17 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
   Future<void> _deleteBooking(Map b) async {
     final displayId = _displayId(b);
     final realId = (b['id'] ?? '').toString();
-    final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
-      title: Text('Delete $displayId ?', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
-      content: Text('Delete PERMANENTLY:\n• RTDB bookings + ceoBookings - $displayId\n• Firestore ceoBookings - $displayId\n• ALL chats / trace / ratings\n\nNo undo. Continue?'),
-      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Yes, Delete All', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))],
-    ));
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text('Delete $displayId ?', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+        content: Text('Delete PERMANENTLY:\n• RTDB bookings + ceoBookings - $displayId\n• Firestore ceoBookings - $displayId\n• ALL chats / trace / ratings\n\nNo undo. Continue?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Yes, Delete All', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+        ],
+      ),
+    );
     if (confirm != true) return;
     await FirebaseDatabase.instance.ref('bookings/$realId').remove();
     await FirebaseDatabase.instance.ref('ceoBookings/$realId').remove();
@@ -223,8 +306,13 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
     await FirebaseDatabase.instance.ref('booking_events/$realId').remove();
     await FirebaseDatabase.instance.ref('booking_ratings/$realId').remove().catchError((_) {});
     await FirebaseDatabase.instance.ref('nurse_locations/$realId').remove().catchError((_) {});
-    try { await FirebaseFirestore.instance.collection('ceoBookings').doc(realId).delete(); } catch (_) {}
-    if (mounted) { setState(() => _merged.remove(realId)); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$displayId deleted'))); }
+    try {
+      await FirebaseFirestore.instance.collection('ceoBookings').doc(realId).delete();
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _merged.remove(realId));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$displayId deleted')));
+    }
   }
 
   List<Map<String, dynamic>> get _filtered {
@@ -261,49 +349,100 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
     return Colors.grey;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: const Text('CEO - Booking Progress (AUTO)', style: TextStyle(fontWeight: FontWeight.bold))),
-      body: Column(children: [
-        const Padding(padding: EdgeInsets.fromLTRB(12, 12, 12, 4), child: Row(children: [Icon(Icons.circle, color: Colors.green, size: 12), SizedBox(width: 6), Text('LIVE - Central + ceoBookings + Firestore full', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold))])),
-        Padding(padding: const EdgeInsets.all(12), child: TextField(onChanged: (v) => setState(() => _search = v), decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search BK_..., client, nurse', border: OutlineInputBorder()))),
-        SingleChildScrollView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [for (final f in ['all', 'pending', 'accepted', 'arrived', 'work_done', 'client_ok', 'cash_rated', 'disputed']) Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(label: Text(f.replaceAll('_', ' ').toUpperCase()), selected: _filter == f, onSelected: (_) => setState(() => _filter = f)))])),
-        const SizedBox(height: 10),
-        Expanded(child: _loading ? const Center(child: CircularProgressIndicator()) : _filtered.isEmpty ? const Center(child: Text('No bookings found')) : ListView.builder(
-          padding: const EdgeInsets.all(12),
-          itemCount: _filtered.length,
-          itemBuilder: (ctx, i) {
-            final b = _filtered[i];
-            final step = _step(b);
-            final steps = ['Pending', 'Accepted', 'Arrived', 'Work Done', 'Client OK', 'Cash + Rated'];
-            return Card(margin: const EdgeInsets.only(bottom: 12), child: Padding(padding: const EdgeInsets.all(4), child: Column(children: [
-              ListTile(
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: b, displayId: _displayId(b)))),
-                leading: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF880E4F), borderRadius: BorderRadius.circular(10)), child: const Icon(Icons.receipt_long, color: Colors.white)),
-                title: Text(_displayId(b), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Color(0xFF880E4F))),
-                subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+  Widget _bookingCard(Map b) {
+    final step = _step(b);
+    final steps = ['Pending', 'Accepted', 'Arrived', 'Work Done', 'Client OK', 'Cash + Rated'];
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Column(
+          children: [
+            ListTile(
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: b, displayId: _displayId(b)))),
+              leading: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: const Color(0xFF880E4F), borderRadius: BorderRadius.circular(10)), child: const Icon(Icons.receipt_long, color: Colors.white)),
+              title: Text(_displayId(b), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Color(0xFF880E4F))),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   const SizedBox(height: 3),
                   Text('Client: ${_clientName(b).isEmpty ? '-' : _clientName(b)}  •  Nurse: ${_nurseName(b).isEmpty ? '-' : _nurseName(b)}'),
                   Text('Total: ${_money(_total(b))}  •  Cash to Nurse: ${_money(_nurseCash(b))}  •  CEO Keeps: ${_money(_ceoFee(b))}'),
                   Text('Date: ${_date(b['createdAt'])}  •  Sources: ${(b['_sources'] as List? ?? []).join(' + ')}'),
                   Text('Central: ${b['_rtdbCentralStatus'] ?? '-'}  •  CEO RTDB: ${b['_rtdbCeoStatus'] ?? '-'}  •  FS CEO: ${b['_fsCeoStatus'] ?? '-'}  •  FS Full: ${b['_fsFullStatus'] ?? '-'}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
                   const SizedBox(height: 4),
-                  Row(children: [Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), decoration: BoxDecoration(color: _statusColor(b), borderRadius: BorderRadius.circular(8)), child: Text('AUTO: ${_label(b)}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)))]),
+                  Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3), decoration: BoxDecoration(color: _statusColor(b), borderRadius: BorderRadius.circular(8)), child: Text('AUTO: ${_label(b)}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold))),
                   const SizedBox(height: 8),
-                  Row(children: [for (int k = 0; k < 6; k++) Expanded(child: Column(children: [Icon(k <= step ? Icons.check_circle : Icons.circle_outlined, color: k <= step ? Colors.green : Colors.grey, size: 20), const SizedBox(height: 2), Text(steps[k], textAlign: TextAlign.center, style: TextStyle(fontSize: 9, color: k <= step ? Colors.green : Colors.grey, fontWeight: k <= step ? FontWeight.bold : FontWeight.normal))]))]),
-                ]),
-                trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  Row(
+                    children: [
+                      for (int k = 0; k < 6; k++)
+                        Expanded(
+                          child: Column(
+                            children: [
+                              Icon(k <= step ? Icons.check_circle : Icons.circle_outlined, color: k <= step ? Colors.green : Colors.grey, size: 20),
+                              const SizedBox(height: 2),
+                              Text(steps[k], textAlign: TextAlign.center, style: TextStyle(fontSize: 9, color: k <= step ? Colors.green : Colors.grey, fontWeight: k <= step ? FontWeight.bold : FontWeight.normal)),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ),
-              Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 10), child: Row(children: [
-                Expanded(child: OutlinedButton.icon(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: b, displayId: _displayId(b)))), icon: const Icon(Icons.visibility, size: 18, color: Color(0xFF880E4F)), label: const Text('Open Trace', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Color(0xFF880E4F))))),
-                const SizedBox(width: 10),
-                Expanded(child: ElevatedButton.icon(onPressed: () => _deleteBooking(b), icon: const Icon(Icons.delete_forever, size: 18, color: Colors.white), label: const Text('Delete Booking', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.red))),
-              ])),
-            ]))),
-          },
-        )),
-      ]),
+              trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BookingTraceDetail(booking: b, displayId: _displayId(b)))), icon: const Icon(Icons.visibility, size: 18, color: Color(0xFF880E4F)), label: const Text('Open Trace', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Color(0xFF880E4F)))),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton.icon(onPressed: () => _deleteBooking(b), icon: const Icon(Icons.delete_forever, size: 18, color: Colors.white), label: const Text('Delete Booking', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.red)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: const Text('CEO - Booking Progress (AUTO)', style: TextStyle(fontWeight: FontWeight.bold))),
+      body: Column(
+        children: [
+          const Padding(padding: EdgeInsets.fromLTRB(12, 12, 12, 4), child: Row(children: [Icon(Icons.circle, color: Colors.green, size: 12), SizedBox(width: 6), Text('LIVE - Central + ceoBookings + Firestore full', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold))])),
+          Padding(padding: const EdgeInsets.all(12), child: TextField(onChanged: (v) => setState(() => _search = v), decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search BK_..., client, nurse', border: OutlineInputBorder()))),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                for (final f in ['all', 'pending', 'accepted', 'arrived', 'work_done', 'client_ok', 'cash_rated', 'disputed'])
+                  Padding(padding: const EdgeInsets.only(right: 8), child: ChoiceChip(label: Text(f.replaceAll('_', ' ').toUpperCase()), selected: _filter == f, onSelected: (_) => setState(() => _filter = f))),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _filtered.isEmpty
+                    ? const Center(child: Text('No bookings found'))
+                    : ListView.builder(
+                        padding: const EdgeInsets.all(12),
+                        itemCount: _filtered.length,
+                        itemBuilder: (ctx, i) => _bookingCard(_filtered[i]),
+                      ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -323,7 +462,9 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
   Map<String, dynamic>? _nurseLoc;
   String _lastStatus = '';
   final TextEditingController _msgCtrl = TextEditingController();
+
   String get _id => (_b['id'] ?? _b['bookingId'] ?? widget.booking['id'] ?? widget.booking['bookingId']).toString();
+
   final List<Map<String, String>> _steps = [
     {'key': 'pending', 'label': 'Pending'},
     {'key': 'accepted', 'label': 'Accepted'},
@@ -337,14 +478,24 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
   void initState() {
     super.initState();
     _b = Map<String, dynamic>.from(widget.booking);
-    // Central cash: if detail came from central, its amount is cash - keep as _centralCash
-    if (_b['_centralCash'] == null && _b['amount'] != null && (_b['totalAmount'] == null && _b['total'] == null)) _b['_centralCash'] = _b['amount'];
+    if (_b['_centralCash'] == null && _b['amount'] != null && _b['totalAmount'] == null && _b['total'] == null) {
+      _b['_centralCash'] = _b['amount'];
+    }
     _lastStatus = _status(_b);
-    _listenRtdbCentral(); _listenRtdbCeo(); _listenFirestoreCeo(); _listenFirestoreFull();
-    _listenMessages(); _listenEvents(); _listenNurseLocation();
+    _listenRtdbCentral();
+    _listenRtdbCeo();
+    _listenFirestoreCeo();
+    _listenFirestoreFull();
+    _listenMessages();
+    _listenEvents();
+    _listenNurseLocation();
   }
+
   @override
-  void dispose() { _msgCtrl.dispose(); super.dispose(); }
+  void dispose() {
+    _msgCtrl.dispose();
+    super.dispose();
+  }
 
   String _status(Map b) {
     var s = (b['status'] ?? 'pending').toString().toLowerCase().trim();
@@ -364,6 +515,7 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
     if (['cancel_pending_ceo'].contains(s)) return 'cancel_pending_ceo';
     return s;
   }
+
   int _step(Map b) {
     final s = _status(b);
     if (s == 'pending') return 0;
@@ -374,15 +526,49 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
     if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 5;
     return 0;
   }
-  double _num(dynamic x) { if (x == null) return 0; if (x is num) return x.toDouble(); return double.tryParse(x.toString()) ?? 0; }
-  double? _numOrNull(dynamic v) { if (v == null) return null; if (v is num) return v.toDouble(); return double.tryParse(v.toString()); }
-  String _date(dynamic ms) { if (ms == null) return ''; final n = ms is num ? ms.toInt() : int.tryParse(ms.toString()) ?? 0; if (n <= 0) return 'Pending'; final d = DateTime.fromMillisecondsSinceEpoch(n); return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}'; }
+
+  double _num(dynamic x) {
+    if (x == null) return 0;
+    if (x is num) return x.toDouble();
+    return double.tryParse(x.toString()) ?? 0;
+  }
+
+  double? _numOrNull(dynamic v) {
+    if (v == null) return null;
+    if (v is num) return v.toDouble();
+    return double.tryParse(v.toString());
+  }
+
+  String _date(dynamic ms) {
+    if (ms == null) return '';
+    final n = ms is num ? ms.toInt() : int.tryParse(ms.toString()) ?? 0;
+    if (n <= 0) return 'Pending';
+    final d = DateTime.fromMillisecondsSinceEpoch(n);
+    return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}';
+  }
+
   String _money(double v) => 'GHS ${v.toStringAsFixed(2)}';
   double _total(Map b) => _num(b['totalAmount'] ?? b['total'] ?? b['grandTotal']);
-  double _nurseCash(Map b) { final c = _num(b['nurseCash'] ?? b['nurseCashAmount'] ?? b['payLater']); if (c > 0) return c; final central = _num(b['_centralCash']); if (central > 0) return central; if (_total(b) > 0) return _total(b) * 0.8; return _num(b['amount']); }
-  double _ceoFee(Map b) { final v = _num(b['ceoFee'] ?? b['amountPaid']); if (v > 0) return v; if (_total(b) > 0) return _total(b) * 0.20; return 0; }
+
+  double _nurseCash(Map b) {
+    final c = _num(b['nurseCash'] ?? b['nurseCashAmount'] ?? b['payLater']);
+    if (c > 0) return c;
+    final central = _num(b['_centralCash']);
+    if (central > 0) return central;
+    if (_total(b) > 0) return _total(b) * 0.8;
+    return _num(b['amount']);
+  }
+
+  double _ceoFee(Map b) {
+    final v = _num(b['ceoFee'] ?? b['amountPaid']);
+    if (v > 0) return v;
+    if (_total(b) > 0) return _total(b) * 0.20;
+    return 0;
+  }
+
   String _clientName(Map b) => (b['clientName'] ?? b['patientName'] ?? b['client'] ?? '').toString();
   String _nurseName(Map b) => (b['nurseName'] ?? b['nurse'] ?? b['assignedNurseName'] ?? '').toString();
+
   double _distanceKm(double lat1, double lon1, double lat2, double lon2) {
     const r = 6371;
     final dLat = (lat2 - lat1) * 3.14159 / 180;
@@ -390,19 +576,20 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
     final a = sin(dLat / 2) * sin(dLat / 2) + cos(lat1 * 3.14159 / 180) * cos(lat2 * 3.14159 / 180) * sin(dLon / 2) * sin(dLon / 2);
     return r * 2 * atan2(sqrt(a), sqrt(1 - a));
   }
+
   Future<void> _logEvent(String action, String by, {String proof = ''}) async {
     await FirebaseDatabase.instance.ref('booking_events/$_id').push().set({'action': action, 'by': by, 'proof': proof, 'createdAt': DateTime.now().millisecondsSinceEpoch});
   }
+
   void _mergeDetail(Map<String, dynamic> incoming, String source) {
     if (!mounted) return;
     setState(() {
-      // Central amount = cash
       if (source == 'rtdb-central' && incoming['amount'] != null) _b['_centralCash'] = incoming['amount'];
       incoming.forEach((k, v) {
         if (v == null) return;
         if (v is String && v.isEmpty) return;
         if (k == 'status') return;
-        if (k == 'amount' && source == 'rtdb-central') return; // don't pollute total
+        if (k == 'amount' && source == 'rtdb-central') return;
         if (_b[k] == null || _num(_b[k]) == 0 && _num(v) != 0) _b[k] = v;
       });
       if (source == 'rtdb-central') _b['_rtdbCentralStatus'] = incoming['status'];
@@ -413,65 +600,117 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
       int bestStep = _step({'status': best});
       for (final k in ['_rtdbCentralStatus', '_rtdbCeoStatus', '_fsCeoStatus', '_fsFullStatus']) {
         final s = _b[k]?.toString();
-        if (s != null && _step({'status': s}) > bestStep) { bestStep = _step({'status': s}); best = s; }
+        if (s != null && _step({'status': s}) > bestStep) {
+          bestStep = _step({'status': s});
+          best = s;
+        }
       }
       _b['status'] = best;
       if (incoming['cashConfirmed'] == true) _b['cashConfirmed'] = true;
       if (incoming['rating'] != null) _b['rating'] = incoming['rating'];
     });
     final s = _status(_b);
-    if (s != _lastStatus && s != 'pending') { _logEvent('AUTO-DETECTED: $s (Central:${_b['_rtdbCentralStatus']} / CEO RTDB:${_b['_rtdbCeoStatus']} / FS CEO:${_b['_fsCeoStatus']} / FS Full:${_b['_fsFullStatus']})', 'SYSTEM (Auto)', proof: 'merged all 4 sources'); _lastStatus = s; }
+    if (s != _lastStatus && s != 'pending') {
+      _logEvent('AUTO-DETECTED: $s (Central:${_b['_rtdbCentralStatus']} / CEO RTDB:${_b['_rtdbCeoStatus']} / FS CEO:${_b['_fsCeoStatus']} / FS Full:${_b['_fsFullStatus']})', 'SYSTEM (Auto)', proof: 'merged all 4 sources');
+      _lastStatus = s;
+    }
     _checkGpsAutoMark();
   }
+
   void _listenRtdbCentral() {
-    FirebaseDatabase.instance.ref('bookings/$_id').onValue.listen((e) { final v = e.snapshot.value; if (v is Map) { final m = Map<String, dynamic>.from(v); m['id'] = _id; _mergeDetail(m, 'rtdb-central'); } });
+    FirebaseDatabase.instance.ref('bookings/$_id').onValue.listen((e) {
+      final v = e.snapshot.value;
+      if (v is Map) {
+        final m = Map<String, dynamic>.from(v);
+        m['id'] = _id;
+        _mergeDetail(m, 'rtdb-central');
+      }
+    });
   }
+
   void _listenRtdbCeo() {
-    FirebaseDatabase.instance.ref('ceoBookings/$_id').onValue.listen((e) { final v = e.snapshot.value; if (v is Map) { final m = Map<String, dynamic>.from(v); m['id'] = _id; _mergeDetail(m, 'rtdb-ceo'); } });
+    FirebaseDatabase.instance.ref('ceoBookings/$_id').onValue.listen((e) {
+      final v = e.snapshot.value;
+      if (v is Map) {
+        final m = Map<String, dynamic>.from(v);
+        m['id'] = _id;
+        _mergeDetail(m, 'rtdb-ceo');
+      }
+    });
   }
+
   void _listenFirestoreCeo() {
     FirebaseFirestore.instance.collection('ceoBookings').doc(_id).snapshots().listen((doc) {
       if (!doc.exists) return;
-      final m = Map<String, dynamic>.from(doc.data() ?? {}); m['id'] = _id;
-      m.forEach((k, v) { if (v is Timestamp) m[k] = v.millisecondsSinceEpoch; });
+      final m = Map<String, dynamic>.from(doc.data() ?? {});
+      m['id'] = _id;
+      m.forEach((k, v) {
+        if (v is Timestamp) m[k] = v.millisecondsSinceEpoch;
+      });
       _mergeDetail(m, 'fs-ceo');
     }, onError: (_) {});
   }
+
   void _listenFirestoreFull() {
-    FirebaseFirestore.instance.collectionGroup('bookings').where(FieldPath.documentId(), isEqualTo: _id).snapshots().listen((snap) {
+    FirebaseFirestore.instance.collectionGroup('bookings').snapshots().listen((snap) {
       for (final doc in snap.docs) {
-        final m = Map<String, dynamic>.from(doc.data()); m['id'] = _id;
-        m.forEach((k, v) { if (v is Timestamp) m[k] = v.millisecondsSinceEpoch; });
+        if (doc.id != _id) continue;
+        final m = Map<String, dynamic>.from(doc.data());
+        m['id'] = _id;
+        m.forEach((k, v) {
+          if (v is Timestamp) m[k] = v.millisecondsSinceEpoch;
+        });
         _mergeDetail(m, 'fs-full');
       }
     }, onError: (_) {});
   }
+
   void _listenMessages() {
     FirebaseDatabase.instance.ref('booking_messages/$_id').onValue.listen((e) {
       final v = e.snapshot.value;
       final List<Map<String, dynamic>> list = [];
-      if (v is Map) { v.forEach((k, val) { if (val is Map) { final m = Map<String, dynamic>.from(val); m['id'] = k; list.add(m); } }); }
+      if (v is Map) {
+        v.forEach((k, val) {
+          if (val is Map) {
+            final m = Map<String, dynamic>.from(val);
+            m['id'] = k;
+            list.add(m);
+          }
+        });
+      }
       list.sort((a, b) => (a['createdAt'] ?? 0).toString().compareTo((b['createdAt'] ?? 0).toString()));
       if (mounted) setState(() => _messages = list);
     });
   }
+
   void _listenEvents() {
-    // Evidence: booking_events - Nurse _logCeoEvidence writes here, e.g. "AUTO: Status -> in_progress"
     FirebaseDatabase.instance.ref('booking_events/$_id').onValue.listen((e) {
       final v = e.snapshot.value;
       final List<Map<String, dynamic>> list = [];
-      if (v is Map) { v.forEach((k, val) { if (val is Map) { final m = Map<String, dynamic>.from(val); m['id'] = k; list.add(m); } }); }
+      if (v is Map) {
+        v.forEach((k, val) {
+          if (val is Map) {
+            final m = Map<String, dynamic>.from(val);
+            m['id'] = k;
+            list.add(m);
+          }
+        });
+      }
       list.sort((a, b) => (b['createdAt'] ?? 0).toString().compareTo((a['createdAt'] ?? 0).toString()));
       if (mounted) setState(() => _events = list);
     });
   }
+
   void _listenNurseLocation() {
-    // Nurse _onNursePos writes nurse_locations/{BK} every 10m + Firestore bookingsByNurse nurseLiveLat/Lng
     FirebaseDatabase.instance.ref('nurse_locations/$_id').onValue.listen((e) {
       final v = e.snapshot.value;
-      if (v is Map && mounted) { setState(() => _nurseLoc = Map<String, dynamic>.from(v)); _checkGpsAutoMark(); }
+      if (v is Map && mounted) {
+        setState(() => _nurseLoc = Map<String, dynamic>.from(v));
+        _checkGpsAutoMark();
+      }
     });
   }
+
   Future<void> _checkGpsAutoMark() async {
     if (_nurseLoc == null) return;
     final nLat = _numOrNull(_nurseLoc!['lat'] ?? _nurseLoc!['latitude'] ?? _nurseLoc!['nurseLiveLat']);
@@ -481,12 +720,12 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
     if (nLat == null || nLng == null || cLat == null || cLng == null) return;
     final dist = _distanceKm(nLat, nLng, cLat, cLng);
     final s = _status(_b);
-    // Same rule as Nurse + Client: <=100m + accepted/on_the_way -> arrived (CEO does NOT override Nurse, just logs if Nurse hasn't yet)
     if ((s == 'accepted' || s == 'on_the_way') && dist <= 0.1) {
       await FirebaseDatabase.instance.ref('ceoBookings/$_id').update({'status': 'arrived', 'arrivedBy': 'system_auto', 'arrivedAt': DateTime.now().millisecondsSinceEpoch});
       await _logEvent('AUTO-MARKED: arrived', 'SYSTEM (Auto)', proof: 'GPS within ${(dist * 1000).toStringAsFixed(0)}m');
     }
   }
+
   Future<void> _sendCeoMessage() async {
     final txt = _msgCtrl.text.trim();
     if (txt.isEmpty) return;
@@ -503,43 +742,127 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
     final cLng = _numOrNull(_b['patientLng'] ?? _b['clientLng'] ?? _b['patientLongitude']);
     double? distKm;
     if (nLat != null && nLng != null && cLat != null && cLng != null) distKm = _distanceKm(nLat, nLng, cLat, cLng);
-
     return Scaffold(
       appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: Text(widget.displayId, style: const TextStyle(fontWeight: FontWeight.bold))),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Client: ${_clientName(_b).isEmpty ? '-' : _clientName(_b)}  •  Nurse: ${_nurseName(_b).isEmpty ? '-' : _nurseName(_b)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-            const SizedBox(height: 6),
-            Text('Service: ${_b['serviceType'] ?? _b['service'] ?? ''}'),
-            Text('Total: ${_money(_total(_b))}  •  Cash to Nurse: ${_money(_nurseCash(_b))}  •  CEO Keeps: ${_money(_ceoFee(_b))}', style: const TextStyle(fontWeight: FontWeight.bold)),
-            Text('Address: ${_b['patientLocation'] ?? _b['address'] ?? _b['location'] ?? ''}'),
-            Text('Merged: ${_status(_b)}  •  Central: ${_b['_rtdbCentralStatus'] ?? '-'}  •  CEO RTDB: ${_b['_rtdbCeoStatus'] ?? '-'}  •  FS CEO: ${_b['_fsCeoStatus'] ?? '-'}  •  FS Full: ${_b['_fsFullStatus'] ?? '-'}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-            const SizedBox(height: 6),
-            Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), decoration: BoxDecoration(color: step >= 5 ? Colors.green : step == 0 ? Colors.orange : Colors.blue, borderRadius: BorderRadius.circular(8)), child: Text('AUTO: ${_status(_b).toUpperCase()}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-            if (distKm != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('📍 Nurse distance: ${distKm.toStringAsFixed(2)} km from client', style: const TextStyle(fontWeight: FontWeight.bold))),
-          ]))),
-          const SizedBox(height: 12),
-          Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Progress', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-            const SizedBox(height: 8),
-            for (int i = 0; i < _steps.length; i++) Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Column(children: [Container(width: 24, height: 24, decoration: BoxDecoration(shape: BoxShape.circle, color: i <= step ? Colors.green : Colors.grey), child: i <= step ? const Icon(Icons.check, size: 14, color: Colors.white) : null), if (i != _steps.length - 1) Container(width: 2, height: 24, color: Colors.grey)]),
-              const SizedBox(width: 12),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_steps[i]['label'] ?? '', style: TextStyle(fontWeight: i == step ? FontWeight.bold : FontWeight.normal)), Text(_date(_b['${_steps[i]['key']}At']), style: const TextStyle(color: Colors.grey, fontSize: 12))])),
-              if (i == step) const Text('IN PROGRESS', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
-            ]),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Client: ${_clientName(_b).isEmpty ? '-' : _clientName(_b)}  •  Nurse: ${_nurseName(_b).isEmpty ? '-' : _nurseName(_b)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    const SizedBox(height: 6),
+                    Text('Service: ${_b['serviceType'] ?? _b['service'] ?? ''}'),
+                    Text('Total: ${_money(_total(_b))}  •  Cash to Nurse: ${_money(_nurseCash(_b))}  •  CEO Keeps: ${_money(_ceoFee(_b))}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                    Text('Address: ${_b['patientLocation'] ?? _b['address'] ?? _b['location'] ?? ''}'),
+                    Text('Merged: ${_status(_b)}  •  Central: ${_b['_rtdbCentralStatus'] ?? '-'}  •  CEO RTDB: ${_b['_rtdbCeoStatus'] ?? '-'}  •  FS CEO: ${_b['_fsCeoStatus'] ?? '-'}  •  FS Full: ${_b['_fsFullStatus'] ?? '-'}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                    const SizedBox(height: 6),
+                    Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), decoration: BoxDecoration(color: step >= 5 ? Colors.green : step == 0 ? Colors.orange : Colors.blue, borderRadius: BorderRadius.circular(8)), child: Text('AUTO: ${_status(_b).toUpperCase()}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+                    if (distKm != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('📍 Nurse distance: ${distKm.toStringAsFixed(2)} km from client', style: const TextStyle(fontWeight: FontWeight.bold))),
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 12),
-            const Text('Live from Central + ceoBookings + Firestore full. No manual update needed.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey)),
-          ]))),
-          const SizedBox(height: 12),
-          Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Trace / Evidence Log', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)), const SizedBox(height: 8), if (_events.isEmpty) const Text('No events yet - Nurse _logCeoEvidence writes here automatically.', style: TextStyle(color: Colors.grey)), for (final ev in _events) ListTile(leading: const Icon(Icons.history, size: 20), title: Text(ev['action']?.toString() ?? ''), subtitle: Text('${ev['by'] ?? ''} • ${_date(ev['createdAt'])}${ev['proof'] != null && ev['proof'].toString().isNotEmpty ? '\nProof: ${ev['proof']}' : ''}'))]))),
-          const SizedBox(height: 12),
-          Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Chat (CEO can talk here)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)), const SizedBox(height: 8), if (_messages.isEmpty) const Text('No messages yet.', style: TextStyle(color: Colors.grey)), for (final m in _messages) ListTile(leading: CircleAvatar(child: Text((m['sender'] ?? '?').toString().substring(0, 1))), title: Text(m['sender']?.toString() ?? ''), subtitle: Text('${m['text'] ?? ''}\n${_date(m['createdAt'])}')), Row(children: [Expanded(child: TextField(controller: _msgCtrl, decoration: const InputDecoration(hintText: 'Type message as CEO...', border: OutlineInputBorder()))), const SizedBox(width: 8), IconButton(onPressed: _sendCeoMessage, icon: const Icon(Icons.send, color: Color(0xFF880E4F)))])]))),
-          const SizedBox(height: 12),
-          Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Cash & Ratings', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)), const SizedBox(height: 8), Text('Total: ${_money(_total(_b))}  •  Cash to Nurse: ${_money(_nurseCash(_b))}  •  CEO Keeps: ${_money(_ceoFee(_b))}'), Text('Cash Confirmed: ${_b['cashConfirmed'] == true ? 'YES ✅' : 'NO - Pending'}'), Text('Rating: ${_b['rating'] ?? 'Not rated yet'}  •  Rated: ${_b['rated'] == true ? 'YES' : 'NO'}')])))
-        ]),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Progress', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    const SizedBox(height: 8),
+                    for (int i = 0; i < _steps.length; i++)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Column(
+                            children: [
+                              Container(width: 24, height: 24, decoration: BoxDecoration(shape: BoxShape.circle, color: i <= step ? Colors.green : Colors.grey), child: i <= step ? const Icon(Icons.check, size: 14, color: Colors.white) : null),
+                              if (i != _steps.length - 1) Container(width: 2, height: 24, color: Colors.grey),
+                            ],
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(_steps[i]['label'] ?? '', style: TextStyle(fontWeight: i == step ? FontWeight.bold : FontWeight.normal)),
+                                Text(_date(_b['${_steps[i]['key']}At']), style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                              ],
+                            ),
+                          ),
+                          if (i == step) const Text('IN PROGRESS', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
+                        ],
+                      ),
+                    const SizedBox(height: 12),
+                    const Text('Live from Central + ceoBookings + Firestore full. No manual update needed.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Trace / Evidence Log', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    const SizedBox(height: 8),
+                    if (_events.isEmpty) const Text('No events yet - Nurse _logCeoEvidence writes here automatically.', style: TextStyle(color: Colors.grey)),
+                    for (final ev in _events)
+                      ListTile(leading: const Icon(Icons.history, size: 20), title: Text(ev['action']?.toString() ?? ''), subtitle: Text('${ev['by'] ?? ''} • ${_date(ev['createdAt'])}${ev['proof'] != null && ev['proof'].toString().isNotEmpty ? '\nProof: ${ev['proof']}' : ''}')),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Chat (CEO can talk here)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    const SizedBox(height: 8),
+                    if (_messages.isEmpty) const Text('No messages yet.', style: TextStyle(color: Colors.grey)),
+                    for (final m in _messages)
+                      ListTile(leading: CircleAvatar(child: Text((m['sender'] ?? '?').toString().substring(0, 1))), title: Text(m['sender']?.toString() ?? ''), subtitle: Text('${m['text'] ?? ''}\n${_date(m['createdAt'])}')),
+                    Row(
+                      children: [
+                        Expanded(child: TextField(controller: _msgCtrl, decoration: const InputDecoration(hintText: 'Type message as CEO...', border: OutlineInputBorder()))),
+                        const SizedBox(width: 8),
+                        IconButton(onPressed: _sendCeoMessage, icon: const Icon(Icons.send, color: Color(0xFF880E4F))),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Cash & Ratings', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    const SizedBox(height: 8),
+                    Text('Total: ${_money(_total(_b))}  •  Cash to Nurse: ${_money(_nurseCash(_b))}  •  CEO Keeps: ${_money(_ceoFee(_b))}'),
+                    Text('Cash Confirmed: ${_b['cashConfirmed'] == true ? 'YES ✅' : 'NO - Pending'}'),
+                    Text('Rating: ${_b['rating'] ?? 'Not rated yet'}  •  Rated: ${_b['rated'] == true ? 'YES' : 'NO'}'),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
