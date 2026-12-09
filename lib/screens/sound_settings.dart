@@ -31,6 +31,7 @@ class SoundService {
     repeat3 = prefs.getBool('lcg_sound_repeat') ?? true;
     vibrateOn = prefs.getBool('lcg_sound_vibrate') ?? true;
     keepRingingOpt = prefs.getBool('lcg_sound_keep') ?? false;
+    soundEnabled = prefs.getBool('lcg_sound_enabled') ?? false;
   }
 
   static Future<void> save() async {
@@ -40,6 +41,7 @@ class SoundService {
     await prefs.setBool('lcg_sound_repeat', repeat3);
     await prefs.setBool('lcg_sound_vibrate', vibrateOn);
     await prefs.setBool('lcg_sound_keep', keepRingingOpt);
+    await prefs.setBool('lcg_sound_enabled', soundEnabled);
   }
 
   static Future<void> enableSound() async {
@@ -139,10 +141,15 @@ class SoundService {
     }
   }
 
+  static Future<void> playStep(int step) async {
+    const names = ['Pending', 'Accepted', 'Arrived', 'Work Done', 'Client OK', 'Cash + Rated'];
+    await playCustomSound('booking-step-$step-${names[step.clamp(0, 5)]}');
+  }
+
   // Same as HTML playCustomSound(reason)
   static Future<void> playCustomSound([String reason = 'test']) async {
-    if (!soundEnabled) return;
     await load();
+    if (!soundEnabled) return;
     final repeat = repeat3;
     final keep = keepRingingOpt;
     int count = repeat ? 3 : 1;
