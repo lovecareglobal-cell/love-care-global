@@ -104,6 +104,35 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (mounted) setState(() {});
   }
 
+
+  Map _mergeBooking(Map existing, Map incoming) {
+    // Never let a stale copy downgrade a newer confirm/cash step.
+    final oldStep = _step(existing);
+    final newStep = _step(incoming);
+    final out = Map<String, dynamic>.from(existing);
+    incoming.forEach((k, v) {
+      if (v == null) return;
+      if (v is String && v.isEmpty) return;
+      if (k == 'status') return; // handled below by highest step
+      // Flags once true stay true.
+      if ((k == 'clientConfirmedFinished' || k == 'clientOK' || k == 'cashReceivedByNurse' || k == 'nurseConfirmedCash' || k == 'cashPaidToNurse' || k == 'cashConfirmedByClient' || k == 'rated') && v == true) { out[k] = true; return; }
+      if (out[k] == null || (out[k] is String && out[k].toString().isEmpty)) out[k] = v;
+      else if (newStep >= oldStep) out[k] = v;
+    });
+    if (newStep > oldStep) {
+      out['status'] = incoming['status'];
+    } else if (newStep == oldStep && incoming['status'] != null) {
+      // Same step: keep the fresher copy.
+      final inT = int.tryParse('${incoming['lastChangedAt'] ?? incoming['updatedAt'] ?? 0}') ?? 0;
+      final outT = int.tryParse('${out['lastChangedAt'] ?? out['updatedAt'] ?? 0}') ?? 0;
+      if (inT >= outT) out['status'] = incoming['status'];
+    }
+    // Re-derive: flags alone must keep the step even if status came from a stale copy.
+    if ((out['cashReceivedByNurse'] == true || out['nurseConfirmedCash'] == true) && _step(out) < 5) out['status'] = 'cash_received_by_nurse';
+    else if ((out['clientConfirmedFinished'] == true || out['clientOK'] == true) && _step(out) < 4 && _step(out) < 5) out['status'] = 'client_confirmed_finished';
+    return out;
+  }
+
   // ===== READ PRIVATELY FROM SELECTED NURSE AT FIRESTORE =====
   Future<void> _loadAllFromFirestoreNurse({bool silent = false}) async {
     final fs = FirebaseFirestore.instance;
@@ -135,7 +164,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           final m = Map<String, dynamic>.from(d.data());
           m['key'] = d.id;
           m['bookingId'] = d.id;
-          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id]!.addAll(m);
+          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id] = _mergeBooking(merged[d.id]!, m);
           final nid = (m['nurseId'] ?? '').toString();
           if (nid.isNotEmpty) nurseIds.add(nid);
         }
@@ -155,7 +184,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           final cu = (m['clientId'] ?? m['clientUid'] ?? m['userId'] ?? '').toString();
           final isMine = myEmails.contains(ce) || myEmails.contains(ceKey) || myUids.contains(cu) || merged.containsKey(d.id);
           if (!isMine) continue;
-          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id]!.addAll(m);
+          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id] = _mergeBooking(merged[d.id]!, m);
         }
       } catch (_) {}
       try {
@@ -169,7 +198,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           final cu = (m['clientId'] ?? m['clientUid'] ?? m['userId'] ?? '').toString();
           final isMine = myEmails.contains(ce) || myEmails.contains(ceKey) || myUids.contains(cu) || merged.containsKey(d.id);
           if (!isMine) continue;
-          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id]!.addAll(m);
+          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id] = _mergeBooking(merged[d.id]!, m);
         }
       } catch (_) {}
     }
@@ -370,6 +399,20 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         await db.ref('bookingsByNurse/$nurseId/$id').update(payload);
         await db.ref('nurseBookings/$nurseId/$id').update(payload);
       }
+    } catch (_) {}
+
+    // 2b. SAVE FIRESTORE TOO - My Bookings READS from Firestore, so RTDB-only writes were instantly overwritten by the stale Firestore copy (the 1-sec unmark bug).
+    try {
+      final fs = FirebaseFirestore.instance;
+      for (final k in [...myEmails, ...myUids]) {
+        if (k.isEmpty) continue;
+        await fs.collection('bookingsByClient').doc(k).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
+      }
+      if (nurseId.isNotEmpty) {
+        await fs.collection('bookingsByNurse').doc(nurseId).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
+        await fs.collection('job_offers').doc(nurseId).collection('offers').doc(id).set(payload, SetOptions(merge: true));
+      }
+      await fs.collection('ceoBookings').doc(id).set(payload, SetOptions(merge: true));
     } catch (_) {}
 
     // 3. SAVE RTDB CEO - PROGRESS + NOTIFICATION
