@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
+import 'sound_settings.dart';
 
 /// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT
 /// SAVE: Privately at RTDB
@@ -297,9 +298,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       (b['trackingAllowed'] == true || b['canClientTrack'] == true);
   double _myRating(Map b) => _num(b['rating'] ?? 0);
 
-  void _playStageSound() {
+  void _playStageSound([int? step]) async {
     if (!_soundOn) return;
     try { SystemSound.play(SystemSoundType.alert); } catch (_) {}
+    await SoundService.playStep(step ?? 0);
   }
 
   double _haversine(double lat1, double lon1, double lat2, double lon2) {
@@ -323,7 +325,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     for (final b in bookings) {
       final step = _step(b);
       final id = _key(b);
-      if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) _playStageSound();
+      if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) _playStageSound(step);
       _lastStep[id] = step;
     }
     _firstLoadDone = true;
@@ -347,7 +349,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         final etaMin = (dist / 1000 / 30 * 60).ceil();
         if (dist <= 100) {
           await _updateAll(b, {'status': 'arrived', 'arrivedBy': 'system_auto', 'arrivedAt': DateTime.now().millisecondsSinceEpoch, 'proximityMessage': 'Nurse has arrived', 'proximityEta': 'Your nurse is at your home now', 'nurseDistanceMeters': dist, 'journeyUpdate': 'Arrived'});
-          _playStageSound();
+          _playStageSound(2);
           _toast('Nurse has arrived at your home');
           continue;
         }
