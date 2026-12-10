@@ -505,8 +505,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       _toast('Wait - nurse must accept and do work first');
       return;
     }
-    if (_timerStarted(b) && !_timerDone(b)) {
-      _toast('Timer never finish yet - ${_remainingText(b)}');
+    if (!_timerDone(b)) {
+      _toast('Period not reached - ${_remainingText(b)} - Cannot confirm yet');
       return;
     }
     final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
@@ -531,8 +531,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       _toast('Wait - nurse must accept and do work first');
       return;
     }
-    if (_timerStarted(b) && !_timerDone(b)) {
-      _toast('Timer never finish yet - ${_remainingText(b)}');
+    if (!_timerDone(b)) {
+      _toast('Period not reached - ${_remainingText(b)} - Cannot confirm cash yet');
       return;
     }
     final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
@@ -614,10 +614,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   }
 
   // ===== EXTENSION: book SAME nurse again after rating =====
-  // Only after rating, only for a finished booking. Opens Book Nurse with
-  // the SAME nurse pre-selected + same client/patient/care prefilled.
-  // Client picks a new period and pays another 20% - new BK_ id is born.
-  // If nurse took another client meanwhile, Book Nurse busy-check blocks it.
   void _extendSameNurse(Map b) {
     final nurseId = (b['nurseId'] ?? b['nurseUid'] ?? '').toString();
     if (nurseId.isEmpty) { _toast('Nurse not found for this booking'); return; }
@@ -1068,10 +1064,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           const SizedBox(width: 4),
           Text('You rated ${_myRating(b).toStringAsFixed(0)} / 5', style: const TextStyle(color: Colors.white70, fontSize: 12)),
         ]),
-        // EXTENSION: only after rating + finished. Same nurse, another 20%, new period.
         if (_isRated(b) && ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) Padding(
           padding: const EdgeInsets.only(top: 10),
-          child: SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () => _extendSameNurse(b), icon: const Icon(Icons.repeat, color: Colors.black), label: Text('Extend - Book Same Nurse Again - Pay Another 20%', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn))),
+          child: SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () => _extendSameNurse(b), icon: const Icon(Icons.repeat, color: Colors.black), label: const Text('Extend - Book Same Nurse Again - Pay Another 20%', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn))),
         ),
         if (s == 'rejected_by_nurse') Row(children: [
           Expanded(child: ElevatedButton(onPressed: () => _requestCancel(b), child: const Text('Request Refund', style: TextStyle(fontSize: 12)))),
