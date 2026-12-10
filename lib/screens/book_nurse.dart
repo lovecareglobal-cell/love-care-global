@@ -110,7 +110,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     _loadRates();
     _loadNurses();
     _listenLiveRatings();
-    _listenRatingsRecomputed();
     _getGPS();
   }
 
@@ -181,26 +180,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       });
       if (!_disposed && mounted) setState(() { _liveRatings.clear(); _liveRatings.addAll(next); });
     });
-  }
-
-  void _listenRatingsRecomputed() {
-    // Same ONE TRUTH as Nurse Dashboard: recompute from individual ratings.
-    // Recomputed average wins over stored ratingAvg, so both screens always match.
-    final Map<String, Map<String, double>> sums = {}; // nurseId -> {sum, count}
-    void apply(String nid, double r, String key) {
-      if (nid.isEmpty || r <= 0) return;
-      sums.putIfAbsent(nid, () => {'sum': 0, 'count': 0});
-      sums[nid]!['sum'] = sums[nid]!['sum']! + r;
-      sums[nid]!['count'] = sums[nid]!['count']! + 1;
-      final next = Map<String, Map<String, double>>.from(_liveRatings);
-      for (final e in sums.entries) { next[e.key] = {'avg': e.value['sum']! / e.value['count']!, 'count': e.value['count']!}; }
-      if (!_disposed && mounted) setState(() { _liveRatings.clear(); _liveRatings.addAll(next); });
-    }
-    final db = FirebaseDatabase.instance;
-    db.ref('ratings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) { if (v is Map) { final m = _asMap(v); apply((m['nurseId'] ?? m['nurseUid'] ?? '').toString(), _asDouble(m['rating'] ?? m['stars'] ?? 0), '$k'); } }); });
-    db.ref('nurseRatings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((nid, v) { if (v is Map) (v as Map).forEach((k, vv) { if (vv is Map) { final m = _asMap(vv); apply(nid.toString(), _asDouble(m['rating'] ?? m['stars'] ?? 0), '$k'); } else if (vv is num) apply(nid.toString(), vv.toDouble(), '$k'); }); }); });
-    db.ref('bookings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) { if (v is Map) { final m = _asMap(v); final r = _asDouble(m['rating'] ?? 0); if (r > 0) apply((m['nurseId'] ?? m['nurseUid'] ?? '').toString(), r, 'booking/$k'); } }); });
-    FirebaseFirestore.instance.collection('ratings').snapshots().listen((s) { for (final d in s.docs) { final m = d.data(); apply((m['nurseId'] ?? m['nurseUid'] ?? '').toString(), _asDouble(m['rating'] ?? m['stars'] ?? 0), 'fs/${d.id}'); } });
   }
 
   double _haversine(double lat1, double lon1, double lat2, double lon2) {
@@ -389,10 +368,41 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     }
   }
 
+  bool _bookingPeriodOver2(Map m) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final k in ['expectedEndAt', 'endAt', 'workEndAt', 'bookingEndAt', 'endTimeMs']) {
+      final v = int.tryParse('${m[k] ?? 0}') ?? 0;
+      if (v > 0) return now >= v;
+    }
+    final day = int.tryParse('${m['createdAt'] ?? m['time'] ?? 0}') ?? 0;
+    final endStr = (m['endTime'] ?? '').toString();
+    if (day > 0 && endStr.contains(':')) {
+      try { final parts = endStr.split(':'); final d = DateTime.fromMillisecondsSinceEpoch(day); final end = DateTime(d.year, d.month, d.day, int.parse(parts[0]), int.parse(parts[1])); return now >= end.millisecondsSinceEpoch; } catch (_) {}
+    }
+    return false;
+  }
+
   Future<void> _loadNurses() async {
     if (clientLat == null || clientLng == null) return;
     try {
       final snap = await FirebaseDatabase.instance.ref('onlineNurses').get();
+      final Set<String> busyIds = {};
+      try {
+        const activeStatuses = {'accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_started', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed'};
+        for (final path in ['bookings', 'ceoBookings']) {
+          final bs = await FirebaseDatabase.instance.ref(path).get();
+          if (bs.exists && bs.value is Map) {
+            (bs.value as Map).forEach((_, bv) {
+              if (bv is Map) {
+                final m = Map<String, dynamic>.from(bv.map((k, v) => MapEntry(k.toString(), v)));
+                final s = (m['status'] ?? '').toString().toLowerCase().trim();
+                final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
+                if (nid.isNotEmpty && activeStatuses.contains(s) && !_bookingPeriodOver2(m)) busyIds.add(nid);
+              }
+            });
+          }
+        }
+      } catch (_) {}
       final nurseSnap = await FirebaseDatabase.instance.ref('nurses').get();
       final locSnap = await FirebaseDatabase.instance.ref('nurseLocations').get();
       if (_disposed || !mounted) return;
@@ -413,6 +423,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         try {
           final uid = entry.key.toString();
           if (!onlineIds.contains(uid)) continue;
+          if (busyIds.contains(uid)) continue;
+          final nBusy = entry.value is Map ? Map<String, dynamic>.from(entry.value as Map) : <String, dynamic>{};
+          if (nBusy['isBusy'] == true || nBusy['hasActiveBooking'] == true || (nBusy['currentBookingId'] ?? '').toString().isNotEmpty) continue;
           if (entry.value is! Map) continue;
           final n = Map<String, dynamic>.from(entry.value as Map);
           final locRaw = locMap[uid];
@@ -441,6 +454,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       setState(() {
         onlineNurses = list;
         _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
+        if (selectedNurseId != null && busyIds.contains(selectedNurseId)) { selectedNurseId = null; selectedNurseName = ''; selectedNursePhone = ''; }
         if (list.isNotEmpty && selectedNurseId == null) {
           selectedNurseId = list.first['uid']?.toString();
           selectedNurseName = (list.first['name'] ?? '').toString();
@@ -1019,7 +1033,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   }
 
   Widget _clockButton(String label, String value, VoidCallback onTap) {
-    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14), decoration: BoxDecoration(border: Border.all(color: Colors.white38), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.schedule, color: Colors.white70, size: 18), const SizedBox(width: 8), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)), Text(_formatTime(value), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16))]))]))));
+    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14), decoration: BoxDecoration(border: Border.all(color: Colors.white38), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.schedule, color: Colors.white70, size: 18), const SizedBox(width: 8), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)), Text(_formatTime(value), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16))]))])));
   }
 
   Widget _sectionTitle(String t) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)));
