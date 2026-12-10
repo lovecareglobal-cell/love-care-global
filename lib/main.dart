@@ -389,9 +389,10 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
     );
   }
 }
-// ================= 1-HOUR RESUME RULE - FIXED =================
-// Close app -> reopen within 1 hour -> back to where you left, continue.
-// Close app -> reopen after 1 hour -> signed out, must login again.
+// ================= RESUME RULE - 1 HOUR REMOVED =================
+// 1 HOUR REMOVED - no auto-logout any more.
+// Close app -> reopen ANY time later -> back to where you left, stay logged in.
+// Only the Logout button signs you out.
 //
 // BUG THAT WAS FIXED:
 // _ResumeObserver only read RouteSettings.name. Most pushes use
@@ -404,12 +405,11 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
 // 1. Observer now also tries to infer the screen from the route string /
 //    arguments, so named + unnamed pushes both save.
 // 2. StartupGate NO LONGER returns HomePage just because lastScreen == 'home'.
-//    If a nurse/client is still logged in + approved + within 1 hour, it
+//    If a nurse/client is still logged in + approved, it
 //    returns their Dashboard (or their last sub-screen) even when the saved
 //    screen is 'home' / empty / missing. That covers the old installs where
 //    lcg_last_screen was never saved.
-// 3. lcg_last_active == 0 (no close time, e.g. after app update) is treated
-//    as WITHIN 1 hour when a user is logged in, not as expired.
+// 3. lcg_last_active is kept for info only - it never logs you out now.
 // 4. LoveCareHomePage only saves 'home' when nobody is logged in, so it
 //    can no longer erase a saved dashboard.
 class _ResumeObserver extends NavigatorObserver {
@@ -484,21 +484,12 @@ class StartupGate extends StatelessWidget {
       final prefs = await SharedPreferences.getInstance();
       final lastActive = prefs.getInt('lcg_last_active') ?? 0;
       final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      final elapsedMs = lastActive == 0 ? 0 : (nowMs - lastActive);
-      final withinHour = lastActive == 0 ? true : elapsedMs < 60 * 60 * 1000;
       final normLast = lastScreen.replaceAll('/', '').replaceAll('-', '_').toLowerCase();
       // No logged-in user -> homepage. Do not erase saved screen here.
       if (user == null) return LoveCareHomePage();
-      // AFTER 1 HOUR: signed out, must login again.
-      if (!withinHour) {
-        try { await FirebaseAuth.instance.signOut(); } catch (_) {}
-        try {
-          await prefs.remove('lcg_last_screen');
-          await prefs.remove('lcg_last_active');
-        } catch (_) {}
-        return AuthChoicePage();
-      }
+      // NO TIME LIMIT: 1-hour auto-logout REMOVED completely.
+      // We never sign out here, no matter how long the app was closed.
+      // lastActive is still saved for info, but never used to log you out.
       final clientPending = prefs.getBool('client_pending_verification') == true;
       final nursePending = prefs.getBool('nurse_pending_verification') == true;
       if (clientPending) return ClientRegistrationPage();
@@ -529,7 +520,7 @@ class StartupGate extends StatelessWidget {
             await prefs.setString('clientUid', uid);
             await prefs.setBool('client_pending_verification', false);
             // FIX: even if saved screen is 'home' / missing, approved client
-            // within 1 hour goes to dashboard, not homepage/login.
+            // always goes to dashboard, not homepage/login. No time limit.
             final resumeClient = _screenForLastScreen(normLast, false);
             if (resumeClient != null) { await _saveResume(normLast); return resumeClient; }
             await _saveResume('client_dashboard');
@@ -547,7 +538,7 @@ class StartupGate extends StatelessWidget {
           final d = nDoc.exists ? (nDoc.data() ?? {}) : (pDoc.data() ?? {});
           if (fresh.emailVerified && d['isApproved'] == true) {
             // FIX: same fallback for nurse. Saved 'home' no longer sends
-            // an approved nurse to Login after 2 mins.
+            // an approved nurse to Login after 2 mins. No time limit.
             final resumeNurse = _screenForLastScreen(normLast, true);
             if (resumeNurse != null) { await _saveResume(normLast); return resumeNurse; }
             await _saveResume('nurse_dashboard');
