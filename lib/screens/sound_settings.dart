@@ -75,7 +75,6 @@ class SoundService {
     }
   }
 
-  // BACKWARD-COMPAT: dashboard_alerts.dart -> playCustomSound, my_bookings / nurse_dashboard -> playStep
   static Future<bool> playCustomSound([String? name]) async {
     if (!await isEnabled()) return false;
     final ok = await play();
@@ -149,7 +148,7 @@ class _SoundSettingsScreenState extends State<SoundSettingsScreen> {
   double _volume = 1.0;
   String _choice = 'Default';
   String _customName = '';
-  String _status = 'Tap PLAY TEST SOUND below.';
+  String _status = '';
 
   @override
   void initState() { super.initState(); _load(); }
@@ -169,19 +168,19 @@ class _SoundSettingsScreenState extends State<SoundSettingsScreen> {
   Future<void> _saveChoice(String v) async { (await SharedPreferences.getInstance()).setString('sound_choice', v); setState(() => _choice = v); }
 
   Future<void> _pick() async {
-    setState(() => _status = 'Picking song from your phone...');
+    setState(() => _status = 'Picking song...');
     final name = await SoundService.pickOwnSong();
     if (!mounted) return;
-    if (name.isEmpty) { setState(() => _status = 'No song picked.'); return; }
+    if (name.isEmpty) { setState(() => _status = ''); return; }
     await _load();
-    setState(() => _status = 'Your song saved: $name - tap PLAY TEST SOUND to hear it.');
+    setState(() => _status = 'Saved: $name');
   }
 
   Future<void> _test() async {
-    setState(() => _status = 'Playing... Love Care Global...');
-    final ok = await SoundService.play();
+    setState(() => _status = 'Playing...');
+    await SoundService.play();
     if (!mounted) return;
-    setState(() => _status = ok ? 'Played for ~6 seconds - you should have heard "Love Care Global" twice.' : 'Played system alert instead - check setup steps below.');
+    setState(() => _status = '');
   }
 
   @override
@@ -198,11 +197,7 @@ class _SoundSettingsScreenState extends State<SoundSettingsScreen> {
         SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: _pick, icon: const Icon(Icons.folder_open), label: const Text('PICK MY OWN SONG FROM PHONE'))),
         const SizedBox(height: 8),
         SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _test, child: const Text('PLAY TEST SOUND'))),
-        const SizedBox(height: 12),
-        Text(_status),
-        const SizedBox(height: 24),
-        const Text('Setup - do these once:', style: TextStyle(fontWeight: FontWeight.bold)),
-        const Text('1. Put 6-second notification.wav in: assets/sounds/notification.wav\n2. pubspec.yaml -> flutter: assets: - assets/sounds/\n3. pubspec.yaml -> dependencies: audioplayers: ^6.4.0, file_picker: ^8.1.4, path_provider: ^2.1.5, flutter_tts: ^4.2.0\n4. flutter pub get, then FULL rebuild (not hot reload).'),
+        if (_status.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_status)),
       ]),
     );
   }
