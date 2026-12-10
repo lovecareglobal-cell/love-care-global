@@ -242,6 +242,10 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _liveSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((_) {
       _loadAll();
     });
+    // Live on the nurse's own private mirrors - a client-side write lands here first.
+    try { FirebaseDatabase.instance.ref('bookingsByNurse/$ownerUid').onValue.listen((_) { _loadAll(); }); } catch (_) {}
+    try { FirebaseFirestore.instance.collection('bookingsByNurse').doc(ownerUid).collection('bookings').snapshots().listen((_) { _loadAll(); }); } catch (_) {}
+    try { FirebaseFirestore.instance.collection('job_offers').doc(ownerUid).collection('offers').snapshots().listen((_) { _loadAll(); }); } catch (_) {}
   }
 
   Future<void> _startNurseLiveMap() async {
@@ -350,12 +354,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     for (final o in _offers) {
       final id = _id(o);
       final step = _step(o);
-      if (_firstLoadDone) {
-        if (!_lastStep.containsKey(id)) {
-          _playStepSound(step);
-        } else if (step > _lastStep[id]!) {
-          _playStepSound(step);
-        }
+      if (!_lastStep.containsKey(id)) {
+        // NEW OFFER OR FIRST LOAD AFTER LOGIN / RETURNING FROM HOME SCREEN: always ring.
+        // Old code skipped sound on first load, so a pending offer that arrived while the
+        // phone was on the home screen stayed silent until the nurse tapped something.
+        _playStepSound(step);
+      } else if (step > _lastStep[id]!) {
+        _playStepSound(step);
       }
       _lastStep[id] = step;
     }
@@ -477,12 +482,34 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (status == 'work_done_by_nurse') update['workDoneAt'] = now;
     if (status == 'client_confirmed_finished') update['clientConfirmedAt'] = now;
     if (status == 'cash_confirmed') update['cashConfirmedAt'] = now;
-    try {
-      await FirebaseDatabase.instance.ref('bookings/$id').update(update);
-    } catch (_) {}
-    try {
-      await FirebaseFirestore.instance.collection('bookings').doc(id).update(update);
-    } catch (_) {}
+    // FAN-OUT: client only reads bookingsByClient / bookingsByNurse / job_offers - writing only to bookings/$id made Accept invisible to the client. Write the SAME status to every mirror.
+    final clientUid = (o['clientId'] ?? o['clientUid'] ?? o['userId'] ?? '').toString();
+    final clientEmail = (o['clientEmail'] ?? o['client_email'] ?? '').toString();
+    final clientEmailKey = clientEmail.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+    final full = Map<String, dynamic>.from(update)..['lastChangedAt'] = now..['updatedAt'] = now;
+    final rtdb = FirebaseDatabase.instance;
+    final fs = FirebaseFirestore.instance;
+    try { await rtdb.ref('bookings/$id').update(full); } catch (_) {}
+    try { await rtdb.ref('bookingsByNurse/$ownerUid/$id').update(full); } catch (_) {}
+    try { await rtdb.ref('nurseBookings/$ownerUid/$id').update(full); } catch (_) {}
+    if (clientUid.isNotEmpty) {
+      try { await rtdb.ref('bookingsByClient/$clientUid/$id').update(full); } catch (_) {}
+      try { await rtdb.ref('clientBookings/$clientUid/$id').update(full); } catch (_) {}
+    }
+    if (clientEmailKey.isNotEmpty) {
+      try { await rtdb.ref('bookingsByClient/$clientEmailKey/$id').update(full); } catch (_) {}
+    }
+    try { await fs.collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    try { await fs.collection('bookingsByNurse').doc(ownerUid).collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    try { await fs.collection('job_offers').doc(ownerUid).collection('offers').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    if (clientUid.isNotEmpty) {
+      try { await fs.collection('bookingsByClient').doc(clientUid).collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    }
+    if (clientEmail.isNotEmpty) {
+      try { await fs.collection('bookingsByClient').doc(clientEmail).collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+      try { await fs.collection('bookingsByClient').doc(clientEmailKey).collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    }
+    try { await fs.collection('ceoBookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
     _syncCeoCentral(o, status);
     _loadAll();
   }
@@ -543,10 +570,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _toast('History deleted');
   }
 
-  void _openHistory() {
-    Navigator.pop(context);
-    setState(() => _tab = 'History');
-  }
+  void _openHistory() { Navigator.pop(context); setState(() => _tab = 'History'); }
 
   @override
   Widget build(BuildContext context) {
