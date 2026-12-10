@@ -44,10 +44,13 @@ class SoundService {
     await prefs.setBool('lcg_sound_enabled', soundEnabled);
   }
 
+  // FIX 1: Load FIRST, then set true, then SAVE, then play with force:true
+  // Old: set true -> load() overwrote to false -> play returned early, quiet
   static Future<void> enableSound() async {
-    soundEnabled = true;
     await load();
-    await playCustomSound();
+    soundEnabled = true;
+    await save();
+    await playCustomSound('enable', force: true);
     await _vibrate([200, 100, 200]);
   }
 
@@ -95,8 +98,10 @@ class SoundService {
   static Future<void> _beep(double freq, double dur, String type) async {
     try {
       final wav = _wavTone(freq, dur, type);
+      try { await _player.stop(); } catch (_) {}
+      await _player.setVolume(1.0);
       await _player.play(BytesSource(wav));
-      await Future.delayed(Duration(milliseconds: (dur * 1000).toInt() + 30));
+      await Future.delayed(Duration(milliseconds: (dur * 1000).toInt() + 100));
     } catch (_) {}
   }
 
@@ -138,18 +143,25 @@ class SoundService {
         await _beep(1200, 0.3, 'sawtooth');
         await Future.delayed(const Duration(milliseconds: 200));
       }
+    } else {
+      // Unknown choice - fallback to bell so user hears SOMETHING
+      await _beep(880, 0.4, 'sine');
+      await Future.delayed(const Duration(milliseconds: 250));
+      await _beep(1174, 0.5, 'sine');
     }
   }
 
   static Future<void> playStep(int step) async {
     const names = ['Pending', 'Accepted', 'Arrived', 'Work Done', 'Client OK', 'Cash + Rated'];
-    await playCustomSound('booking-step-$step-${names[step.clamp(0, 5)]}');
+    await playCustomSound('booking-step-$step-${names[step.clamp(0, 5)]}', force: true);
   }
 
   // Same as HTML playCustomSound(reason)
-  static Future<void> playCustomSound([String reason = 'test']) async {
-    await load();
-    if (!soundEnabled) return;
+  // FIX 2: force flag for Enable/Test/Steps - so load() no wipe soundEnabled back to false
+  // FIX 3: Repeat loop fixed - old code had if (!keep) break after 1st ring, so Ring 3 never rang 3 times
+  static Future<void> playCustomSound([String reason = 'test', bool force = false]) async {
+    if (!force) await load();
+    if (!soundEnabled && !force) return;
     final repeat = repeat3;
     final keep = keepRingingOpt;
     int count = repeat ? 3 : 1;
@@ -161,12 +173,11 @@ class SoundService {
         try {
           final base64Part = customSong.contains(',') ? customSong.split(',').last : customSong;
           final bytes = base64Decode(base64Part);
+          try { await _player.stop(); } catch (_) {}
+          await _player.setVolume(1.0);
           await _player.play(BytesSource(bytes));
-          // If keep ringing, loop on complete
-          if (keep) {
-            await Future.delayed(const Duration(milliseconds: 300));
-            continue;
-          }
+          await Future.delayed(const Duration(milliseconds: 1500));
+          if (keep) continue;
         } catch (_) {
           await _playBuiltIn('bell');
         }
@@ -174,12 +185,7 @@ class SoundService {
         await _playBuiltIn(choice);
       }
       await _vibrate([300, 100, 300, 100, 300]);
-      if (!keep) break;
-      if (i >= 2 && !keep) break;
-      if (keep && i >= 2) {
-        // Keep ringing - continue loop, stop button will set keepRinging=false
-        if (!keepRinging) break;
-      }
+      // No early break - loop naturally does 3 times if repeat3 = true
     }
   }
 }
@@ -222,6 +228,7 @@ class _SoundSettingsScreenState extends State<SoundSettingsScreen> {
 
   Future<void> _load() async {
     await SoundService.load();
+    if (!mounted) return;
     setState(() {
       choice = SoundService.choice;
       soundEnabled = SoundService.soundEnabled;
@@ -241,18 +248,21 @@ class _SoundSettingsScreenState extends State<SoundSettingsScreen> {
     SoundService.repeat3 = repeat3;
     SoundService.vibrateOn = vibrateOn;
     SoundService.keepRingingOpt = keepRinging;
+    // FIX: This line was missing - save was always writing soundEnabled = false
+    SoundService.soundEnabled = soundEnabled;
     await SoundService.save();
-    setState(() => logText = 'Saved: $choice');
+    if (mounted) setState(() => logText = 'Saved: $choice');
   }
 
   Future<void> _enable() async {
     await SoundService.enableSound();
+    if (!mounted) return;
     setState(() {
       soundEnabled = true;
-      logText = 'ON';
+      logText = 'ON - Playing: $choice';
     });
     await _saveAll();
-    _toast('✅ SOUND ON');
+    _toast('✅ SOUND ON - You should hear $choice now');
   }
 
   Future<void> _pickBuiltIn(String? v) async {
@@ -280,13 +290,18 @@ class _SoundSettingsScreenState extends State<SoundSettingsScreen> {
     });
     await _saveAll();
     _toast('✅ Custom song saved: ${f.name}');
-    await SoundService.playCustomSound('test');
+    await SoundService.playCustomSound('test', force: true);
   }
 
+  // FIX: Old _test returned early on first tap, so first Test never played
   Future<void> _test() async {
-    if (!soundEnabled) { await _enable(); return; }
+    if (!soundEnabled) {
+      await _enable();
+      // Don't return - play Test immediately after enabling
+    }
     await _saveAll();
-    await SoundService.playCustomSound('test');
+    await SoundService.playCustomSound('test', force: true);
+    if (!mounted) return;
     setState(() => logText = 'Ringing: $choice');
   }
 
