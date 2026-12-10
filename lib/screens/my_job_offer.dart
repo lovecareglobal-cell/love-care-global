@@ -16,7 +16,7 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
   List<Map<String, dynamic>> _offers = [];
   bool _loading = true;
 
-  // --- Monitoring (live trip) ---
+  // --- Monitoring (live trip) - INSIDE THIS SCREEN ONLY ---
   Timer? _monitoringTimer;
   Map<String, dynamic>? _monitoringBooking;
   Map<String, dynamic>? _currentLocation;
@@ -49,7 +49,6 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
         setState(() => _loading = false);
         return;
       }
-
       final snap = await FirebaseDatabase.instance
           .ref('bookings')
           .orderByChild('nurseId')
@@ -67,13 +66,7 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
           }
         });
       }
-      // Newest first
-      list.sort((a, b) {
-        final at = _num(a['createdAt']);
-        final bt = _num(b['createdAt']);
-        return bt.compareTo(at);
-      });
-
+      list.sort((a, b) => _num(b['createdAt']).compareTo(_num(a['createdAt'])));
       if (mounted) {
         setState(() {
           _offers = list;
@@ -107,7 +100,6 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
 
   // ---------- MONITORING ----------
   void _startMonitoring(Map o) {
-    // FIXED: Convert raw Map to Map<String, dynamic>
     _monitoringBooking = Map<String, dynamic>.from(o);
     _isMonitoring = true;
     _monitoringStatus = 'Monitoring started';
@@ -136,7 +128,6 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
     _monitoringTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) setState(() => _monitoringStatus = 'Last check: ${DateTime.now().hour}:${DateTime.now().minute}');
     });
-
     setState(() {});
   }
 
@@ -182,7 +173,93 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
     return 'GHS ${n.toStringAsFixed(0)}';
   }
 
-  // ---------- FIXED DRAWER ITEM - DARK PINK BOLD ON WHITE, NOT WHITISH ----------
+  // ---------- VIEW PROGRESS - INSIDE SAME SCREEN, NO Navigator, NO main.dart ----------
+  void _showProgressSheet(Map o) {
+    final status = (o['status'] ?? 'pending').toString();
+    final steps = [
+      ('Pending', true),
+      ('Accepted', o['acceptedAt'] != null || ['accepted', 'on_the_way', 'arrived', 'work_started', 'work_done', 'work_done_by_nurse'].contains(status)),
+      ('On The Way', o['onTheWayAt'] != null || ['on_the_way', 'arrived', 'work_started', 'work_done', 'work_done_by_nurse'].contains(status)),
+      ('Arrived', o['arrivedAt'] != null || ['arrived', 'work_started', 'work_done', 'work_done_by_nurse'].contains(status)),
+      ('Work Started', o['workStartedAt'] != null || ['work_started', 'work_done', 'work_done_by_nurse'].contains(status)),
+      ('Work Done', o['workDoneAt'] != null || status == 'work_done' || status == 'work_done_by_nurse' || status == 'WORK_DONE_BY_NURSE'),
+    ];
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(10)))),
+            const SizedBox(height: 12),
+            Text('Progress - ${o['id']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: Color(0xFF880E4F))),
+            const SizedBox(height: 4),
+            Text('Service: ${o['service'] ?? o['serviceType'] ?? 'Service'} • Status: ${_prettyStatus(status)}', style: const TextStyle(color: Colors.black87)),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: const Color(0xFFFFF3F6), borderRadius: BorderRadius.circular(12)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Monitoring', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
+                  const SizedBox(height: 4),
+                  Text(_monitoringStatus.isEmpty ? 'Monitoring: ${o['service'] ?? 'Booking'}' : _monitoringStatus, style: const TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.w600)),
+                  if (_currentLocation != null)
+                    Text('Lat: ${_currentLocation!['lat']} , Lng: ${_currentLocation!['lng']}', style: const TextStyle(color: Colors.black87)),
+                  if (_currentLocation == null)
+                    Text(_nurseLatText(o), style: const TextStyle(color: Colors.black87)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            ...steps.map((s) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(children: [
+                    Icon(s.$2 ? Icons.check_circle : Icons.radio_button_unchecked, color: s.$2 ? Colors.green : Colors.grey),
+                    const SizedBox(width: 10),
+                    Text(s.$1, style: TextStyle(fontWeight: s.$2 ? FontWeight.bold : FontWeight.normal, color: s.$2 ? Colors.black : Colors.grey)),
+                  ]),
+                )),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  _startMonitoring(o);
+                },
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F)),
+                child: const Text('Start Monitor', style: TextStyle(color: Colors.white)),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _nurseLatText(Map o) {
+    final lat = o['patientLat'] ?? o['lat'] ?? '';
+    final lng = o['patientLng'] ?? o['lng'] ?? '';
+    if ('$lat'.isEmpty && '$lng'.isEmpty) return 'Location go show when Monitor start';
+    return 'Lat: $lat , Lng: $lng';
+  }
+
   Widget _drawerItem({required IconData icon, required String title, required VoidCallback onTap, bool isCurrent = false}) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
@@ -194,14 +271,7 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
         ),
         child: ListTile(
           leading: Icon(icon, color: isCurrent ? Colors.white : const Color(0xFF880E4F), size: 28),
-          title: Text(
-            title,
-            style: TextStyle(
-              color: isCurrent ? Colors.white : const Color(0xFF880E4F),
-              fontWeight: FontWeight.bold,
-              fontSize: 17,
-            ),
-          ),
+          title: Text(title, style: TextStyle(color: isCurrent ? Colors.white : const Color(0xFF880E4F), fontWeight: FontWeight.bold, fontSize: 17)),
           trailing: Icon(Icons.arrow_forward_ios, color: isCurrent ? Colors.white : const Color(0xFF880E4F), size: 16),
           onTap: onTap,
         ),
@@ -209,7 +279,6 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
     );
   }
 
-  // ---------- BUILD ----------
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -235,27 +304,10 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
               padding: EdgeInsets.fromLTRB(16, 10, 16, 4),
               child: Text('NURSE MENU', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 1)),
             ),
-            _drawerItem(
-              icon: Icons.home,
-              title: 'Home',
-              onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/home'); },
-            ),
-            _drawerItem(
-              icon: Icons.dashboard,
-              title: 'Nurse Dashboard',
-              onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-dashboard'); },
-            ),
-            _drawerItem(
-              icon: Icons.work,
-              title: 'My Job Offers',
-              isCurrent: true,
-              onTap: () => Navigator.pop(context),
-            ),
-            _drawerItem(
-              icon: Icons.settings,
-              title: 'Nurse Settings',
-              onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-settings'); },
-            ),
+            _drawerItem(icon: Icons.home, title: 'Home', onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/home'); }),
+            _drawerItem(icon: Icons.dashboard, title: 'Nurse Dashboard', onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-dashboard'); }),
+            _drawerItem(icon: Icons.work, title: 'My Job Offers', isCurrent: true, onTap: () => Navigator.pop(context)),
+            _drawerItem(icon: Icons.settings, title: 'Nurse Settings', onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-settings'); }),
           ],
         ),
       ),
@@ -263,11 +315,15 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
         title: const Text('My Job Offers'),
         bottom: TabBar(
           controller: _tabController,
-          tabs: const [
-            Tab(text: 'All'),
-            Tab(text: 'Pending'),
-            Tab(text: 'Active'),
-          ],
+          isScrollable: true,
+          labelColor: Colors.white,
+          unselectedLabelColor: Colors.white70,
+          labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+          indicatorColor: Colors.white,
+          indicatorWeight: 3,
+          labelPadding: const EdgeInsets.symmetric(horizontal: 20),
+          tabAlignment: TabAlignment.start,
+          tabs: const [Tab(text: 'All'), Tab(text: 'Pending'), Tab(text: 'Active')],
         ),
       ),
       body: _loading
@@ -277,38 +333,36 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
                 if (_isMonitoring && _monitoringBooking != null)
                   Container(
                     width: double.infinity,
-                    color: Colors.blue.shade50,
+                    color: const Color(0xFFFFF3F6),
                     padding: const EdgeInsets.all(12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            const Icon(Icons.location_on, color: Colors.blue),
+                            const Icon(Icons.location_on, color: Color(0xFF880E4F)),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 'Monitoring: ${_monitoringBooking!['service'] ?? 'Booking'}',
-                                style: const TextStyle(fontWeight: FontWeight.bold),
+                                style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF880E4F), fontSize: 15),
                               ),
                             ),
-                            TextButton(onPressed: _stopMonitoring, child: const Text('Stop')),
+                            TextButton(
+                              onPressed: _stopMonitoring,
+                              child: const Text('Stop', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold)),
+                            ),
                           ],
                         ),
-                        Text(_monitoringStatus),
-                        if (_currentLocation != null)
-                          Text('Lat: ${_currentLocation!['lat']} , Lng: ${_currentLocation!['lng']}'),
+                        Text(_monitoringStatus, style: const TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.w600)),
+                        if (_currentLocation != null) Text('Lat: ${_currentLocation!['lat']} , Lng: ${_currentLocation!['lng']}', style: const TextStyle(color: Colors.black87)),
                       ],
                     ),
                   ),
                 Expanded(
                   child: TabBarView(
                     controller: _tabController,
-                    children: [
-                      _listView(_filtered('all')),
-                      _listView(_filtered('pending')),
-                      _listView(_filtered('active')),
-                    ],
+                    children: [_listView(_filtered('all')), _listView(_filtered('pending')), _listView(_filtered('active'))],
                   ),
                 ),
               ],
@@ -317,9 +371,7 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
   }
 
   Widget _listView(List<Map<String, dynamic>> items) {
-    if (items.isEmpty) {
-      return const Center(child: Text('No job offers yet'));
-    }
+    if (items.isEmpty) return const Center(child: Text('No job offers yet'));
     return RefreshIndicator(
       onRefresh: _loadOffers,
       child: ListView.builder(
@@ -330,7 +382,6 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
           final status = (o['status'] ?? 'pending').toString();
           final service = (o['service'] ?? o['serviceType'] ?? 'Service').toString();
           final client = (o['clientName'] ?? o['client_name'] ?? 'Client').toString();
-
           return Card(
             margin: const EdgeInsets.only(bottom: 12),
             child: Padding(
@@ -345,7 +396,7 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(color: _statusColor(status), borderRadius: BorderRadius.circular(8)),
-                        child: Text(status.toUpperCase(), style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                        child: Text(_prettyStatus(status), style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
                       ),
                     ],
                   ),
@@ -359,50 +410,15 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
                     spacing: 8,
                     children: [
                       if (status == 'pending')
-                        ElevatedButton(
-                          onPressed: () => _updateStatus(o['id'].toString(), 'accepted'),
-                          style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-                          child: const Text('Accept', style: TextStyle(color: Colors.white)),
-                        ),
+                        ElevatedButton(onPressed: () => _updateStatus(o['id'].toString(), 'accepted'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept', style: TextStyle(color: Colors.white))),
                       if (status == 'pending')
-                        ElevatedButton(
-                          onPressed: () => _updateStatus(o['id'].toString(), 'rejected'),
-                          style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                          child: const Text('Reject', style: TextStyle(color: Colors.white)),
-                        ),
-                      if (status == 'accepted')
-                        ElevatedButton(
-                          onPressed: () => _updateStatus(o['id'].toString(), 'on_the_way'),
-                          child: const Text('On The Way'),
-                        ),
-                      if (status == 'on_the_way')
-                        ElevatedButton(
-                          onPressed: () => _updateStatus(o['id'].toString(), 'arrived'),
-                          child: const Text('Arrived'),
-                        ),
-                      if (status == 'arrived')
-                        ElevatedButton(
-                          onPressed: () => _updateStatus(o['id'].toString(), 'work_started'),
-                          child: const Text('Start Work'),
-                        ),
-                      if (status == 'work_started')
-                        ElevatedButton(
-                          onPressed: () => _updateStatus(o['id'].toString(), 'work_done'),
-                          child: const Text('Work Done'),
-                        ),
-                      ElevatedButton(
-                        onPressed: () => _startMonitoring(o),
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.blue),
-                        child: const Text('Monitor', style: TextStyle(color: Colors.white)),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          if (o['id'] != null) {
-                            Navigator.pushNamed(context, '/ceo-booking-progress', arguments: o['id'].toString());
-                          }
-                        },
-                        child: const Text('View Progress'),
-                      ),
+                        ElevatedButton(onPressed: () => _updateStatus(o['id'].toString(), 'rejected'), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white))),
+                      if (status == 'accepted') ElevatedButton(onPressed: () => _updateStatus(o['id'].toString(), 'on_the_way'), child: const Text('On The Way')),
+                      if (status == 'on_the_way') ElevatedButton(onPressed: () => _updateStatus(o['id'].toString(), 'arrived'), child: const Text('Arrived')),
+                      if (status == 'arrived') ElevatedButton(onPressed: () => _updateStatus(o['id'].toString(), 'work_started'), child: const Text('Start Work')),
+                      if (status == 'work_started') ElevatedButton(onPressed: () => _updateStatus(o['id'].toString(), 'work_done'), child: const Text('Work Done')),
+                      ElevatedButton(onPressed: () => _startMonitoring(o), style: ElevatedButton.styleFrom(backgroundColor: Colors.blue), child: const Text('Monitor', style: TextStyle(color: Colors.white))),
+                      TextButton(onPressed: () => _showProgressSheet(o), child: const Text('View Progress')),
                     ],
                   ),
                 ],
@@ -412,6 +428,42 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
         },
       ),
     );
+  }
+
+  String _prettyStatus(String s) {
+    switch (s) {
+      case 'work_done_by_nurse':
+      case 'WORK_DONE_BY_NURSE':
+      case 'work_done':
+      case 'WORK_DONE':
+        return 'Work Done';
+      case 'work_started':
+      case 'WORK_STARTED':
+        return 'Work Started';
+      case 'on_the_way':
+      case 'ON_THE_WAY':
+        return 'On The Way';
+      case 'client_confirmed':
+      case 'CLIENT_CONFIRMED':
+        return 'Confirmed';
+      case 'pending':
+      case 'PENDING':
+        return 'Pending';
+      case 'accepted':
+      case 'ACCEPTED':
+        return 'Accepted';
+      case 'arrived':
+      case 'ARRIVED':
+        return 'Arrived';
+      case 'rejected':
+      case 'REJECTED':
+        return 'Rejected';
+      case 'cancelled':
+      case 'CANCELLED':
+        return 'Cancelled';
+      default:
+        return s.replaceAll('_', ' ').toUpperCase();
+    }
   }
 
   Color _statusColor(String status) {
@@ -424,6 +476,8 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
       case 'work_started':
         return Colors.blue;
       case 'work_done':
+      case 'WORK_DONE_BY_NURSE':
+      case 'work_done_by_nurse':
       case 'client_confirmed':
         return Colors.green;
       case 'rejected':
