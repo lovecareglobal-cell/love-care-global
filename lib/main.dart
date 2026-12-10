@@ -66,7 +66,6 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   // Closed-app sound is played by Android itself from the FCM message:
   // index.js sends android { channelId: 'love_care_booking', sound: 'love_care_bell' }.
-  // Do NOT play audio here - background isolate cannot use audioplayers reliably.
 }
 int _ceoNurseCount = -1;
 int _ceoClientCount = -1;
@@ -107,55 +106,29 @@ Future<void> _saveFcmTokenForUid(String uid, String token) async {
 Future<void> _subscribeUserTopic(String uid) async {
   if (uid.isEmpty) return;
   try { await FirebaseMessaging.instance.subscribeToTopic('user_' + uid); } catch (_) {}
-  try {
-    final token = await FirebaseMessaging.instance.getToken();
-    if (token != null) await _saveFcmTokenForUid(uid, token);
-  } catch (_) {}
+  try { final token = await FirebaseMessaging.instance.getToken(); if (token != null) await _saveFcmTokenForUid(uid, token); } catch (_) {}
 }
 Future<String?> _currentFcmUid() async {
-  try {
-    final authUid = FirebaseAuth.instance.currentUser?.uid;
-    if (authUid != null && authUid.isNotEmpty) return authUid;
-  } catch (_) {}
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    for (final k in ['uid', 'userId', 'clientUid', 'nurseUid', 'lcg_client_uid', 'lcg_nurse_uid', 'lcg_uid']) {
-      final v = prefs.getString(k);
-      if (v != null && v.isNotEmpty) return v;
-    }
-  } catch (_) {}
+  try { final a = FirebaseAuth.instance.currentUser?.uid; if (a != null && a.isNotEmpty) return a; } catch (_) {}
+  try { final p = await SharedPreferences.getInstance(); for (final k in ['uid', 'userId', 'clientUid', 'nurseUid', 'lcg_client_uid', 'lcg_nurse_uid', 'lcg_uid']) { final v = p.getString(k); if (v != null && v.isNotEmpty) return v; } } catch (_) {}
   return null;
 }
 Future<void> _setupFCM() async {
   try {
-    // Register FIRST, before permission/token - so a killed app still wakes even if permission fails.
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
     final messaging = FirebaseMessaging.instance;
     final settings = await messaging.requestPermission(alert: true, badge: true, sound: true);
     debugPrint('FCM permission: ${settings.authorizationStatus}');
     try { await messaging.subscribeToTopic('ceo'); } catch (_) {}
-    // FIX: index.js sends booking pushes to topic 'user_<uid>'.
-    // Old code never subscribed to it, so nurse/client pushes were dropped by FCM.
-    // Subscribe now if already logged in, AND on every later login (authStateChanges),
-    // because at app start the user is often not logged in yet.
     final uidNow = await _currentFcmUid();
     if (uidNow != null) await _subscribeUserTopic(uidNow);
-    FirebaseAuth.instance.authStateChanges().listen((u) async {
-      if (u != null && u.uid.isNotEmpty) await _subscribeUserTopic(u.uid);
-    });
-    messaging.onTokenRefresh.listen((token) async {
-      final uid = await _currentFcmUid();
-      if (uid != null) await _saveFcmTokenForUid(uid, token);
-    });
-    FirebaseMessaging.onMessage.listen((RemoteMessage msg) {
-      SoundService.playCustomSound('push');
-    });
+    FirebaseAuth.instance.authStateChanges().listen((u) async { if (u != null && u.uid.isNotEmpty) await _subscribeUserTopic(u.uid); });
+    messaging.onTokenRefresh.listen((token) async { final uid = await _currentFcmUid(); if (uid != null) await _saveFcmTokenForUid(uid, token); });
+    FirebaseMessaging.onMessage.listen((RemoteMessage msg) { SoundService.playCustomSound('push'); });
     final token = await messaging.getToken(vapidKey: null);
     debugPrint('FCM TOKEN: $token');
     if (token != null && uidNow != null) await _saveFcmTokenForUid(uidNow, token);
-  } catch (e) {
-    debugPrint('FCM setup failed (web/demo mode): $e');
-  }
+  } catch (e) { debugPrint('FCM setup failed (web/demo mode): $e'); }
 }
 // ===== FIX FOR reCAPTCHA SPINNING / OTP NEVER COMES - NEW =====
 Future<void> _setupPhoneAuthNoRecaptcha() async {
@@ -322,6 +295,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           iconTheme: const IconThemeData(color: Colors.white),
         ),
         home: const StartupGate(),
+        navigatorObservers: [_ResumeObserver()],
         routes: {
           '/auth-choice': (context) => AuthChoicePage(),
           '/client-login': (context) => ClientLoginPage(),
@@ -415,7 +389,21 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
     );
   }
 }
-// ================= 30-MIN RESUME RULE =================
+// ================= 1-HOUR RESUME RULE =================
+// Close app -> reopen within 1 hour -> back to where you left, continue.
+// Close app -> reopen after 1 hour -> signed out, must login again.
+// Where-you-left is saved automatically on EVERY navigation by _ResumeObserver below,
+// so My Bookings / Book Nurse / Settings / Chat / etc. all resume, not just the dashboard.
+class _ResumeObserver extends NavigatorObserver {
+  void _save(Route? r) {
+    final name = r?.settings.name;
+    if (name == null || name.isEmpty) return;
+    _saveResume(name);
+  }
+  @override void didPush(Route r, Route? p) { _save(r); super.didPush(r, p); }
+  @override void didPop(Route r, Route? p) { _save(p); super.didPop(r, p); }
+  @override void didReplace({Route? newRoute, Route? oldRoute}) { _save(newRoute); super.didReplace(newRoute: newRoute, oldRoute: oldRoute); }
+}
 Future<void> _saveResume(String screen) async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -432,6 +420,26 @@ Future<void> _touchResume() async {
 // ================= STARTUP GATE =================
 class StartupGate extends StatelessWidget {
   const StartupGate({super.key});
+  // Maps the saved lastScreen to the real screen. Returns null = fall back to dashboard.
+  // CEO screens are NEVER auto-resumed - they must pass the CEO password gate again.
+  static Widget? _screenForLastScreen(String s, bool isNurse) {
+    switch (s) {
+      case 'my_bookings': return isNurse ? null : MyBookingsScreen();
+      case 'book_nurse': return isNurse ? null : BookNurseScreen();
+      case 'client_settings': return isNurse ? null : ClientSettingsScreen();
+      case 'client_dashboard': return isNurse ? null : ClientDashboardScreen();
+      case 'my_job_offer':
+      case 'my_job_offers': return isNurse ? MyJobOffersScreen() : null;
+      case 'nurse_settings': return isNurse ? NurseSettingsScreen() : null;
+      case 'nurse_dashboard': return isNurse ? NurseDashboardScreen() : null;
+      case 'chat_room': return ChatRoomScreen();
+      case 'nurse_group_chat': return NurseGroupChatScreen();
+      case 'sound_settings': return SoundSettingsScreen();
+      case 'alert_settings': return AlertSettingsScreen();
+      case 'sos': return SOSScreen();
+      default: return null;
+    }
+  }
   Future<Widget> _decide() async {
     try {
       final user = FirebaseAuth.instance.currentUser;
@@ -439,7 +447,17 @@ class StartupGate extends StatelessWidget {
       final lastActive = prefs.getInt('lcg_last_active') ?? 0;
       final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
       final minsSinceClose = lastActive == 0 ? 999999 : DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(lastActive)).inMinutes;
-      if (lastActive == 0 || minsSinceClose >= 30 || lastScreen == 'home') {
+      final normLast = lastScreen.replaceAll('/', '').replaceAll('-', '_').toLowerCase();
+      // AFTER 1 HOUR: signed out, must login again. Only if there WAS a session.
+      if (lastActive != 0 && minsSinceClose >= 60 && user != null) {
+        try { await FirebaseAuth.instance.signOut(); } catch (_) {}
+        try {
+          await prefs.remove('lcg_last_screen');
+          await prefs.remove('lcg_last_active');
+        } catch (_) {}
+        return AuthChoicePage();
+      }
+      if (lastActive == 0 || lastScreen == 'home') {
         await _saveResume('home');
         return LoveCareHomePage();
       }
@@ -473,6 +491,8 @@ class StartupGate extends StatelessWidget {
             await prefs.setString('lcg_client_uid', uid);
             await prefs.setString('clientUid', uid);
             await prefs.setBool('client_pending_verification', false);
+            final resumeClient = _screenForLastScreen(normLast, false);
+            if (resumeClient != null) { await _saveResume(normLast); return resumeClient; }
             await _saveResume('client_dashboard');
             return ClientDashboardScreen();
           } else {
@@ -487,6 +507,8 @@ class StartupGate extends StatelessWidget {
         if (nDoc.exists || pDoc.exists) {
           final d = nDoc.exists ? (nDoc.data() ?? {}) : (pDoc.data() ?? {});
           if (fresh.emailVerified && d['isApproved'] == true) {
+            final resumeNurse = _screenForLastScreen(normLast, true);
+            if (resumeNurse != null) { await _saveResume(normLast); return resumeNurse; }
             await _saveResume('nurse_dashboard');
             return NurseDashboardScreen();
           }
