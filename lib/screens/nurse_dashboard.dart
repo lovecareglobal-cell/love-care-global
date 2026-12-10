@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'sound_settings.dart';
+import 'push_service.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -166,6 +167,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     ownerPhone = prefs.getString('phone') ?? prefs.getString('nursePhone') ?? FirebaseAuth.instance.currentUser?.phoneNumber ?? '';
     ownerName = prefs.getString('name') ?? prefs.getString('nurseName') ?? '';
     ownerPhoto = prefs.getString('photo') ?? prefs.getString('photoUrl') ?? '';
+    PushService.init(ownerUid); // FCM token: lets sound come even when app is closed
     _startLive();
     _loadOwnerProfile();
     _listenOwnerRating();
@@ -354,14 +356,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       final id = _id(o);
       final step = _step(o);
       final changedBy = (o['lastChangedBy'] ?? '').toString();
-      if (changedBy == 'nurse') {
-        // OWN ACTION (e.g. nurse just tapped Accept): NEVER ring on the nurse's own phone.
-        // The client rings instead, because it sees lastChangedBy == 'nurse'.
-        _lastStep[id] = step;
-        continue;
-      }
-      // NEW OFFER / FIRST LOAD AFTER LOGIN / RETURNING FROM HOME SCREEN: always ring.
-      // Client's new offer has lastChangedBy == 'client' (or empty for old bookings), so it rings here.
+      if (changedBy == 'nurse') { _lastStep[id] = step; continue; }
       if (!_lastStep.containsKey(id)) {
         _playStepSound(step);
       } else if (step > _lastStep[id]!) {
@@ -487,7 +482,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (status == 'work_done_by_nurse') update['workDoneAt'] = now;
     if (status == 'client_confirmed_finished') update['clientConfirmedAt'] = now;
     if (status == 'cash_confirmed') update['cashConfirmedAt'] = now;
-    // FAN-OUT: client only reads bookingsByClient / bookingsByNurse / job_offers - writing only to bookings/$id made Accept invisible. Write SAME status to every mirror.
     final clientUid = (o['clientId'] ?? o['clientUid'] ?? o['userId'] ?? '').toString();
     final clientEmail = (o['clientEmail'] ?? o['client_email'] ?? '').toString();
     final clientEmailKey = clientEmail.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
@@ -556,12 +550,10 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   }
 
   void _toast(String m) { if (!mounted) return; ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m))); }
-
   bool _isHistory(Map o) {
     final s = _normStatus(o);
     return ['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s);
   }
-
   Future<void> _deleteHistoryBooking(Map o) async {
     final id = _id(o);
     final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Delete history?'), content: Text('Delete $id from History? This cannot be undone.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Delete', style: TextStyle(color: Colors.white)))]));
@@ -574,7 +566,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (mounted) setState(() => _offers.removeWhere((e) => _id(e) == id));
     _toast('History deleted');
   }
-
   void _openHistory() { Navigator.pop(context); setState(() => _tab = 'History'); }
 
   @override
