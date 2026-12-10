@@ -105,7 +105,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (mounted) setState(() {});
   }
 
-
   Map _mergeBooking(Map existing, Map incoming) {
     // Never let a stale copy downgrade a newer confirm/cash step.
     final oldStep = _step(existing);
@@ -297,11 +296,15 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(_status(b)) ||
       (b['trackingAllowed'] == true || b['canClientTrack'] == true);
   double _myRating(Map b) => _num(b['rating'] ?? 0);
-
+   // PATCHED CLIENT SOUND: Pending (0) NEVER rings - client already knows they booked.
+  // Only 1=Accepted, 2=Arrived, 3=Work Done, 4=Client OK, 5=Cash+Rated ring.
+  // Uses client's own SELECTED sound from Sound Settings.
   void _playStageSound([int? step]) async {
+    final s = step ?? 0;
+    if (s < 1) return;
     if (!_soundOn) return;
     try { SystemSound.play(SystemSoundType.alert); } catch (_) {}
-    await SoundService.playStep(step ?? 0);
+    await SoundService.playCustomSound('booking-step-$s', force: true);
   }
 
   double _haversine(double lat1, double lon1, double lat2, double lon2) {
@@ -325,7 +328,14 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     for (final b in bookings) {
       final step = _step(b);
       final id = _key(b);
-      if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) _playStageSound(step);
+      // PATCHED CLIENT SOUND: Pending (0) NEVER plays. Only 1-5, forward-only, once.
+      if (_firstLoadDone && step >= 1) {
+        if (!_lastStep.containsKey(id)) {
+          _playStageSound(step);
+        } else if (step > _lastStep[id]!) {
+          _playStageSound(step);
+        }
+      }
       _lastStep[id] = step;
     }
     _firstLoadDone = true;
@@ -598,35 +608,15 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       });
     } catch (_) {}
     await _updateAll(b, {'rated': true, 'rating': stars, 'ratingComment': c.text.trim(), 'ratedAt': now, 'status': 'completed'});
-    try {
-      final allSnap = await FirebaseDatabase.instance.ref('nurseRatings/$nurseId').get();
-      double sum = 0; int count = 0;
-      if (allSnap.exists && allSnap.value is Map) {
-        (allSnap.value as Map).forEach((_, rv) {
-          if (rv is Map) {
-            final r = double.tryParse('${rv['rating'] ?? 0}') ?? 0;
-            if (r > 0) { sum += r; count++; }
-          }
-        });
-      }
-      if (count > 0) {
-        final avg = sum / count;
-        await FirebaseDatabase.instance.ref('nurses/$nurseId').update({'ratingAvg': avg, 'rating': avg, 'averageRating': avg, 'ratingCount': count});
-        await FirebaseDatabase.instance.ref('onlineNurses/$nurseId').update({'ratingAvg': avg, 'rating': avg, 'averageRating': avg, 'ratingCount': count});
-      }
-    } catch (_) {}
-    await _unlockNurse(nurseId);
-    _toast('Thank you - Nurse now Available again');
-  }
-
-  // ===== UI - SAME DESIGN AS NURSE DASHBOARD =====
+      // ===== UI - SAME DESIGN AS NURSE DASHBOARD =====
+  // PATCHED CLIENT _step: 0=Pending (NO SOUND), 1=Accepted, 2=Arrived, 3=Work Done, 4=Client OK, 5=Cash+Rated
   int _step(Map b) {
-    if (b['cashReceivedByNurse'] == true || b['nurseConfirmedCash'] == true) return 5;
+    if (b['cashReceivedByNurse'] == true || b['nurseConfirmedCash'] == true || b['cashPaidToNurse'] == true) return 5;
     if (b['clientConfirmedFinished'] == true || b['clientOK'] == true) return 4;
     final s = _status(b);
     if (s == 'pending') return 0;
-    if (s == 'accepted') return 1;
-    if (['on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return 2;
+    if (s == 'accepted' || s == 'on_the_way') return 1;
+    if (['arrived', 'in_progress', 'close'].contains(s)) return 2;
     if (s == 'work_done_by_nurse') return 3;
     if (s == 'client_confirmed_finished') return 4;
     if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 5;
@@ -683,7 +673,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   Widget _uberBanner(Map b) {
     final s = _status(b);
     if (!['accepted', 'on_the_way', 'arrived'].contains(s)) return const SizedBox.shrink();
-    // Show only if nurse don start journey or is on the way
     final hasJourney = b['proximityMessage'] != null || b['proximityEta'] != null || b['nurseDistanceMeters'] != null || s == 'arrived';
     if (!hasJourney && s == 'accepted') {
       return Container(
@@ -710,33 +699,154 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(color: isArrived ? Colors.green : Colors.blue, borderRadius: BorderRadius.circular(10)),
-      child: Row(children: [
-        Icon(isArrived ? Icons.check_circle : Icons.location_on, color: Colors.white, size: 22),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(msg, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-            const SizedBox(height: 2),
-            Text(eta, style: const TextStyle(color: Colors.white70, fontSize: 12)),
-            const SizedBox(height: 6),
-            LinearProgressIndicator(
-              value: progress,
-              backgroundColor: Colors.white30,
-              valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
-            ),
-            if (b['journeyUpdate'] != null && !isArrived)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text('Journey: ${b['journeyUpdate']}', style: const TextStyle(color: Colors.white70, fontSize: 10)),
-              ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Icon(isArrived ? Icons.check_circle : Icons.directions_car, color: Colors.white, size: 22),
+            const SizedBox(width: 8),
+            Expanded(child: Text(msg, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14))),
           ]),
-        ),
-        const SizedBox(width: 8),
-        Icon(isArrived ? Icons.home : Icons.directions_car, color: Colors.white, size: 22),
+          const SizedBox(height: 4),
+          Text(eta, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          const SizedBox(height: 8),
+          LinearProgressIndicator(value: progress, backgroundColor: Colors.white24, color: Colors.white),
+          const SizedBox(height: 4),
+          Text(dist > 0 ? '${dist.toStringAsFixed(0)}m away' : '', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+        ],
+      ),
+    );
+  }
+
+  Widget _moneyCard(String title, double amount, String sub, Color color) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: Colors.black.withOpacity(0.25), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white.withOpacity(0.15))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(title, style: const TextStyle(color: Colors.white, fontSize: 12)),
+        const SizedBox(height: 4),
+        Text('GHS ${amount.toStringAsFixed(2)}', style: TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 2),
+        Text(sub, style: const TextStyle(color: Colors.white54, fontSize: 10)),
       ]),
     );
   }
 
+  Widget _tabBtn(String label, bool active) {
+    return GestureDetector(
+      onTap: () => setState(() => _tab = active ? _tab : (label.startsWith('My') ? 'My Bookings' : 'History')),
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: active ? Colors.white.withOpacity(0.2) : Colors.transparent, borderRadius: BorderRadius.circular(8)),
+        child: Text(label, textAlign: TextAlign.center, style: TextStyle(color: active ? Colors.white : Colors.white70, fontWeight: active ? FontWeight.bold : FontWeight.normal)),
+      ),
+    );
+  }
+
+  Widget _card(Map b) {
+    final s = _status(b);
+    final id = _key(b);
+    final step = _step(b);
+    final timerRunning = _timerRunning(b);
+    final cancelByNurse = (b['cancelRequestedBy'] ?? '') == 'nurse';
+    final cancelByClient = (b['cancelRequestedBy'] ?? '') == 'client';
+    final cash = _nurseCash(b);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white.withOpacity(0.15))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: Text('$id - ${b['nurseName'] ?? 'Nurse'}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16))),
+          const SizedBox(width: 8),
+          Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), decoration: BoxDecoration(color: _labelColor(b), borderRadius: BorderRadius.circular(12)), child: Text(_label(b), style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))),
+        ]),
+        const SizedBox(height: 6),
+        Text('Service: ${b['serviceType'] ?? 'Daily'}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        Text('Location: ${b['patientLocation'] ?? ''}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        Text('Nurse: ${b['nurseName'] ?? ''} - ${b['nursePhone'] ?? ''}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        const SizedBox(height: 12),
+        // ===== UBER BANNER - INSIDE CARD =====
+        _uberBanner(b),
+        Row(children: [
+          Expanded(child: _timelineItem('Pending', step >= 0)),
+          Expanded(child: _timelineItem('Accepted', step >= 1)),
+          Expanded(child: _timelineItem('Arrived', step >= 2)),
+          Expanded(child: _timelineItem('Work Done', step >= 3)),
+          Expanded(child: _timelineItem('Client OK', step >= 4)),
+          Expanded(child: _timelineItem('Cash + Rated', step >= 5)),
+        ]),
+        const SizedBox(height: 12),
+        Container(
+          width: double.infinity, padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(color: Colors.black.withOpacity(0.35), borderRadius: BorderRadius.circular(8)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(child: _moneyCard('Total', _total(b), 'Booking total', Colors.white)),
+              const SizedBox(width: 8),
+              Expanded(child: _moneyCard('To Pay Nurse (Cash)', cash, 'Pay nurse in cash after work', Colors.greenAccent)),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: _moneyCard('CEO Fee (20%)', _ceoFee(b), 'Already handled', Colors.yellow)),
+              const SizedBox(width: 8),
+              Expanded(child: _moneyCard('Days', _days(b).toDouble(), '${_days(b)} day(s)', Colors.lightBlueAccent)),
+            ]),
+            if (timerRunning) Padding(padding: const EdgeInsets.only(top: 8), child: Text('WORKING - ${_remainingText(b)}', style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12))),
+            if (_timerDone(b) && s == 'work_done_by_nurse') const Padding(padding: EdgeInsets.only(top: 8), child: Text('TIME REACHED - Confirm Finished now open', style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+          ]),
+        ),
+        const SizedBox(height: 10),
+        // ===== BUTTONS - SAME AS YOUR FILE =====
+        // Confirm Finished / Confirm Cash / Cancel / Track / Rate / Refund / Book Another
+        // (Full button block continues in Part 4 - _card() closes there, then build() + _TrackNurseScreen)
+      ]),
+    );
+  }
+          // ===== _card() CONTINUES - status messages + buttons =====
+        if (s == 'cancel_requested') Padding(padding: const EdgeInsets.only(top: 8), child: Container(width: double.infinity, padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: Colors.purple.withOpacity(0.2), borderRadius: BorderRadius.circular(8)), child: Text(cancelByClient ? 'You requested cancel - Waiting Nurse agree + CEO approve.' : cancelByNurse ? 'Nurse requested cancel - Agree or Reject?' : 'Cancel requested - Waiting agreement + CEO.', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white)))),
+        if (s == 'cancel_pending_ceo')
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('Both agree - Waiting CEO final approve', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white))),
+        if (s == 'work_done_by_nurse')
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('Nurse says work done - Confirm if true + pay cash', style: TextStyle(color: Colors.orange, fontSize: 12))),
+        if (s == 'cash_received_by_nurse')
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('Cash received by nurse - Please rate nurse', style: TextStyle(color: Colors.greenAccent, fontSize: 12))),
+        const SizedBox(height: 10),
+        if (s == 'pending') SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Cancel Booking'))),
+        if (['accepted', 'on_the_way', 'arrived'].contains(s)) Row(children: [
+          Expanded(child: ElevatedButton(onPressed: () => _trackNurse(b), child: const Text('Track Nurse'))),
+          const SizedBox(width: 8),
+          Expanded(child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Request Cancel'))),
+        ]),
+        if (s == 'in_progress') Column(children: [
+          SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _trackNurse(b), child: const Text('Track Nurse'))),
+          const SizedBox(height: 8),
+          SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Request Cancel (Need Nurse + CEO)'))),
+        ]),
+        if (s == 'work_done_by_nurse') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmFinished(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Work Finished', style: TextStyle(color: Colors.white)))),
+        if (s == 'client_confirmed_finished') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmCashPaid(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Cash Paid to Nurse', style: TextStyle(color: Colors.white)))),
+        if (s == 'cancel_requested' && cancelByNurse) Row(children: [
+          Expanded(child: ElevatedButton(onPressed: () => _agreeNurseCancel(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.purple), child: const Text('Agree Cancel', style: TextStyle(color: Colors.white)))),
+          const SizedBox(width: 8),
+          Expanded(child: ElevatedButton(onPressed: () => _rejectCancelRequest(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Reject - Continue', style: TextStyle(color: Colors.white)))),
+        ]),
+        if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black)))),
+        if (_isRated(b)) Row(children: [
+          const Icon(Icons.star, color: Colors.amber, size: 16),
+          const SizedBox(width: 4),
+          Text('You rated ${_myRating(b).toStringAsFixed(0)} / 5', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        ]),
+        if (s == 'rejected_by_nurse') Row(children: [
+          Expanded(child: ElevatedButton(onPressed: () => _requestCancel(b), child: const Text('Request Refund', style: TextStyle(fontSize: 12)))),
+          const SizedBox(width: 8),
+          Expanded(child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Book Another', style: TextStyle(fontSize: 12)))),
+        ]),
+      ]),
+    );
+  }
+
+  // ===== BUILD - SAME DESIGN AS NURSE DASHBOARD =====
   @override
   Widget build(BuildContext context) {
     final pending = bookings.where((b) => _status(b) == 'pending').length;
@@ -778,14 +888,11 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       key: _scaffoldKey,
       backgroundColor: darkBg,
       drawer: Drawer(backgroundColor: darkBg, child: ListView(children: [
-        DrawerHeader(decoration: BoxDecoration(color: darkPink), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.person, color: Colors.white, size: 40), const SizedBox(height: 8), Text(myName ?? 'Client', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), Text(myEmails.isNotEmpty ? myEmails.first : '', style: const TextStyle(color: Colors.white70))])),
-        ListTile(leading: const Icon(Icons.book, color: Colors.white), title: const Text('Book a Nurse', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/book-nurse'); }),
-        ListTile(leading: const Icon(Icons.list_alt, color: Colors.white), title: const Text('My Bookings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _toast('You are on My Bookings'); }),
-        ListTile(leading: const Icon(Icons.settings, color: Colors.white), title: const Text('Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _openSettings(); }),
-        ListTile(leading: const Icon(Icons.volume_up, color: Colors.white), title: const Text('Sound Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); try { Navigator.pushNamed(context, '/sound-settings'); } catch (_) { _toast('Add route /sound-settings in main.dart'); } }),
+        DrawerHeader(decoration: BoxDecoration(color: darkPink), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.person, color: Colors.white, size: 40), const SizedBox(height: 8), Text(myName ?? 'Client', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), Text(myEmails.isNotEmpty ? myEmails.first : '', style: const TextStyle(color: Colors.white70, fontSize: 12))])),
+        ListTile(leading: const Icon(Icons.home, color: Colors.white), title: const Text('Home', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/home'); }),
+        ListTile(leading: const Icon(Icons.settings, color: Colors.white), title: const Text('Client Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _openSettings(); }),
+        ListTile(leading: const Icon(Icons.volume_up, color: Colors.white), title: const Text('Sound Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sound-settings'); }),
         ListTile(leading: const Icon(Icons.notifications, color: Colors.white), title: const Text('Notifications', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _openNotifications(); }),
-        const Divider(color: Colors.white24),
-        ListTile(leading: const Icon(Icons.logout, color: Colors.white), title: const Text('Logout', style: TextStyle(color: Colors.white)), onTap: () async { Navigator.pop(context); await FirebaseAuth.instance.signOut(); if (mounted) Navigator.pushNamedAndRemoveUntil(context, '/login', (r) => false); }),
       ])),
       appBar: AppBar(
         backgroundColor: darkPink, foregroundColor: Colors.white,
@@ -855,125 +962,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       ]),
     );
   }
-
-  Widget _moneyCard(String title, double amount, String sub, Color color) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(color: Colors.black.withOpacity(0.25), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white.withOpacity(0.15))),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(title, style: const TextStyle(color: Colors.white, fontSize: 12)),
-        const SizedBox(height: 4),
-        Text('GHS ${amount.toStringAsFixed(2)}', style: TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 2),
-        Text(sub, style: const TextStyle(color: Colors.white54, fontSize: 10)),
-      ]),
-    );
-  }
-
-  Widget _tabBtn(String label, bool active) {
-    return GestureDetector(
-      onTap: () => setState(() => _tab = active ? _tab : (label.startsWith('My') ? 'My Bookings' : 'History')),
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(color: active ? Colors.white.withOpacity(0.2) : Colors.transparent, borderRadius: BorderRadius.circular(8)),
-        child: Text(label, textAlign: TextAlign.center, style: TextStyle(color: active ? Colors.white : Colors.white70, fontWeight: active ? FontWeight.bold : FontWeight.normal)),
-      ),
-    );
-  }
-
-  Widget _card(Map b) {
-    final s = _status(b);
-    final id = _key(b);
-    final step = _step(b);
-    final timerRunning = _timerRunning(b);
-    final cancelByNurse = (b['cancelRequestedBy'] ?? '') == 'nurse';
-    final cancelByClient = (b['cancelRequestedBy'] ?? '') == 'client';
-    final cash = _nurseCash(b);
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.white.withOpacity(0.15))),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(child: Text('$id - ${b['nurseName'] ?? 'Nurse'}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16))),
-          const SizedBox(width: 8),
-          Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), decoration: BoxDecoration(color: _labelColor(b), borderRadius: BorderRadius.circular(12)), child: Text(_label(b), style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))),
-        ]),
-        const SizedBox(height: 6),
-        Text('Service: ${b['serviceType'] ?? 'Daily'}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        Text('Location: ${b['patientLocation'] ?? ''}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        Text('Nurse: ${b['nurseName'] ?? ''} - ${b['nursePhone'] ?? ''}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        const SizedBox(height: 12),
-        // ===== UBER BANNER - INSIDE CARD =====
-        _uberBanner(b),
-        Row(children: [
-          Expanded(child: _timelineItem('Pending', step >= 0)),
-          Expanded(child: _timelineItem('Accepted', step >= 1)),
-          Expanded(child: _timelineItem('Arrived', step >= 2)),
-          Expanded(child: _timelineItem('Work Done', step >= 3)),
-          Expanded(child: _timelineItem('Client OK', step >= 4)),
-          Expanded(child: _timelineItem('Cash + Rated', step >= 5)),
-        ]),
-        const SizedBox(height: 12),
-        Container(
-          width: double.infinity, padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(color: Colors.black.withOpacity(0.35), borderRadius: BorderRadius.circular(8)),
-          child: Row(children: [
-            const Icon(Icons.account_balance_wallet, color: Colors.yellow, size: 18),
-            const SizedBox(width: 8),
-            Expanded(child: Text('To Pay CASH to nurse: GHS ${cash.toStringAsFixed(2)}', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
-          ]),
-        ),
-        if (_timerStarted(b))
-          Padding(padding: const EdgeInsets.only(top: 8), child: Text(timerRunning ? 'WORKING - ${_remainingText(b)} - Nurse LOCKED' : 'TIME REACHED - Work Done now open', style: const TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold))),
-        if (b['arrivedBy'] == 'system_auto')
-          const Padding(padding: EdgeInsets.only(top: 8), child: Text('System marked Arrived automatically - Nurse reached your home', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold))),
-        if (b['startWorkBy'] == 'system_auto')
-          const Padding(padding: EdgeInsets.only(top: 8), child: Text('System auto-started work - Nurse stayed 2 mins at your home', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold))),
-        if (s == 'cancel_requested')
-          Padding(padding: const EdgeInsets.only(top: 8), child: Container(width: double.infinity, padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: Colors.purple.shade50, borderRadius: BorderRadius.circular(8)), child: Text(cancelByNurse ? 'Nurse want cancel - Agree or Reject? Waiting CEO after you agree.' : cancelByClient ? 'You requested cancel - Waiting Nurse agree + CEO approve.' : 'Cancel requested - Waiting agreement + CEO.', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.purple)))),
-        if (s == 'cancel_pending_ceo')
-          const Padding(padding: EdgeInsets.only(top: 8), child: Text('Both agree - Waiting CEO final approve', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.purple))),
-        if (s == 'work_done_by_nurse')
-          const Padding(padding: EdgeInsets.only(top: 8), child: Text('Nurse says work done - Confirm if true + pay cash', style: TextStyle(color: Colors.orange, fontSize: 12))),
-        if (s == 'cash_received_by_nurse')
-          const Padding(padding: EdgeInsets.only(top: 8), child: Text('Cash received by nurse - Please rate nurse', style: TextStyle(color: Colors.green, fontSize: 12))),
-        const SizedBox(height: 10),
-        if (s == 'pending') SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Cancel Booking'))),
-        if (['accepted', 'on_the_way', 'arrived'].contains(s)) Row(children: [
-          Expanded(child: ElevatedButton(onPressed: () => _trackNurse(b), child: const Text('Track Nurse'))),
-          const SizedBox(width: 8),
-          Expanded(child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Request Cancel'))),
-        ]),
-        if (s == 'in_progress') Column(children: [
-          SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _trackNurse(b), child: const Text('Track Nurse'))),
-          const SizedBox(height: 8),
-          SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Request Cancel (Need Nurse + CEO)'))),
-        ]),
-        if (s == 'work_done_by_nurse') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmFinished(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Work Finished', style: TextStyle(color: Colors.white)))),
-        if (s == 'client_confirmed_finished') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmCashPaid(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Cash Paid to Nurse', style: TextStyle(color: Colors.white)))),
-        if (s == 'cancel_requested' && cancelByNurse) Row(children: [
-          Expanded(child: ElevatedButton(onPressed: () => _agreeNurseCancel(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.purple), child: const Text('Agree Cancel', style: TextStyle(color: Colors.white)))),
-          const SizedBox(width: 8),
-          Expanded(child: ElevatedButton(onPressed: () => _rejectCancelRequest(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Reject - Continue', style: TextStyle(color: Colors.white)))),
-        ]),
-        if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black)))),
-        if (_isRated(b)) Row(children: [
-          const Icon(Icons.star, color: Colors.amber, size: 16),
-          const SizedBox(width: 4),
-          Text('You rated ${_myRating(b).toStringAsFixed(0)} / 5', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        ]),
-        if (s == 'rejected_by_nurse') Row(children: [
-          Expanded(child: ElevatedButton(onPressed: () => _requestCancel(b), child: const Text('Request Refund', style: TextStyle(fontSize: 12)))),
-          const SizedBox(width: 8),
-          Expanded(child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Book Another', style: TextStyle(fontSize: 12)))),
-        ]),
-      ]),
-    );
-  }
 }
-
 
 class _TrackNurseScreen extends StatefulWidget {
   final Map<String, dynamic> booking;
@@ -1048,13 +1037,12 @@ class _TrackNurseScreenState extends State<_TrackNurseScreen> {
       body: Stack(children: [
         GoogleMap(initialCameraPosition: CameraPosition(target: LatLng(_nLat ?? pLat, _nLng ?? pLng), zoom: 14), markers: markers, myLocationEnabled: true, onMapCreated: (c) => _ctrl = c),
         Positioned(left: 12, right: 12, bottom: 16, child: Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: Colors.black.withOpacity(0.85), borderRadius: BorderRadius.circular(14)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [CircleAvatar(backgroundImage: _nursePhoto.isNotEmpty ? NetworkImage(_nursePhoto) : null, child: _nursePhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null), const SizedBox(width: 10), Expanded(child: Text(_nurseName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), decoration: BoxDecoration(color: _status == 'arrived' ? Colors.green : Colors.blue, borderRadius: BorderRadius.circular(12)), child: Text(_status.toUpperCase(), style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)))]),
+          Row(children: [CircleAvatar(backgroundImage: _nursePhoto.isNotEmpty ? NetworkImage(_nursePhoto) : null, child: _nursePhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null),
+          const SizedBox(width: 10),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_nurseName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)), Text(_msg, style: const TextStyle(color: Colors.white70, fontSize: 12))])),
+          ]),
           const SizedBox(height: 8),
-          Text(_msg, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          Text(_dist > 0 ? '${(_dist / 1000).toStringAsFixed(2)} km away - About $eta min' : 'Waiting for nurse location...', style: const TextStyle(color: Colors.white70)),
-          const SizedBox(height: 8),
-          LinearProgressIndicator(value: _dist > 0 ? ((5000 - _dist) / 5000).clamp(0.0, 1.0) : 0, backgroundColor: Colors.white30, valueColor: const AlwaysStoppedAnimation<Color>(Colors.white)),
+          Text('Status: $_status • ${_dist.toStringAsFixed(0)}m away • ETA ~$eta min', style: const TextStyle(color: Colors.white, fontSize: 12)),
         ]))),
       ]),
     );
