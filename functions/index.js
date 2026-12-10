@@ -1,4 +1,5 @@
-// APK NOTE: For APK, FCM must send android: { channelId: 'love_care_alerts', sound: 'love_care_bell' }
+// APK NOTE: FCM must send android: { channelId: 'love_care_booking', sound: 'love_care_bell' }
+// love_care_booking is the channel PushService creates on the phone. love_care_bell is the sound file in res/raw.
 // The functions below already send notification.title/body - Android will use
 // AndroidManifest default sound (love_care_bell.mp3 in res/raw) for those.
 // If you want per-message channel, add in each send():
@@ -27,6 +28,7 @@ async function sendToCeo(title, body, type) {
     topic: 'ceo',
     notification: { title, body },
     data: { type: type, url: '/love-care-global/#/ceo-dashboard' },
+    android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell' } },
     webpush: {
       notification: { title, body, icon: '/icons/Icon-192.png' },
       fcmOptions: { link: '/love-care-global/#/ceo-dashboard' },
@@ -61,60 +63,71 @@ exports.onNewClient = onValueCreated(
   }
 );
 
-// ---------- NURSE + CLIENT PUSH ----------
-const { onValueWritten } = require('firebase-functions/v2/database');
-exports.onNewBookingForNurse = onValueCreated(
-  { ref: 'bookings/{bookingId}', region: 'us-central1' },
-  async (event) => {
-    const v = event.data.val() || {};
-    const nurseId = v.nurseId || v.nurseUid || null;
-    const clientName = v.clientName || v.clientFullName || 'A Client';
-    const title = 'New Job Offer / Booking';
-    const body = clientName + ' sent you a booking - Tap to view';
-    const msg = {
-      notification: { title, body },
-      data: { type: 'booking', url: '/love-care-global/#/nurse-dashboard' },
-      webpush: { notification: { title, body, icon: '/icons/Icon-192.png' }, fcmOptions: { link: '/love-care-global/#/nurse-dashboard' } },
-    };
-    try {
-      if (nurseId) await admin.messaging().send({ ...msg, topic: 'user_' + nurseId });
-      else await admin.messaging().send({ ...msg, topic: 'nurses' });
-    } catch (e) { console.error('Nurse booking push failed:', e); }
-  }
-);
+// ---------- NURSE + CLIENT PUSH - FIXED ----------
+// WHY CLOSED-APP SOUND NEVER CAME:
+//  1. Old code sent to topic 'user_<uid>', but the app only subscribes to topic 'ceo'.
+//     Topic pushes to a topic nobody joined are dropped by FCM.
+//     FIX (app side, one line in main.dart _setupFCM after login):
+//       await FirebaseMessaging.instance.subscribeToTopic('user_' + uid);
+//     PushService.init(uid) in nurse_dashboard / my_bookings now also does this.
+//  2. Old sends had no android.channelId / sound, so even a delivered push was silent.
+//     Now every booking push carries android { priority high, channelId love_care_booking, sound love_care_bell }
+//     + data { step, bookingId, to, status } so the phone plays the right Love Care sound.
+//  3. Old code fired BOTH onNewBookingForNurse AND onBookingStatusForClient on create,
+//     so the CLIENT got pushed for their own booking. Now one handler, direction by lastChangedBy:
+//       lastChangedBy == 'client' -> push to NURSE only
+//       lastChangedBy == 'nurse'  -> push to CLIENT only
+//       missing lastChangedBy (old bookings) -> pending/new -> nurse, anything else -> client
+const STEP = { pending: 0, accepted: 1, on_the_way: 2, arrived: 2, in_progress: 3, work_done_by_nurse: 3, client_confirmed_finished: 4, cash_confirmed: 5, cash_received_by_nurse: 5, completed: 5, rejected_by_nurse: 1, cancelled: 1, cancelled_by_client: 1 };
 
-exports.onBookingStatusForClient = onValueWritten(
+async function sendBookingPush(topic, title, body, data) {
+  try {
+    await admin.messaging().send({
+      topic,
+      notification: { title, body },
+      data: { type: 'booking', bookingId: String(data.bookingId || ''), step: String(data.step || 0), to: data.to || '', status: data.status || '', url: data.url || '/love-care-global/#/nurse-dashboard' },
+      android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell' } },
+      apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
+      webpush: { notification: { title, body, icon: '/icons/Icon-192.png' }, fcmOptions: { link: data.url || '/love-care-global/#/nurse-dashboard' } },
+    });
+    console.log('Booking push sent to', topic, title);
+  } catch (e) { console.error('Booking push failed:', e); }
+}
+
+exports.onBookingChanged = onValueWritten(
   { ref: 'bookings/{bookingId}', region: 'us-central1' },
   async (event) => {
     const after = (event.data && event.data.after) ? event.data.after.val() : null;
     const before = (event.data && event.data.before) ? event.data.before.val() : null;
     if (!after) return;
+    const newStatus = String(after.status || 'pending').toLowerCase();
     const oldStatus = before ? String(before.status || '') : '';
-    const newStatus = String(after.status || '');
-    if (!newStatus || newStatus === oldStatus) return;
-    const clientId = after.clientId || after.clientUid || null;
-    if (!clientId) return;
-    const s = newStatus.toLowerCase();
-    let title = 'Booking Update';
-    let body = 'Your booking status: ' + newStatus;
-    if (s.includes('accept') || s.includes('assign') || s.includes('confirm')) {
-      title = 'Booking Accepted';
-      body = 'A nurse accepted your booking - Tap to view';
-    } else if (s.includes('reject') || s.includes('declin')) {
-      title = 'Booking Update';
-      body = 'Your booking was not accepted - Tap to book another nurse';
-    } else if (s.includes('complet')) {
-      title = 'Booking Completed';
-      body = 'Your booking is completed - Tap to rate your nurse';
+    if (newStatus === oldStatus) return; // no step change, no sound
+    const by = String(after.lastChangedBy || '').toLowerCase();
+    const nurseId = after.nurseId || after.nurseUid || null;
+    const clientId = after.clientId || after.clientUid || after.userId || null;
+    const clientName = after.clientName || after.clientFullName || 'A Client';
+    const step = STEP[newStatus] ?? 0;
+    const bookingId = event.params.bookingId;
+    // Direction: who acted? The OTHER side gets the push.
+    const toNurse = by === 'client' || (by === '' && (newStatus === 'pending' || newStatus === 'new'));
+    if (toNurse) {
+      if (!nurseId) return;
+      const body = newStatus === 'pending'
+        ? clientName + ' sent you a booking - Tap to view'
+        : 'Client: ' + newStatus.replaceAll('_', ' ') + ' - Tap to view';
+      await sendBookingPush('user_' + nurseId, 'New Job Offer / Booking', body, { bookingId, step, to: 'nurse', status: newStatus, url: '/love-care-global/#/nurse-dashboard' });
+    } else {
+      if (!clientId) return;
+      let title = 'Booking Update';
+      let body = 'Your booking status: ' + newStatus;
+      if (newStatus.includes('accept')) { title = 'Booking Accepted'; body = 'A nurse accepted your booking - Tap to view'; }
+      else if (newStatus.includes('reject') || newStatus.includes('declin')) { title = 'Booking Update'; body = 'Your booking was not accepted - Tap to book another nurse'; }
+      else if (newStatus.includes('complet')) { title = 'Booking Completed'; body = 'Your booking is completed - Tap to rate your nurse'; }
+      else if (newStatus.includes('arriv')) { title = 'Nurse Arrived'; body = 'Your nurse has arrived - Tap to view'; }
+      else if (newStatus.includes('way')) { title = 'Nurse On The Way'; body = 'Your nurse is on the way - Tap to view'; }
+      await sendBookingPush('user_' + clientId, title, body, { bookingId, step, to: 'client', status: newStatus, url: '/love-care-global/#/client-dashboard' });
     }
-    try {
-      await admin.messaging().send({
-        topic: 'user_' + clientId,
-        notification: { title, body },
-        data: { type: 'booking_update', url: '/love-care-global/#/client-dashboard' },
-        webpush: { notification: { title, body, icon: '/icons/Icon-192.png' }, fcmOptions: { link: '/love-care-global/#/client-dashboard' } },
-      });
-    } catch (e) { console.error('Client booking push failed:', e); }
   }
 );
 
@@ -125,10 +138,8 @@ exports.onNewJobOffer = onValueCreated(
     const nurseId = v.nurseId || v.nurseUid || null;
     const title = 'New Job Offer';
     const body = (v.clientName || 'A Client') + ' sent you a job offer - Tap to view';
-    try {
-      if (nurseId) await admin.messaging().send({ topic: 'user_' + nurseId, notification: { title, body }, data: { type: 'job_offer', url: '/love-care-global/#/my-job-offer' } });
-      else await admin.messaging().send({ topic: 'nurses', notification: { title, body }, data: { type: 'job_offer', url: '/love-care-global/#/my-job-offer' } });
-    } catch (e) { console.error('Job offer push failed:', e); }
+    if (nurseId) await sendBookingPush('user_' + nurseId, title, body, { bookingId: event.params.offerId, step: 0, to: 'nurse', status: 'pending', url: '/love-care-global/#/my-job-offer' });
+    else await sendBookingPush('nurses', title, body, { bookingId: event.params.offerId, step: 0, to: 'nurse', status: 'pending', url: '/love-care-global/#/my-job-offer' });
   }
 );
 
@@ -145,6 +156,7 @@ exports.onNewChatMessage = onValueCreated(
         topic: 'user_' + toId,
         notification: { title, body },
         data: { type: 'message', url: '/love-care-global/#/chat-room' },
+        android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell' } },
         webpush: { notification: { title, body, icon: '/icons/Icon-192.png' } },
       });
     } catch (e) { console.error('Chat push failed:', e); }
