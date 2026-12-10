@@ -141,7 +141,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   }
 
   void _playStepSound(int step) {
-    SoundService.playCustomSound('booking-step-$step', force: true);
+    SoundService.playCustomSound('booking-step-$step');
   }
 
   double _time(Map o) {
@@ -183,15 +183,15 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         if (mounted) setState(() {
           if ((m['photo'] ?? m['photoURL'] ?? m['photoUrl'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL'] ?? m['photoUrl']).toString();
           if ((m['name'] ?? m['fullName'] ?? '').toString().isNotEmpty) ownerName = (m['name'] ?? m['fullName']).toString();
-          _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0);
-          _ownerRatingCount = _num(m['ratingCount'] ?? 0);
+          _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0).toDouble();
+          _ownerRatingCount = _num(m['ratingCount'] ?? 0).toDouble();
           _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? 'Home Nursing').toString();
           _isOnline = _asBool(m['online'] ?? m['isOnline'] ?? m['is_online'], _isOnline);
           if ((m['availability'] ?? '').toString().toLowerCase() == 'offline') _isOnline = false;
         });
       }
     } catch (_) {}
-
+  }
 
   void _listenOwnerRating() {
     if (ownerUid.isEmpty) return;
@@ -202,8 +202,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       final m = Map<String, dynamic>.from(e.snapshot.value as Map);
       if (!mounted) return;
       setState(() {
-        _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0);
-        _ownerRatingCount = _num(m['ratingCount'] ?? 0);
+        _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0).toDouble();
+        _ownerRatingCount = _num(m['ratingCount'] ?? 0).toDouble();
         if ((m['photo'] ?? m['photoURL'] ?? m['photoUrl'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL'] ?? m['photoUrl']).toString();
         if ((m['name'] ?? m['fullName'] ?? '').toString().isNotEmpty) ownerName = (m['name'] ?? m['fullName']).toString();
         _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? _ownerSpecialty).toString();
@@ -682,7 +682,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                                 if (s == 'work_done_by_nurse') ElevatedButton(onPressed: () => _updateStatus(o, 'client_confirmed_finished'), child: const Text('Client OK')),
                                                 if (s == 'client_confirmed_finished') ElevatedButton(onPressed: () => _updateStatus(o, 'cash_confirmed'), child: const Text('Cash + Rated')),
                                                 ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
-                                                OutlinedButton(onPressed: () async { await SoundService.playCustomSound('test', force: true); }, style: OutlinedButton.styleFrom(foregroundColor: Colors.white), child: const Text('Test Sound')),
+                                                OutlinedButton(onPressed: () async { await SoundService.playCustomSound('test'); }, style: OutlinedButton.styleFrom(foregroundColor: Colors.white), child: const Text('Test Sound')),
                                               ],
                                             ),
                                           ],
