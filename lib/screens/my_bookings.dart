@@ -145,7 +145,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     for (final uid in {...myUids, ...myEmails}) {
       try { _liveSubs.add(fs.collection('bookingsByClient').doc(uid).collection('bookings').snapshots().listen(reload)); } catch (_) {}
     }
-    // Nurse-side mirrors: the nurse's Accept fan-out lands here first.
     final nurseIds = <String>{};
     if (mySelectedNurseId != null && mySelectedNurseId!.isNotEmpty) nurseIds.add(mySelectedNurseId!);
     for (final b in bookings) { final nid = (b['nurseId'] ?? b['nurseUid'] ?? '').toString(); if (nid.isNotEmpty) nurseIds.add(nid); }
@@ -154,7 +153,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       try { _liveSubs.add(fs.collection('job_offers').doc(nid).collection('offers').snapshots().listen(reload)); } catch (_) {}
       try { _liveSubs.add(FirebaseDatabase.instance.ref('bookingsByNurse/$nid').onValue.listen((_) { if (mounted) _loadAllFromFirestoreNurse(silent: true); })); } catch (_) {}
     }
-    // If a new booking arrives with a new nurse, re-arm listeners on next load.
     try { _liveSubs.add(fs.collection('bookings').snapshots().listen((_) { if (mounted) _loadAllFromFirestoreNurse(silent: true); })); } catch (_) {}
   }
 
@@ -350,7 +348,12 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     for (final b in bookings) {
       final step = _step(b);
       final id = _key(b);
-      if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) _playStageSound(step);
+      final changedBy = (b['lastChangedBy'] ?? '').toString();
+      // SOUND DIRECTION: ring ONLY when the OTHER side changed the step.
+      // Client's own confirm stamps lastChangedBy == 'client' in _updateAll, so it must NOT ring here -
+      // it rings on the nurse side, which sees lastChangedBy == 'client'.
+      // Nurse's Accept / On The Way / Arrived / Work Done stamps 'nurse', so it rings HERE.
+      if (changedBy != 'client' && _firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) _playStageSound(step);
       _lastStep[id] = step;
     }
     _firstLoadDone = true;
