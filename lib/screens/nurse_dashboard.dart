@@ -242,7 +242,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _liveSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((_) {
       _loadAll();
     });
-    // Live on the nurse's own private mirrors - a client-side write lands here first.
     try { FirebaseDatabase.instance.ref('bookingsByNurse/$ownerUid').onValue.listen((_) { _loadAll(); }); } catch (_) {}
     try { FirebaseFirestore.instance.collection('bookingsByNurse').doc(ownerUid).collection('bookings').snapshots().listen((_) { _loadAll(); }); } catch (_) {}
     try { FirebaseFirestore.instance.collection('job_offers').doc(ownerUid).collection('offers').snapshots().listen((_) { _loadAll(); }); } catch (_) {}
@@ -354,10 +353,16 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     for (final o in _offers) {
       final id = _id(o);
       final step = _step(o);
+      final changedBy = (o['lastChangedBy'] ?? '').toString();
+      if (changedBy == 'nurse') {
+        // OWN ACTION (e.g. nurse just tapped Accept): NEVER ring on the nurse's own phone.
+        // The client rings instead, because it sees lastChangedBy == 'nurse'.
+        _lastStep[id] = step;
+        continue;
+      }
+      // NEW OFFER / FIRST LOAD AFTER LOGIN / RETURNING FROM HOME SCREEN: always ring.
+      // Client's new offer has lastChangedBy == 'client' (or empty for old bookings), so it rings here.
       if (!_lastStep.containsKey(id)) {
-        // NEW OFFER OR FIRST LOAD AFTER LOGIN / RETURNING FROM HOME SCREEN: always ring.
-        // Old code skipped sound on first load, so a pending offer that arrived while the
-        // phone was on the home screen stayed silent until the nurse tapped something.
         _playStepSound(step);
       } else if (step > _lastStep[id]!) {
         _playStepSound(step);
@@ -482,11 +487,11 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (status == 'work_done_by_nurse') update['workDoneAt'] = now;
     if (status == 'client_confirmed_finished') update['clientConfirmedAt'] = now;
     if (status == 'cash_confirmed') update['cashConfirmedAt'] = now;
-    // FAN-OUT: client only reads bookingsByClient / bookingsByNurse / job_offers - writing only to bookings/$id made Accept invisible to the client. Write the SAME status to every mirror.
+    // FAN-OUT: client only reads bookingsByClient / bookingsByNurse / job_offers - writing only to bookings/$id made Accept invisible. Write SAME status to every mirror.
     final clientUid = (o['clientId'] ?? o['clientUid'] ?? o['userId'] ?? '').toString();
     final clientEmail = (o['clientEmail'] ?? o['client_email'] ?? '').toString();
     final clientEmailKey = clientEmail.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
-    final full = Map<String, dynamic>.from(update)..['lastChangedAt'] = now..['updatedAt'] = now;
+    final full = Map<String, dynamic>.from(update)..['lastChangedAt'] = now..['updatedAt'] = now..['lastChangedBy'] = 'nurse';
     final rtdb = FirebaseDatabase.instance;
     final fs = FirebaseFirestore.instance;
     try { await rtdb.ref('bookings/$id').update(full); } catch (_) {}
@@ -742,8 +747,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                           left: 12, right: 12, bottom: 12,
                           child: Row(
                             children: [
-                              Expanded(child: ElevatedButton(onPressed: () => setState(() => _showDetailsInNav = !_showDetailsInNav), child: Text(_showDetailsInNav ? 'Hide Details' : 'Show Details'))),
-                              const SizedBox(width: 8),
                               Expanded(child: ElevatedButton(onPressed: () => setState(() => _hideCardsManual = !_hideCardsManual), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: Text(_hideCardsManual ? 'Show Cards' : 'Hide - Clear Map', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)))),
                             ],
                           ),
