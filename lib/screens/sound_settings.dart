@@ -1,193 +1,118 @@
-import 'dart:convert';
-import 'dart:math';
-import 'dart:typed_data';
-import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:audioplayers/audioplayers.dart';
-// REMOVED: import 'package:vibration/vibration.dart';
-// That package is NOT in pubspec.yaml, so Build Web #261/#262 failed with:
-//   Couldn't resolve the package 'vibration' / Undefined name 'Vibration'
-// Web cannot vibrate via that package anyway - _vibrate() below is now a no-op.
 
-// ===== GLOBAL SOUND SERVICE - Use from ANY screen =====
-// Same keys as HTML: lcg_sound_choice + lcg_custom_song
-// Usage: await SoundService.playCustomSound();
-//        await SoundService.enableSound();
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Sound Settings - now it SAYS "Love Care Global" and plays for ~6 seconds.
+/// Two parts, played together:
+/// 1. The 6-second chime (assets/sounds/notification.wav)
+/// 2. Voice: "Love Care Global" spoken out loud via the phone's own voice (flutter_tts)
+/// No internet needed - flutter_tts uses the phone's built-in voice.
+/// Custom song still works: if user picked My Song, their song plays instead of the chime,
+/// and the voice still says "Love Care Global" over it.
 class SoundService {
   static final AudioPlayer _player = AudioPlayer();
-  static bool soundEnabled = false;
-  static bool keepRinging = false;
-  static String choice = 'bell';
-  static String customSong = ''; // data:audio/...;base64,...
-  static bool repeat3 = true;
-  static bool vibrateOn = true;
-  static bool keepRingingOpt = false;
+  static final FlutterTts _tts = FlutterTts();
+  static const _kEnabled = 'sound_enabled';
+  static const _kVolume = 'sound_volume';
+  static const _kSound = 'sound_choice';
+  static const _kCustomPath = 'sound_custom_path';
+  static const _kCustomName = 'sound_custom_name';
+  static const _kVoice = 'sound_voice';
 
-  static Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    choice = prefs.getString('lcg_sound_choice') ?? 'bell';
-    customSong = prefs.getString('lcg_custom_song') ?? '';
-    repeat3 = prefs.getBool('lcg_sound_repeat') ?? true;
-    vibrateOn = prefs.getBool('lcg_sound_vibrate') ?? true;
-    keepRingingOpt = prefs.getBool('lcg_sound_keep') ?? false;
-    soundEnabled = prefs.getBool('lcg_sound_enabled') ?? false;
+  static const Map<String, String> sounds = {
+    'Default': 'sounds/notification.wav',
+    'Bell': 'sounds/notification.wav',
+    'Chime': 'sounds/notification.wav',
+    'Alert': 'sounds/notification.wav',
+    'My Song': 'CUSTOM',
+  };
+
+  static Future<bool> isEnabled() async => (await SharedPreferences.getInstance()).getBool(_kEnabled) ?? true;
+  static Future<double> volume() async => (await SharedPreferences.getInstance()).getDouble(_kVolume) ?? 1.0;
+  static Future<String> choice() async => (await SharedPreferences.getInstance()).getString(_kSound) ?? 'Default';
+  static Future<String> customPath() async => (await SharedPreferences.getInstance()).getString(_kCustomPath) ?? '';
+  static Future<String> customName() async => (await SharedPreferences.getInstance()).getString(_kCustomName) ?? '';
+  static Future<bool> voiceOn() async => (await SharedPreferences.getInstance()).getBool(_kVoice) ?? true;
+
+  static Future<bool> playStage() async {
+    if (!await isEnabled()) return false;
+    return play();
   }
 
-  static Future<void> save() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('lcg_sound_choice', choice);
-    if (customSong.isNotEmpty) await prefs.setString('lcg_custom_song', customSong);
-    await prefs.setBool('lcg_sound_repeat', repeat3);
-    await prefs.setBool('lcg_sound_vibrate', vibrateOn);
-    await prefs.setBool('lcg_sound_keep', keepRingingOpt);
-    await prefs.setBool('lcg_sound_enabled', soundEnabled);
-  }
-
-  // FIX 1: Load FIRST, then set true, then SAVE, then play with force:true
-  // Old: set true -> load() overwrote to false -> play returned early, quiet
-  static Future<void> enableSound() async {
-    await load();
-    soundEnabled = true;
-    await save();
-    await playCustomSound('enable', force: true);
-    await _vibrate([200, 100, 200]);
-  }
-
-  static Future<void> stopSound() async {
-    keepRinging = false;
-    keepRingingOpt = false;
-    try { await _player.stop(); } catch (_) {}
-  }
-
-  static Future<void> _vibrate(List<int> pattern) async {
-    // No-op on Web: vibration package is not in pubspec.yaml and Web has no
-    // Vibration API via that package. Keeping the method so the Vibrate
-    // checkbox still works (it just saves the setting, no crash, no build fail).
-    return;
-  }
-
-  // Generate WAV tone - same frequencies as HTML beep()
-  static Uint8List _wavTone(double freq, double durationSec, String type) {
-    const sampleRate = 22050;
-    final total = (sampleRate * durationSec).toInt();
-    final bytes = <int>[];
-    // WAV header - 44 bytes
-    void addStr(String s) => bytes.addAll(s.codeUnits);
-    void add32(int v) => bytes.addAll([v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF]);
-    void add16(int v) => bytes.addAll([v & 0xFF, (v >> 8) & 0xFF]);
-    final dataSize = total * 2;
-    addStr('RIFF'); add32(36 + dataSize); addStr('WAVE');
-    addStr('fmt '); add32(16); add16(1); add16(1); add32(sampleRate); add32(sampleRate * 2); add16(2); add16(16);
-    addStr('data'); add32(dataSize);
-    for (var i = 0; i < total; i++) {
-      final t = i / sampleRate;
-      double v = 0;
-      if (type == 'sine') v = sin(2 * pi * freq * t);
-      if (type == 'square') v = sin(2 * pi * freq * t) >= 0 ? 1 : -1;
-      if (type == 'triangle') v = (2 / pi) * asin(sin(2 * pi * freq * t));
-      if (type == 'sawtooth') v = 2 * ((freq * t) % 1) - 1;
-      // Fade in/out
-      final fade = min(1.0, min(i / 200, (total - i) / 200));
-      final sample = (v * 0.5 * fade * 32767).toInt().clamp(-32767, 32767);
-      add16(sample);
-    }
-    return Uint8List.fromList(bytes);
-  }
-
-  static Future<void> _beep(double freq, double dur, String type) async {
+  /// Says "Love Care Global" + plays the (long) sound. Call from a tap / stage change.
+  static Future<bool> play() async {
     try {
-      final wav = _wavTone(freq, dur, type);
-      try { await _player.stop(); } catch (_) {}
-      await _player.setVolume(1.0);
-      await _player.play(BytesSource(wav));
-      await Future.delayed(Duration(milliseconds: (dur * 1000).toInt() + 100));
-    } catch (_) {}
-  }
-
-  // Same as HTML playBuiltIn(k)
-  static Future<void> _playBuiltIn(String k) async {
-    if (k == 'bell') {
-      await _beep(880, 0.4, 'sine');
-      await Future.delayed(const Duration(milliseconds: 250));
-      await _beep(1174, 0.5, 'sine');
-      await Future.delayed(const Duration(milliseconds: 250));
-      await _beep(1568, 0.6, 'sine');
-    } else if (k == 'chime') {
-      for (final f in [523.0, 659.0, 784.0, 1046.0]) {
-        await _beep(f, 0.5, 'sine');
-        await Future.delayed(const Duration(milliseconds: 200));
-      }
-    } else if (k == 'alarm') {
-      for (var i = 0; i < 6; i++) {
-        await _beep(1000, 0.2, 'square');
-        await Future.delayed(const Duration(milliseconds: 150));
-        await _beep(700, 0.2, 'square');
-        await Future.delayed(const Duration(milliseconds: 150));
-      }
-    } else if (k == 'gospel') {
-      for (final f in [392.0, 523.0, 659.0, 784.0]) {
-        await _beep(f, 0.6, 'triangle');
-        await Future.delayed(const Duration(milliseconds: 250));
-      }
-      await _beep(1046, 0.9, 'triangle');
-    } else if (k == 'highlife') {
-      for (final f in [440.0, 554.0, 659.0, 880.0, 659.0, 554.0]) {
-        await _beep(f, 0.3, 'triangle');
-        await Future.delayed(const Duration(milliseconds: 180));
-      }
-    } else if (k == 'siren') {
-      for (var i = 0; i < 4; i++) {
-        await _beep(600, 0.3, 'sawtooth');
-        await Future.delayed(const Duration(milliseconds: 200));
-        await _beep(1200, 0.3, 'sawtooth');
-        await Future.delayed(const Duration(milliseconds: 200));
-      }
-    } else {
-      // Unknown choice - fallback to bell so user hears SOMETHING
-      await _beep(880, 0.4, 'sine');
-      await Future.delayed(const Duration(milliseconds: 250));
-      await _beep(1174, 0.5, 'sine');
-    }
-  }
-
-  static Future<void> playStep(int step) async {
-    const names = ['Pending', 'Accepted', 'Arrived', 'Work Done', 'Client OK', 'Cash + Rated'];
-    await playCustomSound('booking-step-$step-${names[step.clamp(0, 5)]}', force: true);
-  }
-
-  // Same as HTML playCustomSound(reason)
-  // FIX 2: force flag for Enable/Test/Steps - so load() no wipe soundEnabled back to false
-  // FIX 3: Repeat loop fixed - old code had if (!keep) break after 1st ring, so Ring 3 never rang 3 times
-  static Future<void> playCustomSound([String reason = 'test', bool force = false]) async {
-    if (!force) await load();
-    if (!soundEnabled && !force) return;
-    final repeat = repeat3;
-    final keep = keepRingingOpt;
-    int count = repeat ? 3 : 1;
-    if (keep) { keepRinging = true; count = 99; }
-    for (var i = 0; i < count; i++) {
-      if (keep && !keepRinging) break;
-      if (i > 0) await Future.delayed(const Duration(milliseconds: 1200));
-      if (choice == 'custom' && customSong.isNotEmpty) {
-        try {
-          final base64Part = customSong.contains(',') ? customSong.split(',').last : customSong;
-          final bytes = base64Decode(base64Part);
-          try { await _player.stop(); } catch (_) {}
-          await _player.setVolume(1.0);
-          await _player.play(BytesSource(bytes));
-          await Future.delayed(const Duration(milliseconds: 1500));
-          if (keep) continue;
-        } catch (_) {
-          await _playBuiltIn('bell');
+      final v = await volume();
+      final c = await choice();
+      final voice = await voiceOn();
+      await _player.stop();
+      await _player.setVolume(v);
+      await _player.setReleaseMode(ReleaseMode.stop);
+      if (c == 'My Song') {
+        final path = await customPath();
+        if (path.isNotEmpty && File(path).existsSync()) {
+          await _player.play(DeviceFileSource(path));
+        } else {
+          await _player.play(AssetSource('sounds/notification.wav'));
         }
       } else {
-        await _playBuiltIn(choice);
+        await _player.play(AssetSource(sounds[c] ?? 'sounds/notification.wav'));
       }
-      await _vibrate([300, 100, 300, 100, 300]);
-      // No early break - loop naturally does 3 times if repeat3 = true
+      if (voice) {
+        try {
+          await _tts.setVolume(v);
+          await _tts.setSpeechRate(0.55); // slower = clearer, and stretches it out
+          await _tts.setPitch(1.0);
+          await _tts.speak('Love Care Global');
+          // Say it again so it fills the 6 seconds and is unmistakable.
+          await Future.delayed(const Duration(milliseconds: 1800));
+          await _tts.speak('Love Care Global');
+        } catch (_) {}
+      }
+      return true;
+    } catch (_) {
+      try { await SystemSound.play(SystemSoundType.alert); } catch (_) {}
+      try { await HapticFeedback.vibrate(); } catch (_) {}
+      return false;
     }
   }
+
+  static Future<String> pickOwnSong() async {
+    final result = await FilePicker.platform.pickFiles(type: FileType.audio, allowMultiple: false, withData: true);
+    if (result == null || result.files.isEmpty) return '';
+    final file = result.files.first;
+    final name = file.name;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final saved = File('${dir.path}/my_song_${DateTime.now().millisecondsSinceEpoch}_$name');
+      if (file.path != null) { await File(file.path!).copy(saved.path); }
+      else if (file.bytes != null) { await saved.writeAsBytes(file.bytes as Uint8List); }
+      else { return ''; }
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kCustomPath, saved.path);
+      await p.setString(_kCustomName, name);
+      await p.setString(_kSound, 'My Song');
+      return name;
+    } catch (_) {
+      if (file.bytes != null) {
+        try { await _player.stop(); await _player.play(BytesSource(file.bytes as Uint8List)); } catch (_) {}
+        final p = await SharedPreferences.getInstance();
+        await p.setString(_kCustomName, name);
+        await p.setString(_kSound, 'My Song');
+        return name;
+      }
+      return '';
+    }
+  }
+
+  static Future<void> stop() async { try { await _player.stop(); } catch (_) {} try { await _tts.stop(); } catch (_) {} }
 }
 
 class SoundSettingsScreen extends StatefulWidget {
@@ -196,191 +121,67 @@ class SoundSettingsScreen extends StatefulWidget {
   State<SoundSettingsScreen> createState() => _SoundSettingsScreenState();
 }
 
-// Aliases
-class SoundSettingsPage extends SoundSettingsScreen {
-  const SoundSettingsPage({super.key});
-}
-
 class _SoundSettingsScreenState extends State<SoundSettingsScreen> {
-  String choice = 'bell';
-  bool soundEnabled = false;
-  bool repeat3 = true;
-  bool vibrateOn = true;
-  bool keepRinging = false;
-  String logText = '';
-  String customName = '';
-
-  final List<Map<String, String>> options = [
-    {'value': 'bell', 'label': '🔔 Bell'},
-    {'value': 'chime', 'label': '🎵 Chime'},
-    {'value': 'alarm', 'label': '⏰ Alarm'},
-    {'value': 'gospel', 'label': '🎶 Gospel'},
-    {'value': 'highlife', 'label': '🎶 Highlife'},
-    {'value': 'siren', 'label': '🚨 Siren'},
-    {'value': 'custom', 'label': '🎤 My Song'},
-  ];
+  bool _enabled = true;
+  bool _voice = true;
+  double _volume = 1.0;
+  String _choice = 'Default';
+  String _customName = '';
+  String _status = 'Tap PLAY TEST SOUND below.';
 
   @override
-  void initState() {
-    super.initState();
-    _load();
-  }
+  void initState() { super.initState(); _load(); }
 
   Future<void> _load() async {
-    await SoundService.load();
+    _enabled = await SoundService.isEnabled();
+    _volume = await SoundService.volume();
+    _choice = await SoundService.choice();
+    _customName = await SoundService.customName();
+    _voice = await SoundService.voiceOn();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _saveEnabled(bool v) async { (await SharedPreferences.getInstance()).setBool('sound_enabled', v); setState(() => _enabled = v); }
+  Future<void> _saveVoice(bool v) async { (await SharedPreferences.getInstance()).setBool('sound_voice', v); setState(() => _voice = v); }
+  Future<void> _saveVolume(double v) async { (await SharedPreferences.getInstance()).setDouble('sound_volume', v); setState(() => _volume = v); }
+  Future<void> _saveChoice(String v) async { (await SharedPreferences.getInstance()).setString('sound_choice', v); setState(() => _choice = v); }
+
+  Future<void> _pick() async {
+    setState(() => _status = 'Picking song from your phone...');
+    final name = await SoundService.pickOwnSong();
     if (!mounted) return;
-    setState(() {
-      choice = SoundService.choice;
-      soundEnabled = SoundService.soundEnabled;
-      repeat3 = SoundService.repeat3;
-      vibrateOn = SoundService.vibrateOn;
-      keepRinging = SoundService.keepRingingOpt;
-      if (SoundService.customSong.isNotEmpty) customName = 'Custom song saved';
-    });
+    if (name.isEmpty) { setState(() => _status = 'No song picked.'); return; }
+    await _load();
+    setState(() => _status = 'Your song saved: $name - tap PLAY TEST SOUND to hear it.');
   }
 
-  void _toast(String m) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
-  }
-
-  Future<void> _saveAll() async {
-    SoundService.choice = choice;
-    SoundService.repeat3 = repeat3;
-    SoundService.vibrateOn = vibrateOn;
-    SoundService.keepRingingOpt = keepRinging;
-    // FIX: This line was missing - save was always writing soundEnabled = false
-    SoundService.soundEnabled = soundEnabled;
-    await SoundService.save();
-    if (mounted) setState(() => logText = 'Saved: $choice');
-  }
-
-  Future<void> _enable() async {
-    await SoundService.enableSound();
-    if (!mounted) return;
-    setState(() {
-      soundEnabled = true;
-      logText = 'ON - Playing: $choice';
-    });
-    await _saveAll();
-    _toast('✅ SOUND ON - You should hear $choice now');
-  }
-
-  Future<void> _pickBuiltIn(String? v) async {
-    if (v == null) return;
-    setState(() => choice = v);
-    SoundService.choice = v;
-    await _saveAll();
-  }
-
-  Future<void> _uploadCustom() async {
-    final res = await FilePicker.platform.pickFiles(type: FileType.audio, withData: true);
-    if (res == null || res.files.isEmpty || res.files.first.bytes == null) return;
-    final f = res.files.first;
-    if (f.bytes!.length > 3 * 1024 * 1024) {
-      _toast('Too big - max 3MB');
-      return;
-    }
-    final base64 = base64Encode(f.bytes!);
-    SoundService.customSong = 'data:audio/mpeg;base64,$base64';
-    SoundService.choice = 'custom';
-    setState(() {
-      choice = 'custom';
-      customName = f.name;
-      logText = 'Saved';
-    });
-    await _saveAll();
-    _toast('✅ Custom song saved: ${f.name}');
-    await SoundService.playCustomSound('test', force: true);
-  }
-
-  // FIX: Old _test returned early on first tap, so first Test never played
   Future<void> _test() async {
-    if (!soundEnabled) {
-      await _enable();
-      // Don't return - play Test immediately after enabling
-    }
-    await _saveAll();
-    await SoundService.playCustomSound('test', force: true);
+    setState(() => _status = 'Playing... Love Care Global...');
+    final ok = await SoundService.play();
     if (!mounted) return;
-    setState(() => logText = 'Ringing: $choice');
-  }
-
-  Future<void> _stop() async {
-    SoundService.keepRinging = false;
-    setState(() => keepRinging = false);
-    SoundService.keepRingingOpt = false;
-    await SoundService.stopSound();
-    await _saveAll();
-    setState(() => logText = 'Stopped');
+    setState(() => _status = ok ? 'Played for ~6 seconds - you should have heard "Love Care Global" twice. If not, volume UP, Silent OFF, Do Not Disturb OFF.' : 'Played system alert instead - check setup steps below.');
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF0E0A1C),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0E0A1C),
-        title: const Text('🔔 Sound Settings', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-        leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => Navigator.pop(context)),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(14),
-        child: Center(
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 640),
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(colors: [Colors.red.withOpacity(0.12), Colors.purple.withOpacity(0.15)]),
-              border: Border.all(color: Colors.red.withOpacity(0.35), width: 2),
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ElevatedButton(
-                  onPressed: _enable,
-                  style: ElevatedButton.styleFrom(backgroundColor: soundEnabled ? const Color(0xFF16A34A) : const Color(0xFF22C55E), foregroundColor: Colors.white, padding: const EdgeInsets.all(18), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999))),
-                  child: Text(soundEnabled ? '✅ SOUND ON' : '🔊 TAP TO ENABLE SOUND', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900)),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: choice,
-                  dropdownColor: const Color(0xFF1C1238),
-                  style: const TextStyle(color: Colors.white, fontSize: 14),
-                  decoration: InputDecoration(filled: true, fillColor: const Color(0xFF1C1238), border: OutlineInputBorder(borderRadius: BorderRadius.circular(999), borderSide: BorderSide(color: Colors.purple.withOpacity(0.4))), contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14)),
-                  items: options.map((o) => DropdownMenuItem(value: o['value'], child: Text(o['label']!))).toList(),
-                  onChanged: _pickBuiltIn,
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(child: ElevatedButton(onPressed: _test, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFACC15), foregroundColor: Colors.black, padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999))), child: const Text('▶ Test', style: TextStyle(fontWeight: FontWeight.w900)))),
-                    const SizedBox(width: 8),
-                    Expanded(child: ElevatedButton(onPressed: _stop, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFEF4444), foregroundColor: Colors.white, padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999))), child: const Text('⏹ Stop', style: TextStyle(fontWeight: FontWeight.w900)))),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                ElevatedButton.icon(
-                  onPressed: _uploadCustom,
-                  icon: const Icon(Icons.upload, size: 18),
-                  label: Text(customName.isEmpty ? '🎤 Upload My Song (max 3MB)' : '🎤 $customName — Tap to change'),
-                  style: ElevatedButton.styleFrom(backgroundColor: Colors.white.withOpacity(0.06), foregroundColor: Colors.white, padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-                ),
-                const SizedBox(height: 8),
-                const Text('Pick audio file from phone — will play as your notification sound', style: TextStyle(color: Colors.white54, fontSize: 11)),
-                const SizedBox(height: 10),
-                CheckboxListTile(value: repeat3, onChanged: (v) async { setState(() => repeat3 = v ?? true); await _saveAll(); }, title: const Text('Ring 3 times', style: TextStyle(color: Colors.white, fontSize: 13)), activeColor: const Color(0xFF22C55E), controlAffinity: ListTileControlAffinity.leading),
-                CheckboxListTile(value: vibrateOn, onChanged: (v) async { setState(() => vibrateOn = v ?? true); await _saveAll(); }, title: const Text('Vibrate', style: TextStyle(color: Colors.white, fontSize: 13)), activeColor: const Color(0xFF22C55E), controlAffinity: ListTileControlAffinity.leading),
-                CheckboxListTile(value: keepRinging, onChanged: (v) async { setState(() => keepRinging = v ?? false); await _saveAll(); }, title: const Text('Keep ringing', style: TextStyle(color: Colors.white, fontSize: 13)), activeColor: const Color(0xFFEF4444), controlAffinity: ListTileControlAffinity.leading),
-                if (logText.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(logText, style: const TextStyle(color: Color(0xFF86EFAC), fontSize: 11))),
-                Padding(padding: const EdgeInsets.only(top: 8), child: Text('Saved: $choice', style: const TextStyle(color: Color(0xFF86EFAC), fontSize: 11))),
-                const SizedBox(height: 10),
-                const Text('Tip: Tap ENABLE first — phone browsers block sound until you tap. This choice is used by Bookings + Refunds + CEO screens when new booking / refund arrives.', style: TextStyle(color: Colors.white54, fontSize: 11)),
-              ],
-            ),
-          ),
-        ),
-      ),
+      appBar: AppBar(title: const Text('Sound Settings')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        SwitchListTile(title: const Text('Sound ON'), value: _enabled, onChanged: _saveEnabled),
+        SwitchListTile(title: const Text('Voice says "Love Care Global"'), value: _voice, onChanged: _saveVoice),
+        ListTile(title: const Text('Volume'), subtitle: Slider(value: _volume, min: 0, max: 1, onChanged: _saveVolume)),
+        ListTile(title: const Text('Sound'), trailing: DropdownButton<String>(value: _choice, items: SoundService.sounds.keys.map((k) => DropdownMenuItem(value: k, child: Text(k))).toList(), onChanged: (v) { if (v != null) _saveChoice(v); })),
+        if (_customName.isNotEmpty) ListTile(leading: const Icon(Icons.music_note), title: const Text('My Song'), subtitle: Text(_customName)),
+        const SizedBox(height: 8),
+        SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: _pick, icon: const Icon(Icons.folder_open), label: const Text('PICK MY OWN SONG FROM PHONE'))),
+        const SizedBox(height: 8),
+        SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _test, child: const Text('PLAY TEST SOUND'))),
+        const SizedBox(height: 12),
+        Text(_status),
+        const SizedBox(height: 24),
+        const Text('Setup - do these once:', style: TextStyle(fontWeight: FontWeight.bold)),
+        const Text('1. Put the new 6-second notification.wav in: assets/sounds/notification.wav (replace the old short one)\n2. pubspec.yaml -> flutter: assets: - assets/sounds/\n3. pubspec.yaml -> dependencies: audioplayers: ^6.0.0, file_picker: ^8.0.0, path_provider: ^2.1.0, flutter_tts: ^4.0.0\n4. flutter pub get, then FULL rebuild (not hot reload).\n5. On phone: volume UP, Silent OFF, Do Not Disturb OFF.'),
+      ]),
     );
   }
 }
