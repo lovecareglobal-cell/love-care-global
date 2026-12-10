@@ -64,6 +64,9 @@ import 'screens/sos.dart';
 // CEO login uses Firebase Auth (email + password typed by CEO) + Firestore ceoAccess check.
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // Closed-app sound is played by Android itself from the FCM message:
+  // index.js sends android { channelId: 'love_care_booking', sound: 'love_care_bell' }.
+  // Do NOT play audio here - background isolate cannot use audioplayers reliably.
 }
 int _ceoNurseCount = -1;
 int _ceoClientCount = -1;
@@ -95,18 +98,61 @@ void _setupCeoAutoRing() {
     });
   } catch (_) {}
 }
+Future<void> _saveFcmTokenForUid(String uid, String token) async {
+  if (uid.isEmpty || token.isEmpty) return;
+  try { await FirebaseDatabase.instance.ref('users/$uid/fcmToken').set(token); } catch (_) {}
+  try { await FirebaseDatabase.instance.ref('nurses/$uid/fcmToken').set(token); } catch (_) {}
+  try { await FirebaseDatabase.instance.ref('onlineNurses/$uid/fcmToken').set(token); } catch (_) {}
+}
+Future<void> _subscribeUserTopic(String uid) async {
+  if (uid.isEmpty) return;
+  try { await FirebaseMessaging.instance.subscribeToTopic('user_' + uid); } catch (_) {}
+  try {
+    final token = await FirebaseMessaging.instance.getToken();
+    if (token != null) await _saveFcmTokenForUid(uid, token);
+  } catch (_) {}
+}
+Future<String?> _currentFcmUid() async {
+  try {
+    final authUid = FirebaseAuth.instance.currentUser?.uid;
+    if (authUid != null && authUid.isNotEmpty) return authUid;
+  } catch (_) {}
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    for (final k in ['uid', 'userId', 'clientUid', 'nurseUid', 'lcg_client_uid', 'lcg_nurse_uid', 'lcg_uid']) {
+      final v = prefs.getString(k);
+      if (v != null && v.isNotEmpty) return v;
+    }
+  } catch (_) {}
+  return null;
+}
 Future<void> _setupFCM() async {
   try {
+    // Register FIRST, before permission/token - so a killed app still wakes even if permission fails.
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
     final messaging = FirebaseMessaging.instance;
     final settings = await messaging.requestPermission(alert: true, badge: true, sound: true);
     debugPrint('FCM permission: ${settings.authorizationStatus}');
     try { await messaging.subscribeToTopic('ceo'); } catch (_) {}
+    // FIX: index.js sends booking pushes to topic 'user_<uid>'.
+    // Old code never subscribed to it, so nurse/client pushes were dropped by FCM.
+    // Subscribe now if already logged in, AND on every later login (authStateChanges),
+    // because at app start the user is often not logged in yet.
+    final uidNow = await _currentFcmUid();
+    if (uidNow != null) await _subscribeUserTopic(uidNow);
+    FirebaseAuth.instance.authStateChanges().listen((u) async {
+      if (u != null && u.uid.isNotEmpty) await _subscribeUserTopic(u.uid);
+    });
+    messaging.onTokenRefresh.listen((token) async {
+      final uid = await _currentFcmUid();
+      if (uid != null) await _saveFcmTokenForUid(uid, token);
+    });
     FirebaseMessaging.onMessage.listen((RemoteMessage msg) {
       SoundService.playCustomSound('push');
     });
     final token = await messaging.getToken(vapidKey: null);
     debugPrint('FCM TOKEN: $token');
+    if (token != null && uidNow != null) await _saveFcmTokenForUid(uidNow, token);
   } catch (e) {
     debugPrint('FCM setup failed (web/demo mode): $e');
   }
