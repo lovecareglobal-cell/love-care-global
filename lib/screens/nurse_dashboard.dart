@@ -207,31 +207,14 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
         final r = double.tryParse('${m['rating'] ?? m['stars'] ?? m['ratingValue'] ?? ''}') ?? 0;
         if (r > 0 && (nid.isEmpty || nid == ownerUid)) vals[key] = r;
-      } else if (v is num && v > 0) {
-        vals[key] = v.toDouble();
-      }
+      } else if (v is num && v > 0) { vals[key] = v.toDouble(); }
     }
     final db = FirebaseDatabase.instance;
-    _ratingDetailSub = db.ref('ratings').onValue.listen((e) {
-      if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'ratings/$k'));
-      recompute();
-    });
-    db.ref('nurseRatings/$ownerUid').onValue.listen((e) {
-      if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'nurseRatings/$k'));
-      recompute();
-    });
-    db.ref('ratingsByNurse/$ownerUid').onValue.listen((e) {
-      if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'ratingsByNurse/$k'));
-      recompute();
-    });
-    db.ref('bookings').onValue.listen((e) {
-      if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) { if (v is Map) { final m = Map<String, dynamic>.from(v.map((kk, vv) => MapEntry(kk.toString(), vv))); if ((m['nurseId'] ?? m['nurseUid'] ?? '').toString() == ownerUid && double.tryParse('${m['rating'] ?? ''}') != null) vals['booking/$k'] = double.parse('${m['rating']}'); } });
-      recompute();
-    });
-    FirebaseFirestore.instance.collection('ratings').where('nurseId', isEqualTo: ownerUid).snapshots().listen((s) {
-      for (final d in s.docs) { final m = d.data(); final r = double.tryParse('${m['rating'] ?? m['stars'] ?? ''}') ?? 0; if (r > 0) vals['fs/${d.id}'] = r; }
-      recompute();
-    });
+    _ratingDetailSub = db.ref('ratings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'ratings/$k')); recompute(); });
+    db.ref('nurseRatings/$ownerUid').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'nurseRatings/$k')); recompute(); });
+    db.ref('ratingsByNurse/$ownerUid').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'ratingsByNurse/$k')); recompute(); });
+    db.ref('bookings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) { if (v is Map) { final m = Map<String, dynamic>.from(v.map((kk, vv) => MapEntry(kk.toString(), vv))); if ((m['nurseId'] ?? m['nurseUid'] ?? '').toString() == ownerUid && double.tryParse('${m['rating'] ?? ''}') != null) vals['booking/$k'] = double.parse('${m['rating']}'); } }); recompute(); });
+    FirebaseFirestore.instance.collection('ratings').where('nurseId', isEqualTo: ownerUid).snapshots().listen((s) { for (final d in s.docs) { final m = d.data(); final r = double.tryParse('${m['rating'] ?? m['stars'] ?? ''}') ?? 0; if (r > 0) vals['fs/${d.id}'] = r; } recompute(); });
   }
 
   void _listenOwnerRating() {
@@ -540,10 +523,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return Container(width: 26, height: 26, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : Colors.transparent, border: Border.all(color: Colors.white, width: 2)), child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : null);
   }
 
-  void _toast(String m) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
-  }
+  void _toast(String m) { if (!mounted) return; ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m))); }
 
   bool _isHistory(Map o) {
     final s = _normStatus(o);
@@ -565,25 +545,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
 
   void _openHistory() {
     Navigator.pop(context);
-    final history = _offers.where((e) => _isHistory(e)).toList();
-    showModalBottomSheet(context: context, backgroundColor: darkBg, isScrollControlled: true, shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))), builder: (_) => DraggableScrollableSheet(initialChildSize: 0.85, minChildSize: 0.5, maxChildSize: 0.95, expand: false, builder: (_, ctrl) => Container(padding: const EdgeInsets.all(12), child: ListView(controller: ctrl, children: [
-      Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(10)))),
-      const SizedBox(height: 12),
-      Text('History (${history.length})', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
-      const SizedBox(height: 4),
-      const Text('Completed / Cancelled / Rejected bookings only. Delete to clear.', style: TextStyle(color: Colors.white70, fontSize: 12)),
-      const SizedBox(height: 12),
-      if (history.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No history yet.', style: TextStyle(color: Colors.white70), textAlign: TextAlign.center)),
-      ...history.map((o) => Container(margin: const EdgeInsets.only(bottom: 12), padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(12)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('${_id(o)} - ${o['clientName'] ?? ''}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-        const SizedBox(height: 6),
-        Text('Status: ${_normStatus(o).toUpperCase()}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        Text('Client: ${o['clientName'] ?? ''} - ${_money(o['amount'] ?? o['price'])}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        Text('Date: ${_date(o['createdAt'])}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        const SizedBox(height: 10),
-        SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: () { Navigator.pop(context); _deleteHistoryBooking(o); }, icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red)))),
-      ]))),
-    ]))));
+    setState(() => _tab = 'History');
   }
 
   @override
@@ -664,16 +626,27 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                         myLocationEnabled: true,
                         onMapCreated: (c) => _mapController = c,
                       ),
+                      Positioned(
+                        left: 12, right: 12, top: 8,
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(color: Colors.black.withOpacity(0.7), borderRadius: BorderRadius.circular(10)),
+                          child: Row(children: [
+                            Expanded(child: GestureDetector(onTap: () => setState(() => _tab = 'My Bookings'), child: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: _tab == 'My Bookings' ? Colors.white.withOpacity(0.25) : Colors.transparent, borderRadius: BorderRadius.circular(8)), child: Text('My Bookings (${_offers.where((e) => !_isHistory(e)).length})', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontWeight: _tab == 'My Bookings' ? FontWeight.bold : FontWeight.normal))))),
+                            Expanded(child: GestureDetector(onTap: () => setState(() => _tab = 'History'), child: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: _tab == 'History' ? Colors.white.withOpacity(0.25) : Colors.transparent, borderRadius: BorderRadius.circular(8)), child: Text('History (${_offers.where((e) => _isHistory(e)).length})', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontWeight: _tab == 'History' ? FontWeight.bold : FontWeight.normal))))),
+                          ]),
+                        ),
+                      ),
                       if (!_cardsHidden)
                         Positioned(
                           left: 0, right: 0, bottom: 0, top: 120,
-                          child: _offers.where((e) => !_isHistory(e)).isEmpty
+                          child: (_tab == 'History' ? _offers.where((e) => _isHistory(e)).toList() : _offers.where((e) => !_isHistory(e)).toList()).isEmpty
                               ? const Center(child: Text('No bookings yet', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))
                               : ListView.builder(
                                   padding: const EdgeInsets.all(12),
-                                  itemCount: _offers.where((e) => !_isHistory(e)).length,
+                                  itemCount: (_tab == 'History' ? _offers.where((e) => _isHistory(e)).toList() : _offers.where((e) => !_isHistory(e)).toList()).length,
                                   itemBuilder: (context, i) {
-                                    final o = _offers.where((e) => !_isHistory(e)).toList()[i];
+                                    final o = (_tab == 'History' ? _offers.where((e) => _isHistory(e)).toList() : _offers.where((e) => !_isHistory(e)).toList())[i];
                                     final s = _normStatus(o);
                                     final step = _step(o);
                                     final service = (o['service'] ?? o['serviceType'] ?? 'Service').toString();
@@ -730,6 +703,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                                 if (s == 'client_confirmed_finished') ElevatedButton(onPressed: () => _updateStatus(o, 'cash_confirmed'), child: const Text('Cash + Rated')),
                                                 ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
                                                 OutlinedButton(onPressed: () async { await SoundService.playCustomSound('test'); }, style: OutlinedButton.styleFrom(foregroundColor: Colors.white), child: const Text('Test Sound')),
+                                                if (_isHistory(o)) OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(o), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))),
                                               ],
                                             ),
                                           ],
