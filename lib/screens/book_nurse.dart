@@ -32,17 +32,9 @@ const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab74
 /// again just before Paystack, so two clients cannot grab the same nurse.
 /// - Timer 08:00-17:00 inside booking ID. Nurse CANNOT confirm 80% before timer finish.
 /// - After timer: Nurse Confirm 80% Cash Received -> status completed -> Rating opens.
-/// EXTENSION: after rating, client can book SAME nurse again for a continual
-/// extended booking by paying another 20%. New BK_ id, new period, same nurse.
 
 class BookNurseScreen extends StatefulWidget {
-  // EXTENSION: after rating, client books SAME nurse again with another 20%.
-  // Pass these from My Bookings -> Extend. All optional, normal booking when null.
-  final String? extendNurseId;
-  final String? extendNurseName;
-  final String? extendFromBookingId;
-  final Map<String, dynamic>? extendPrefill;
-  const BookNurseScreen({super.key, this.extendNurseId, this.extendNurseName, this.extendFromBookingId, this.extendPrefill});
+  const BookNurseScreen({super.key});
   @override
   State<BookNurseScreen> createState() => _BookNurseScreenState();
 }
@@ -115,14 +107,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   StreamSubscription<DatabaseEvent>? _ratesSub2;
   StreamSubscription<DatabaseEvent>? _ratesSub3;
 
-  bool get _isExtension => (widget.extendNurseId ?? '').isNotEmpty;
   @override
   void initState() {
     super.initState();
-    if (_isExtension) {
-      selectedNurseId = widget.extendNurseId;
-      selectedNurseName = widget.extendNurseName ?? '';
-    }
     _loadClient();
     _loadRates();
     _loadNurses();
@@ -263,29 +250,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       _use24Hour = prefs.getBool('timeFormat24') ?? false;
       _patientNameCtrl.text = _clientNameCtrl.text;
       _patientPhoneCtrl.text = _clientPhoneCtrl.text;
-      // EXTENSION: prefill from the rated booking - same client / patient /
-      // care, so client only picks a new period and pays another 20%.
-      final pre = widget.extendPrefill;
-      if (pre != null) {
-        String s(dynamic v) => (v ?? '').toString();
-        if (s(pre['clientName']).isNotEmpty) _clientNameCtrl.text = s(pre['clientName']);
-        if (s(pre['clientPhone']).isNotEmpty) _clientPhoneCtrl.text = s(pre['clientPhone']);
-        if (s(pre['clientEmail']).isNotEmpty) _clientEmailCtrl.text = s(pre['clientEmail']);
-        if (s(pre['clientLocationText']).isNotEmpty) _clientLocCtrl.text = s(pre['clientLocationText']);
-        if (s(pre['patientName']).isNotEmpty) _patientNameCtrl.text = s(pre['patientName']);
-        if (s(pre['patientPhone']).isNotEmpty) _patientPhoneCtrl.text = s(pre['patientPhone']);
-        if (s(pre['patientLocationText']).isNotEmpty) _patientLocCtrl.text = s(pre['patientLocationText']);
-        if (s(pre['patientRelationship']).isNotEmpty) patientRelationship = s(pre['patientRelationship']);
-        if (s(pre['currency']).isNotEmpty) currency = s(pre['currency']);
-        if (s(pre['careMode']).isNotEmpty) careMode = s(pre['careMode']);
-        if (s(pre['startTime']).isNotEmpty) startTime = s(pre['startTime']);
-        if (s(pre['endTime']).isNotEmpty) endTime = s(pre['endTime']);
-        if (pre['quantity'] is num) quantity = (pre['quantity'] as num).toInt();
-        if (pre['transport'] is num) transport = (pre['transport'] as num).toDouble();
-        if (pre['sameLocation'] is bool) sameLocation = pre['sameLocation'] as bool;
-        if (pre['patientLat'] is num) patientLat = (pre['patientLat'] as num).toDouble();
-        if (pre['patientLng'] is num) patientLng = (pre['patientLng'] as num).toDouble();
-      }
       if (mounted) setState(() {});
     } catch (_) {}
   }
@@ -448,12 +412,14 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   bool _lockIsHistoryBooking(Map o) {
     final s = (o['status'] ?? '').toString().toLowerCase().trim();
     if (['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'rejected', 'refund_paid', 'cash_confirmed'].contains(s)) return true;
+    if (_lockPeriodDone(o) && ['work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return true;
     return false;
   }
   bool _lockLocksNurse(Map o) {
     if (_lockIsHistoryBooking(o)) return false;
     final s = (o['status'] ?? '').toString().toLowerCase().trim();
     if (!['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return false;
+    if (_lockPeriodDone(o) && ['work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return false;
     return true;
   }
   // Fresh check right before Paystack: nurse doc flag + live bookings. Returns true if FREE.
@@ -469,25 +435,18 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       }
       final bSnap = await db.ref('bookings').get();
       if (bSnap.exists && bSnap.value is Map) {
-        for (final e in (bSnap.value as Map).entries) {
-          if (e.value is! Map) continue;
-          final m = Map<String, dynamic>.from(e.value as Map);
-          // EXTENSION: ignore the OLD rated booking being extended - it is
-          // History, but skip it explicitly so it never blocks the new booking.
-          final bid = (m['bookingId'] ?? m['id'] ?? e.key ?? '').toString();
-          if (bid.isNotEmpty && bid == (widget.extendFromBookingId ?? '')) continue;
+        for (final e in (bSnap.value as Map).values) {
+          if (e is! Map) continue;
+          final m = Map<String, dynamic>.from(e as Map);
           if ((m['nurseId'] ?? m['nurseUid'] ?? '').toString() != nurseId) continue;
           if (_lockLocksNurse(m)) return false;
         }
       }
       final byNurse = await db.ref('bookingsByNurse/$nurseId').get();
       if (byNurse.exists && byNurse.value is Map) {
-        for (final e in (byNurse.value as Map).entries) {
-          if (e.value is! Map) continue;
-          final m = Map<String, dynamic>.from(e.value as Map);
-          final bid = (m['bookingId'] ?? m['id'] ?? e.key ?? '').toString();
-          if (bid.isNotEmpty && bid == (widget.extendFromBookingId ?? '')) continue;
-          if (_lockLocksNurse(m)) return false;
+        for (final e in (byNurse.value as Map).values) {
+          if (e is! Map) continue;
+          if (_lockLocksNurse(Map<String, dynamic>.from(e as Map))) return false;
         }
       }
     } catch (_) {}
@@ -505,11 +464,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       try {
         final bSnap = await FirebaseDatabase.instance.ref('bookings').get();
         if (bSnap.exists && bSnap.value is Map) {
-          for (final e in (bSnap.value as Map).entries) {
-            if (e.value is! Map) continue;
-            final m = Map<String, dynamic>.from(e.value as Map);
-            final bid = (m['bookingId'] ?? m['id'] ?? e.key ?? '').toString();
-            if (bid.isNotEmpty && bid == (widget.extendFromBookingId ?? '')) continue;
+          for (final e in (bSnap.value as Map).values) {
+            if (e is! Map) continue;
+            final m = Map<String, dynamic>.from(e as Map);
             final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
             if (nid.isNotEmpty && _lockLocksNurse(m)) busyNurseIds.add(nid);
           }
@@ -532,18 +489,14 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       for (final entry in nursesMap.entries) {
         try {
           final uid = entry.key.toString();
-          final isExtNurse = _isExtension && uid == widget.extendNurseId;
-          // EXTENSION: same nurse stays selectable even if she went OFFLINE
-          // after the last booking - she is still the nurse client wants.
-          // Busy lock still applies: if she took another client, she stays hidden.
-          if (!isExtNurse && !onlineIds.contains(uid)) continue;
+          if (!onlineIds.contains(uid)) continue;
           if (entry.value is! Map) continue;
           final n = Map<String, dynamic>.from(entry.value as Map);
+          // LOCK 10/12: hide busy nurses - period not completed. They stay
+          // ONLINE (switch ON) but with status busy, so they never appear here.
           if (busyNurseIds.contains(uid)) continue;
           final _flagBusy = n['isBusy'] == true || n['isBusy'] == 1 || (n['status'] ?? '').toString().toLowerCase() == 'busy' || (n['availability'] ?? '').toString().toLowerCase() == 'busy';
-          if (_flagBusy && !isExtNurse) continue;
-          // If flag says busy but no live locking booking exists, trust the
-          // live bookings (flag can go stale when app was killed).
+          if (_flagBusy) continue;
           final locRaw = locMap[uid];
           double nLat = 0, nLng = 0;
           if (locRaw is Map) {
@@ -570,19 +523,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       setState(() {
         onlineNurses = list;
         _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
-        if (_isExtension) {
-          // Keep the SAME nurse selected for the extension, not the nearest.
-          final ext = list.where((e) => e['uid']?.toString() == widget.extendNurseId).toList();
-          if (ext.isNotEmpty) {
-            selectedNurseId = widget.extendNurseId;
-            selectedNurseName = (ext.first['name'] ?? widget.extendNurseName ?? '').toString();
-            selectedNursePhone = (ext.first['phone'] ?? '').toString();
-          } else if (list.isEmpty) {
-            // Extension nurse not in list (offline / far) - still keep her
-            // selected so Paystack check can verify her live free/busy state.
-            _loadError = '';
-          }
-        } else if (list.isNotEmpty && selectedNurseId == null) {
+        if (list.isNotEmpty && selectedNurseId == null) {
           selectedNurseId = list.first['uid']?.toString();
           selectedNurseName = (list.first['name'] ?? '').toString();
           selectedNursePhone = (list.first['phone'] ?? '').toString();
@@ -804,7 +745,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     // booked her seconds ago. If busy, stop BEFORE money is taken.
     if (!await _checkNurseStillFree(selectedNurseId!)) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_isExtension ? 'This nurse is busy on another booking now - try Extend again later, or pick another nurse' : 'This nurse is busy on another booking until her period completes - pick another nurse')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('This nurse is busy on another booking until her period completes - pick another nurse')));
       await _loadNurses();
       return;
     }
@@ -933,13 +874,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'cash80ConfirmedAt': 0,
       'workFinishedAt': 0,
       'rated': false,
-      // EXTENSION: continual booking with same nurse. New BK_ id, new period,
-      // new 20% - linked to the rated booking it extends, for CEO trace.
-      'isExtension': _isExtension,
-      'isExtendedBooking': _isExtension,
-      'extendedFromBookingId': widget.extendFromBookingId ?? '',
-      'previousBookingId': widget.extendFromBookingId ?? '',
-      'extendedFrom': widget.extendFromBookingId ?? '',
     };
     final db = FirebaseDatabase.instance;
     final emailKey = _clientEmailCtrl.text.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
@@ -1010,8 +944,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (_isExtension) Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.amber, borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.repeat, color: Colors.black), const SizedBox(width: 8), Expanded(child: Text('Extending ${widget.extendFromBookingId ?? ''} - Same nurse $selectedNurseName - Pick a new period and pay another 20% for a new booking', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12)))])),
-          if (_isExtension) const SizedBox(height: 12),
           Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: rateMissing ? Colors.red.withOpacity(0.2) : const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(12)),
@@ -1177,7 +1109,32 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   }
 
   Widget _clockButton(String label, String value, VoidCallback onTap) {
-    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14), decoration: BoxDecoration(border: Border.all(color: Colors.white38), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.schedule, color: Colors.white70, size: 18), const SizedBox(width: 8), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)), Text(_formatTime(value), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16))]))]))));
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+        decoration: BoxDecoration(
+          border: Border.all(color: Colors.white38),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.schedule, color: Colors.white70, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                  Text(_formatTime(value), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _sectionTitle(String t) => Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)));
