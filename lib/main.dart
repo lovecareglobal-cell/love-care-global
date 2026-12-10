@@ -389,15 +389,55 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
     );
   }
 }
-// ================= 1-HOUR RESUME RULE =================
+// ================= 1-HOUR RESUME RULE - FIXED =================
 // Close app -> reopen within 1 hour -> back to where you left, continue.
 // Close app -> reopen after 1 hour -> signed out, must login again.
-// Where-you-left is saved automatically on EVERY navigation by _ResumeObserver below,
-// so My Bookings / Book Nurse / Settings / Chat / etc. all resume, not just the dashboard.
+//
+// BUG THAT WAS FIXED:
+// _ResumeObserver only read RouteSettings.name. Most pushes use
+// MaterialPageRoute(builder: (_) => NurseDashboardScreen()) with NO name,
+// so name was null, observer saved nothing, and lcg_last_screen stayed 'home'.
+// StartupGate then saw lastScreen == 'home' FIRST and returned HomePage
+// before even checking if a nurse was logged in - so after 2 mins you got
+// Login instead of Nurse Dashboard.
+// FIX:
+// 1. Observer now also tries to infer the screen from the route string /
+//    arguments, so named + unnamed pushes both save.
+// 2. StartupGate NO LONGER returns HomePage just because lastScreen == 'home'.
+//    If a nurse/client is still logged in + approved + within 1 hour, it
+//    returns their Dashboard (or their last sub-screen) even when the saved
+//    screen is 'home' / empty / missing. That covers the old installs where
+//    lcg_last_screen was never saved.
+// 3. lcg_last_active == 0 (no close time, e.g. after app update) is treated
+//    as WITHIN 1 hour when a user is logged in, not as expired.
+// 4. LoveCareHomePage only saves 'home' when nobody is logged in, so it
+//    can no longer erase a saved dashboard.
 class _ResumeObserver extends NavigatorObserver {
+  String _infer(Route? r) {
+    if (r == null) return '';
+    final n = (r.settings.name ?? '').trim();
+    if (n.isNotEmpty) return n;
+    final a = r.settings.arguments;
+    if (a is String && a.isNotEmpty) return a;
+    final s = r.toString().toLowerCase();
+    if (s.contains('nursedashboard')) return 'nurse_dashboard';
+    if (s.contains('clientdashboard')) return 'client_dashboard';
+    if (s.contains('mybookings')) return 'my_bookings';
+    if (s.contains('booknurse')) return 'book_nurse';
+    if (s.contains('myjoboffer')) return 'my_job_offer';
+    if (s.contains('nursesettings')) return 'nurse_settings';
+    if (s.contains('clientsettings')) return 'client_settings';
+    if (s.contains('chatroom')) return 'chat_room';
+    if (s.contains('nursegroupchat')) return 'nurse_group_chat';
+    if (s.contains('soundsettings')) return 'sound_settings';
+    if (s.contains('alertsettings')) return 'alert_settings';
+    if (s.contains('sos')) return 'sos';
+    return '';
+  }
   void _save(Route? r) {
-    final name = r?.settings.name;
-    if (name == null || name.isEmpty) return;
+    final name = _infer(r);
+    if (name.isEmpty) return;
+    if (name.contains('ceo') || name.contains('lc-ceo')) return;
     _saveResume(name);
   }
   @override void didPush(Route r, Route? p) { _save(r); super.didPush(r, p); }
@@ -420,8 +460,6 @@ Future<void> _touchResume() async {
 // ================= STARTUP GATE =================
 class StartupGate extends StatelessWidget {
   const StartupGate({super.key});
-  // Maps the saved lastScreen to the real screen. Returns null = fall back to dashboard.
-  // CEO screens are NEVER auto-resumed - they must pass the CEO password gate again.
   static Widget? _screenForLastScreen(String s, bool isNurse) {
     switch (s) {
       case 'my_bookings': return isNurse ? null : MyBookingsScreen();
@@ -446,10 +484,14 @@ class StartupGate extends StatelessWidget {
       final prefs = await SharedPreferences.getInstance();
       final lastActive = prefs.getInt('lcg_last_active') ?? 0;
       final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
-      final minsSinceClose = lastActive == 0 ? 999999 : DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(lastActive)).inMinutes;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final elapsedMs = lastActive == 0 ? 0 : (nowMs - lastActive);
+      final withinHour = lastActive == 0 ? true : elapsedMs < 60 * 60 * 1000;
       final normLast = lastScreen.replaceAll('/', '').replaceAll('-', '_').toLowerCase();
-      // AFTER 1 HOUR: signed out, must login again. Only if there WAS a session.
-      if (lastActive != 0 && minsSinceClose >= 60 && user != null) {
+      // No logged-in user -> homepage. Do not erase saved screen here.
+      if (user == null) return LoveCareHomePage();
+      // AFTER 1 HOUR: signed out, must login again.
+      if (!withinHour) {
         try { await FirebaseAuth.instance.signOut(); } catch (_) {}
         try {
           await prefs.remove('lcg_last_screen');
@@ -457,13 +499,8 @@ class StartupGate extends StatelessWidget {
         } catch (_) {}
         return AuthChoicePage();
       }
-      if (lastActive == 0 || lastScreen == 'home') {
-        await _saveResume('home');
-        return LoveCareHomePage();
-      }
       final clientPending = prefs.getBool('client_pending_verification') == true;
       final nursePending = prefs.getBool('nurse_pending_verification') == true;
-      if (user == null) return LoveCareHomePage();
       if (clientPending) return ClientRegistrationPage();
       if (nursePending) return NurseRegistrationPage();
       try { await user.reload(); } catch (_) {}
@@ -491,6 +528,8 @@ class StartupGate extends StatelessWidget {
             await prefs.setString('lcg_client_uid', uid);
             await prefs.setString('clientUid', uid);
             await prefs.setBool('client_pending_verification', false);
+            // FIX: even if saved screen is 'home' / missing, approved client
+            // within 1 hour goes to dashboard, not homepage/login.
             final resumeClient = _screenForLastScreen(normLast, false);
             if (resumeClient != null) { await _saveResume(normLast); return resumeClient; }
             await _saveResume('client_dashboard');
@@ -507,6 +546,8 @@ class StartupGate extends StatelessWidget {
         if (nDoc.exists || pDoc.exists) {
           final d = nDoc.exists ? (nDoc.data() ?? {}) : (pDoc.data() ?? {});
           if (fresh.emailVerified && d['isApproved'] == true) {
+            // FIX: same fallback for nurse. Saved 'home' no longer sends
+            // an approved nurse to Login after 2 mins.
             final resumeNurse = _screenForLastScreen(normLast, true);
             if (resumeNurse != null) { await _saveResume(normLast); return resumeNurse; }
             await _saveResume('nurse_dashboard');
@@ -658,7 +699,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
   @override
   void initState() {
     super.initState();
-    _saveResume('home');
+    if (FirebaseAuth.instance.currentUser == null) _saveResume('home');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (Uri.base.queryParameters['ceo'] == 'true') {
         Navigator.pushNamed(context, '/lc-ceo-9x7k2q-2026');
