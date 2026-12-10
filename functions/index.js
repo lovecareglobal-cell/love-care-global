@@ -19,7 +19,8 @@
 //   ceoRegistrationCenter/clients/{uid} -> "New Client: <name> - Pending verification / Verified"
 // Who gets it:
 //   Topic 'ceo' - CEO phone subscribes in main.dart
-const { onValueCreated } = require('firebase-functions/v2/database');
+const { onValueCreated, onValueWritten } = require('firebase-functions/v2/database');
+const { onSchedule } = require('firebase-functions/v2/scheduler');
 const admin = require('firebase-admin');
 admin.initializeApp();
 
@@ -80,6 +81,139 @@ exports.onNewClient = onValueCreated(
 //       missing lastChangedBy (old bookings) -> pending/new -> nurse, anything else -> client
 const STEP = { pending: 0, accepted: 1, on_the_way: 2, arrived: 2, in_progress: 3, work_done_by_nurse: 3, client_confirmed_finished: 4, cash_confirmed: 5, cash_received_by_nurse: 5, completed: 5, rejected_by_nurse: 1, cancelled: 1, cancelled_by_client: 1 };
 
+// ========== SMS - ONLY 4 SMS, NOTHING ELSE ==========
+// 1. Pending -> NURSE only
+// 2. Journey (on_the_way) -> CLIENT only
+// 3. Arrival (arrived) -> CLIENT only
+// 4. Timer complete (expectedEndAt reached) -> CLIENT only, with full period + booking id
+// NO SMS for accepted, cash, rate, rejected, cancelled.
+// Worldwide: +233 -> Arkesel (cheap Ghana), everything else -> Twilio (global).
+// Env / Secrets (Firebase Secret Manager or functions config, NEVER hardcode):
+//   ARKESEL_API_KEY, ARKESEL_SENDER (e.g. LOVE CARE), TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER
+// Deploy secrets: firebase functions:secrets:set ARKESEL_API_KEY  (same for others)
+// Each SMS is sent once per booking per stage. Flag is saved on bookings/{id}:
+//   smsPendingSent, smsJourneySent, smsArrivedSent, smsWorkDoneSent
+function normPhone(raw) {
+  if (!raw) return '';
+  let p = String(raw).trim().replace(/[\s\-()]/g, '');
+  if (!p) return '';
+  if (p.startsWith('+')) return p;
+  if (p.startsWith('00')) return '+' + p.slice(2);
+  if (p.startsWith('233')) return '+' + p;
+  if (p.startsWith('0') && p.length >= 10) return '+233' + p.slice(1);
+  if (/^\d{10}$/.test(p)) return '+233' + p;
+  if (/^\d{9}$/.test(p)) return '+233' + p;
+  return '+' + p;
+}
+function fmtTime(ms) {
+  if (!ms) return '';
+  const d = new Date(Number(ms));
+  if (isNaN(d.getTime())) return '';
+  let h = d.getHours(); const m = d.getMinutes();
+  const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12; if (h === 0) h = 12;
+  return h + ':' + String(m).padStart(2, '0') + ' ' + ap;
+}
+function bookingPeriod(b) {
+  const startMs = Number(b.startWorkAt || b.workStartedAt || b.startAt || b.acceptedAt || b.createdAt || 0) || 0;
+  let endMs = Number(b.expectedEndAt || b.endAt || b.endTimeMs || b.timerEndAt || 0) || 0;
+  const days = Number(b.days || b.durationDays || 1) || 1;
+  if (!endMs && startMs) endMs = startMs + days * 24 * 60 * 60 * 1000;
+  if (!startMs || !endMs) return '';
+  const durMs = Math.max(0, endMs - startMs);
+  const durDays = Math.round(durMs / (24 * 60 * 60 * 1000));
+  const durHrs = Math.round(durMs / (60 * 60 * 1000));
+  let dur = '';
+  if (durDays >= 1 && durMs % (24 * 60 * 60 * 1000) === 0) dur = durDays + (durDays === 1 ? ' day' : ' days');
+  else if (durHrs >= 1) dur = durHrs + (durHrs === 1 ? ' hour' : ' hours');
+  else dur = Math.max(1, Math.round(durMs / (60 * 1000))) + ' mins';
+  const s = fmtTime(startMs); const e = fmtTime(endMs);
+  if (s && e) return s + ' - ' + e + ', ' + dur;
+  return dur;
+}
+function endMsOf(b) {
+  const startMs = Number(b.startWorkAt || b.workStartedAt || b.startAt || b.acceptedAt || b.createdAt || 0) || 0;
+  let endMs = Number(b.expectedEndAt || b.endAt || b.endTimeMs || b.timerEndAt || 0) || 0;
+  const days = Number(b.days || b.durationDays || 1) || 1;
+  if (!endMs && startMs) endMs = startMs + days * 24 * 60 * 60 * 1000;
+  return endMs;
+}
+async function phoneFor(b, who) {
+  const keys = who === 'nurse'
+    ? ['nursePhone', 'nursePhoneNumber', 'nurseMobile', 'nursePhoneE164']
+    : ['clientPhone', 'clientPhoneNumber', 'clientMobile', 'clientPhoneE164', 'phone'];
+  for (const k of keys) { const v = normPhone(b[k]); if (v) return v; }
+  const uid = who === 'nurse' ? (b.nurseId || b.nurseUid) : (b.clientId || b.clientUid || b.userId);
+  if (!uid) return '';
+  const db = admin.database();
+  const bases = who === 'nurse' ? ['nurses/' + uid, 'users/' + uid] : ['clients/' + uid, 'users/' + uid];
+  for (const p of bases) {
+    try {
+      const snap = await db.ref(p).get();
+      if (snap.exists()) {
+        const v = snap.val() || {};
+        const ph = normPhone(v.phone || v.phoneNumber || v.phoneE164 || v.mobile);
+        if (ph) return ph;
+      }
+    } catch (_) {}
+  }
+  try {
+    const u = await admin.auth().getUser(String(uid));
+    if (u.phoneNumber) return normPhone(u.phoneNumber);
+  } catch (_) {}
+  return '';
+}
+function smsOptedOut(b, who) {
+  if (b.smsOptIn === false) return true;
+  if (who === 'nurse' && (b.nurseSmsOptIn === false || b.nurseSmsEnabled === false)) return true;
+  if (who === 'client' && (b.clientSmsOptIn === false || b.clientSmsEnabled === false)) return true;
+  if (b.smsStopped === true) return true;
+  return false;
+}
+async function sendSmsWorldwide(phone, text) {
+  const to = normPhone(phone);
+  if (!to || !text) return false;
+  try {
+    if (to.startsWith('+233')) {
+      const key = process.env.ARKESEL_API_KEY || '';
+      if (!key) { console.log('SMS skipped: ARKESEL_API_KEY not set, would send to', to, text); return false; }
+      const sender = process.env.ARKESEL_SENDER || 'LOVE CARE';
+      const res = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'api-key': key },
+        body: JSON.stringify({ sender, message: text, recipients: [to] }),
+      });
+      const j = await res.json().catch(() => ({}));
+      console.log('Arkesel SMS to', to, 'status', res.status, JSON.stringify(j).slice(0, 300));
+      return res.ok;
+    }
+    const sid = process.env.TWILIO_ACCOUNT_SID || '';
+    const token = process.env.TWILIO_AUTH_TOKEN || '';
+    const from = process.env.TWILIO_FROM_NUMBER || '';
+    if (!sid || !token || !from) { console.log('SMS skipped: Twilio env not set, would send to', to, text); return false; }
+    const params = new URLSearchParams({ To: to, From: from, Body: text });
+    const res = await fetch('https://api.twilio.com/2010-04-01/Accounts/' + sid + '/Messages.json', {
+      method: 'POST',
+      headers: { Authorization: 'Basic ' + Buffer.from(sid + ':' + token).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+    const j = await res.text().catch(() => '');
+    console.log('Twilio SMS to', to, 'status', res.status, j.slice(0, 300));
+    return res.ok;
+  } catch (e) { console.error('SMS send failed to', to, e); return false; }
+}
+async function sendSmsOnce(bookingId, b, flag, who, text) {
+  if (b[flag] === true) return false;
+  if (smsOptedOut(b, who)) { console.log('SMS skipped opt-out', flag, bookingId); return false; }
+  const phone = await phoneFor(b, who);
+  if (!phone) { console.log('SMS skipped no phone', flag, bookingId); return false; }
+  const ok = await sendSmsWorldwide(phone, text);
+  if (ok) {
+    try { await admin.database().ref('bookings/' + bookingId).update({ [flag]: true, [flag + 'At']: Date.now() }); } catch (_) {}
+  }
+  return ok;
+}
+
+
 async function sendBookingPush(topic, title, body, data) {
   try {
     await admin.messaging().send({
@@ -102,13 +236,30 @@ exports.onBookingChanged = onValueWritten(
     if (!after) return;
     const newStatus = String(after.status || 'pending').toLowerCase();
     const oldStatus = before ? String(before.status || '') : '';
-    if (newStatus === oldStatus) return; // no step change, no sound
+    const bookingId = event.params.bookingId;
+    const nurseName = after.nurseName || after.nurseFullName || 'Your nurse';
+    // --- SMS: ONLY 4 SMS. Push still only on status change. SMS has its own dedupe flags. ---
+    // Pending -> nurse (on create OR on status -> pending)
+    if ((before === null || oldStatus !== 'pending') && newStatus === 'pending') {
+      await sendSmsOnce(bookingId, after, 'smsPendingSent', 'nurse', 'Love Care: New booking ' + bookingId + '. Open app to accept. Reply STOP to stop.');
+    }
+    // Journey -> client (on_the_way)
+    const journeyChanged = before ? (String(after.journeyUpdate || '') !== String(before.journeyUpdate || '') || String(after.proximityMessage || '') !== String(before.proximityMessage || '')) : false;
+    if (newStatus === 'on_the_way' || (journeyChanged && String(after.journeyUpdate || after.proximityMessage || '').toLowerCase().includes('way'))) {
+      if (oldStatus !== 'on_the_way' || journeyChanged) {
+        await sendSmsOnce(bookingId, after, 'smsJourneySent', 'client', 'Love Care: ' + nurseName + ' is on the way. Booking ' + bookingId + '.');
+      }
+    }
+    // Arrival -> client
+    if (newStatus === 'arrived' && oldStatus !== 'arrived') {
+      await sendSmsOnce(bookingId, after, 'smsArrivedSent', 'client', 'Love Care: ' + nurseName + ' has arrived. Booking ' + bookingId + '.');
+    }
+    if (newStatus === oldStatus && !journeyChanged) return; // no step change, no push
     const by = String(after.lastChangedBy || '').toLowerCase();
     const nurseId = after.nurseId || after.nurseUid || null;
     const clientId = after.clientId || after.clientUid || after.userId || null;
     const clientName = after.clientName || after.clientFullName || 'A Client';
     const step = STEP[newStatus] ?? 0;
-    const bookingId = event.params.bookingId;
     // Direction: who acted? The OTHER side gets the push.
     const toNurse = by === 'client' || (by === '' && (newStatus === 'pending' || newStatus === 'new'));
     if (toNurse) {
@@ -127,6 +278,38 @@ exports.onBookingChanged = onValueWritten(
       else if (newStatus.includes('arriv')) { title = 'Nurse Arrived'; body = 'Your nurse has arrived - Tap to view'; }
       else if (newStatus.includes('way')) { title = 'Nurse On The Way'; body = 'Your nurse is on the way - Tap to view'; }
       await sendBookingPush('user_' + clientId, title, body, { bookingId, step, to: 'client', status: newStatus, url: '/love-care-global/#/client-dashboard' });
+    }
+  }
+);
+
+// ========== TIMER COMPLETE -> CLIENT SMS (AUTOMATIC, LIVE) ==========
+// Runs every 1 minute. Server is the timer, not the phone, so it fires even if both apps are closed.
+// Condition: expectedEndAt reached, timer started, not already sent, not cancelled / completed / cash.
+// It does NOT change status - nurse still presses Work Done, client still confirms. It only sends the SMS
+// with the COMPLETE period + booking id, and marks smsWorkDoneSent so it never resends.
+exports.checkBookingTimers = onSchedule(
+  { schedule: 'every 1 minutes', region: 'us-central1', timeoutSeconds: 120 },
+  async () => {
+    const db = admin.database();
+    const now = Date.now();
+    let snap;
+    try { snap = await db.ref('bookings').orderByChild('expectedEndAt').endAt(now).limitToLast(200).get(); } catch (e) { console.error('Timer scan failed', e); return; }
+    if (!snap.exists()) return;
+    const val = snap.val() || {};
+    for (const bookingId of Object.keys(val)) {
+      const b = val[bookingId] || {};
+      if (b.smsWorkDoneSent === true) continue;
+      const st = String(b.status || '').toLowerCase();
+      if (['cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'completed', 'cash_received_by_nurse', 'cash_confirmed'].includes(st)) continue;
+      const endMs = endMsOf(b);
+      if (!endMs || endMs > now) continue;
+      const startMs = Number(b.startWorkAt || b.workStartedAt || b.startAt || b.acceptedAt || b.createdAt || 0) || 0;
+      if (!startMs) continue;
+      const period = bookingPeriod(b);
+      const text = period
+        ? 'Love Care: Booking ' + bookingId + ' complete. ' + period + '. Work done. Confirm in app.'
+        : 'Love Care: Booking ' + bookingId + ' complete. Work done. Confirm in app.';
+      await sendSmsOnce(bookingId, b, 'smsWorkDoneSent', 'client', text);
     }
   }
 );
