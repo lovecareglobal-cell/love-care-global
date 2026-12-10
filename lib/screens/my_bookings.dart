@@ -40,6 +40,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   String myPhoto = '';
   String? mySelectedNurseId;
   StreamSubscription? _fsSub;
+  final List<StreamSubscription> _liveSubs = [];
   Timer? _refreshTimer;
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -57,6 +58,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void initState() {
     super.initState();
     _collectIdentities().then((_) => _loadAllFromFirestoreNurse());
+    _collectIdentities().then((_) => _startLiveListeners());
     SharedPreferences.getInstance().then((p) { _soundOn = p.getBool('soundEnabled') ?? p.getBool('soundOn') ?? true; });
     // Re-read every 10 sec like Uber - so journey updates show live
     _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
@@ -71,6 +73,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void dispose() {
     _fsSub?.cancel();
     _refreshTimer?.cancel();
+    for (final s in _liveSubs) { s.cancel(); }
     super.dispose();
   }
 
@@ -132,6 +135,27 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if ((out['cashReceivedByNurse'] == true || out['nurseConfirmedCash'] == true) && _step(out) < 5) out['status'] = 'cash_received_by_nurse';
     else if ((out['clientConfirmedFinished'] == true || out['clientOK'] == true) && _step(out) < 4 && _step(out) < 5) out['status'] = 'client_confirmed_finished';
     return out;
+  }
+
+  void _startLiveListeners() {
+    for (final s in _liveSubs) { s.cancel(); }
+    _liveSubs.clear();
+    final fs = FirebaseFirestore.instance;
+    void reload(_) { if (mounted) _loadAllFromFirestoreNurse(silent: true); }
+    for (final uid in {...myUids, ...myEmails}) {
+      try { _liveSubs.add(fs.collection('bookingsByClient').doc(uid).collection('bookings').snapshots().listen(reload)); } catch (_) {}
+    }
+    // Nurse-side mirrors: the nurse's Accept fan-out lands here first.
+    final nurseIds = <String>{};
+    if (mySelectedNurseId != null && mySelectedNurseId!.isNotEmpty) nurseIds.add(mySelectedNurseId!);
+    for (final b in bookings) { final nid = (b['nurseId'] ?? b['nurseUid'] ?? '').toString(); if (nid.isNotEmpty) nurseIds.add(nid); }
+    for (final nid in nurseIds) {
+      try { _liveSubs.add(fs.collection('bookingsByNurse').doc(nid).collection('bookings').snapshots().listen(reload)); } catch (_) {}
+      try { _liveSubs.add(fs.collection('job_offers').doc(nid).collection('offers').snapshots().listen(reload)); } catch (_) {}
+      try { _liveSubs.add(FirebaseDatabase.instance.ref('bookingsByNurse/$nid').onValue.listen((_) { if (mounted) _loadAllFromFirestoreNurse(silent: true); })); } catch (_) {}
+    }
+    // If a new booking arrives with a new nurse, re-arm listeners on next load.
+    try { _liveSubs.add(fs.collection('bookings').snapshots().listen((_) { if (mounted) _loadAllFromFirestoreNurse(silent: true); })); } catch (_) {}
   }
 
   // ===== READ PRIVATELY FROM SELECTED NURSE AT FIRESTORE =====
@@ -205,6 +229,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     }
 
     bookings = merged.values.toList();
+    _startLiveListeners();
     bookings.sort((a, b) => _time(b).compareTo(_time(a)));
     if (mounted) setState(() => isLoading = false);
     _checkJourneyAndSound();
