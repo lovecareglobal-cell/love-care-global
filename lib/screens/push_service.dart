@@ -1,50 +1,108 @@
-// functions/index.js - deploy once: cd functions && npm install && firebase deploy --only functions
-// This is the ONLY part that can ring a CLOSED app. The app itself cannot wake up
-// on its own - Firebase must send an FCM push to the other side's phone.
-//
-// Watches every booking write and pushes to the OTHER side:
-//   client books / confirms (lastChangedBy == 'client') -> push to NURSE
-//   nurse accepts / moves a stage (lastChangedBy == 'nurse') -> push to CLIENT
-// The push carries step + bookingId so the phone plays the right Love Care sound.
-const { onValueWritten } = require('firebase-functions/v2/database');
-const admin = require('firebase-admin');
-admin.initializeApp();
-const STEP = { pending: 0, accepted: 1, on_the_way: 2, arrived: 2, in_progress: 3, work_done_by_nurse: 3, client_confirmed_finished: 4, cash_confirmed: 5, cash_received_by_nurse: 5, completed: 5 };
+import 'package:firebase_database/firebase_database.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'sound_settings.dart';
 
-async function tokenFor(path) {
-  try { const s = await admin.database().ref(path).get(); return s.exists() ? (s.val().fcmToken || null) : null; } catch (_) { return null; }
-}
-async function send(token, data) {
-  if (!token) return;
+// PUSH THAT RINGS WHEN THE APP IS CLOSED
+// Dart only. Do NOT paste functions/index.js (JavaScript) into this file.
+// index.js stays in functions/index.js. This file stays in lib/screens/push_service.dart.
+// JS in this file = build fails with: Undefined name 'pending', 'console', 'admin', triple-equals not supported.
+
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
-    await admin.messaging().send({
-      token,
-      notification: { title: 'Love Care Global', body: data.body },
-      data: { bookingId: String(data.bookingId || ''), step: String(data.step || 0), to: data.to || '', status: data.status || '' },
-      android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'default' } },
-      apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
-    });
-  } catch (e) { console.log('FCM failed', e.message); }
+    await PushService.showPush(message.data,
+        title: message.notification?.title, body: message.notification?.body);
+  } catch (_) {}
 }
-exports.onBookingChanged = onValueWritten('bookings/{bookingId}', async (event) => {
-  const after = event.data.after.val();
-  if (!after) return;
-  const status = String(after.status || 'pending').toLowerCase();
-  const by = String(after.lastChangedBy || 'client').toLowerCase();
-  const nurseId = String(after.nurseId || after.nurseUid || '');
-  const clientId = String(after.clientId || after.clientUid || after.userId || '');
-  const clientEmailKey = String(after.clientEmail || '').toLowerCase().replace(/[^a-z0-9]/g, '_');
-  const step = STEP[status] ?? 0;
-  const bookingId = event.params.bookingId;
-  if (by === 'client') {
-    // Client acted -> ring the NURSE (new offer / confirm / cancel / cash)
-    const token = await tokenFor(`nurses/${nurseId}`);
-    await send(token, { bookingId, step, to: 'nurse', status, body: status === 'pending' ? 'New booking offer - tap to open' : `Client: ${status.replaceAll('_', ' ')} - tap to open` });
-  } else if (by === 'nurse') {
-    // Nurse acted -> ring the CLIENT (Accept / On The Way / Arrived / Work Done)
-    let token = clientId ? await tokenFor(`users/${clientId}`) : null;
-    if (!token && clientEmailKey) token = await tokenFor(`users/${clientEmailKey}`);
-    if (!token && clientId) token = await tokenFor(`nurses/${clientId}`);
-    await send(token, { bookingId, step, to: 'client', status, body: status === 'accepted' ? 'Nurse accepted your booking - tap to open' : `Nurse: ${status.replaceAll('_', ' ')} - tap to open` });
+
+class PushService {
+  static final FlutterLocalNotificationsPlugin _local =
+      FlutterLocalNotificationsPlugin();
+  static bool _ready = false;
+
+  static Future<void> init(String uid) async {
+    if (uid.isEmpty) return;
+    try {
+      final messaging = FirebaseMessaging.instance;
+      await messaging.requestPermission(
+          alert: true, badge: true, sound: true, provisional: false);
+      try {
+        await messaging.subscribeToTopic('user_' + uid);
+      } catch (_) {}
+      final token = await messaging.getToken();
+      if (token != null && token.isNotEmpty) await _saveToken(uid, token);
+      messaging.onTokenRefresh.listen((t) => _saveToken(uid, t));
+      await _initLocal();
+      FirebaseMessaging.onMessage.listen((m) async {
+        await showPush(m.data,
+            title: m.notification?.title, body: m.notification?.body);
+      });
+      FirebaseMessaging.onMessageOpenedApp.listen((m) {});
+    } catch (_) {}
   }
-});
+
+  static Future<void> _saveToken(String uid, String token) async {
+    try {
+      await FirebaseDatabase.instance.ref('nurses/$uid').update({'fcmToken': token});
+    } catch (_) {}
+    try {
+      await FirebaseDatabase.instance.ref('clients/$uid').update({'fcmToken': token});
+    } catch (_) {}
+    try {
+      await FirebaseDatabase.instance.ref('onlineNurses/$uid').update({'fcmToken': token});
+    } catch (_) {}
+    try {
+      await FirebaseDatabase.instance.ref('users/$uid').update({'fcmToken': token});
+    } catch (_) {}
+  }
+
+  static Future<void> _initLocal() async {
+    if (_ready) return;
+    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const ios = DarwinInitializationSettings(
+        requestSoundPermission: true,
+        requestAlertPermission: true,
+        requestBadgePermission: true);
+    await _local.initialize(
+        const InitializationSettings(android: android, iOS: ios));
+    const channel = AndroidNotificationChannel(
+      'love_care_booking',
+      'Love Care Booking',
+      description: 'New booking / Accept / stage sounds',
+      importance: Importance.max,
+      playSound: true,
+      enableVibration: true,
+    );
+    await _local
+        .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(channel);
+    _ready = true;
+  }
+
+  static Future<void> showPush(Map<String, dynamic> data,
+      {String? title, String? body}) async {
+    await _initLocal();
+    try {
+      await SoundService.playStage();
+    } catch (_) {}
+    await _local.show(
+      DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      title ?? 'Love Care Global',
+      body ?? 'New booking - tap to open',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+            'love_care_booking', 'Love Care Booking',
+            importance: Importance.max,
+            priority: Priority.max,
+            playSound: true,
+            enableVibration: true,
+            ticker: 'Love Care Global'),
+        iOS: DarwinNotificationDetails(
+            presentAlert: true, presentSound: true, presentBadge: true),
+      ),
+      payload: data['bookingId']?.toString(),
+    );
+  }
+}
