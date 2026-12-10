@@ -3,15 +3,13 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
-import 'sound_settings.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// Nurse Dashboard - FULL FILE - PATCHED
-/// PATCHED ONLY: CEO CENTRAL EVIDENCE BRIDGE - AUTO, NO MANUAL PRESS
+/// Nurse Dashboard - FULL FILE
 /// MENU: my_job_offer / nurse_settings / sos / nurse_group_chat / sound_settings / nurse_complaint
 /// MAP: Whole space = Google Live Map. Cards AUTO-HIDE when booking ACTIVE, + MANUAL HIDE button always.
 /// TOP: Owner photo + name + specialty + AVERAGE STAR FROM CLIENTS attached to photo, LIVE.
@@ -21,7 +19,6 @@ import 'package:url_launcher/url_launcher.dart';
 /// AUTO ARRIVAL: 100m -> auto Arrived green
 /// AUTO START WORK: stays 2 mins after Arrived -> auto Start Work + Timer
 /// UBER JOURNEY: 5km / 2km / 1km / 500m / 200m / Arrived
-/// CEO BRIDGE: _syncCeoCentral + _logCeoEvidence + nurse_locations GPS - CEO Progress auto-marks itself
 
 class NurseDashboardScreen extends StatefulWidget {
   const NurseDashboardScreen({super.key});
@@ -31,8 +28,6 @@ class NurseDashboardScreen extends StatefulWidget {
 
 class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   List<Map<String, dynamic>> _offers = [];
-  final Map<String, int> _lastStep = {};
-  bool _firstLoadDone = false;
   bool _loading = true;
   String ownerUid = '';
   String ownerPhone = '';
@@ -57,6 +52,9 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   double _ownerRatingCount = 0;
   String _ownerSpecialty = 'Home Nursing';
   StreamSubscription<DatabaseEvent>? _ownerRatingSub;
+  StreamSubscription<DatabaseEvent>? _ratingDetailSub;
+  double _ratingSum = 0;
+  int _ratingCountLive = 0;
 
   // ===== ONLINE / OFFLINE =====
   bool _isOnline = true;
@@ -107,6 +105,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _arrivalTimer?.cancel();
     _nursePosSub?.cancel();
     _ownerRatingSub?.cancel();
+    _ratingDetailSub?.cancel();
     _mapController?.dispose();
     super.dispose();
   }
@@ -120,6 +119,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     _startLive();
     _loadOwnerProfile();
     _listenOwnerRating();
+    _listenLiveRatingRecomputed();
     await _loadAll();
     _startNurseLiveMap();
   }
@@ -141,22 +141,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         });
       }
     } catch (_) {}
-    try {
-      final doc = await FirebaseFirestore.instance.collection('nurses').doc(ownerUid).get();
-      if (doc.exists && doc.data() != null) {
-        final m = doc.data()!;
-        if (mounted) setState(() {
-          if ((m['photo'] ?? m['photoURL'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL']).toString();
-          _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? _ownerRating);
-          _ownerRatingCount = _num(m['ratingCount'] ?? _ownerRatingCount);
-        });
-      }
     } catch (_) {}
   }
 
   void _listenOwnerRating() {
     if (ownerUid.isEmpty) return;
     _ownerRatingSub?.cancel();
+    _ratingDetailSub?.cancel();
     _ownerRatingSub = FirebaseDatabase.instance.ref('nurses/$ownerUid').onValue.listen((e) {
       if (e.snapshot.value is! Map) return;
       final m = Map<String, dynamic>.from(e.snapshot.value as Map);
@@ -170,6 +161,52 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         _isOnline = _asBool(m['online'] ?? m['isOnline'] ?? m['is_online'], _isOnline);
         if ((m['availability'] ?? '').toString().toLowerCase() == 'offline') _isOnline = false;
       });
+    });
+  }
+
+  void _listenLiveRatingRecomputed() {
+    // ONE TRUTH: recompute average from the individual client ratings themselves,
+    // not from a stored ratingAvg that can go stale in one place (Firestore 4.0 vs RTDB 3.0).
+    // Book Nurse uses the exact same recompute, so both screens can never diverge again.
+    void recompute(Map<String, double> perBooking) {
+      if (perBooking.isEmpty) return;
+      final sum = perBooking.values.fold<double>(0, (a, b) => a + b);
+      if (mounted) setState(() { _ownerRating = sum / perBooking.length; _ownerRatingCount = perBooking.length.toDouble(); });
+    }
+    final Map<String, double> vals = {};
+    void addFrom(dynamic v, String key) {
+      if (v is Map) {
+        final m = Map<String, dynamic>.from(v.map((k, vv) => MapEntry(k.toString(), vv)));
+        final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
+        final r = double.tryParse('${m['rating'] ?? m['stars'] ?? m['ratingValue'] ?? ''}') ?? 0;
+        if (r > 0 && (nid.isEmpty || nid == ownerUid)) vals[key] = r;
+      } else if (v is num && v > 0) {
+        vals[key] = v.toDouble();
+      }
+    }
+    final db = FirebaseDatabase.instance;
+    // Ratings written per-booking / per-nurse in RTDB
+    _ratingDetailSub = db.ref('ratings').onValue.listen((e) {
+      if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'ratings/$k'));
+      recompute(vals);
+    });
+    db.ref('nurseRatings/$ownerUid').onValue.listen((e) {
+      if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'nurseRatings/$k'));
+      recompute(vals);
+    });
+    db.ref('ratingsByNurse/$ownerUid').onValue.listen((e) {
+      if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'ratingsByNurse/$k'));
+      recompute(vals);
+    });
+    // Ratings stored on the booking itself
+    db.ref('bookings').onValue.listen((e) {
+      if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) { if (v is Map) { final m = Map<String, dynamic>.from(v.map((kk, vv) => MapEntry(kk.toString(), vv))); if ((m['nurseId'] ?? m['nurseUid'] ?? '').toString() == ownerUid && double.tryParse('${m['rating'] ?? ''}') != null) vals['booking/$k'] = double.parse('${m['rating']}'); } });
+      recompute(vals);
+    });
+    // Firestore ratings collection - same source Book Nurse uses
+    FirebaseFirestore.instance.collection('ratings').where('nurseId', isEqualTo: ownerUid).snapshots().listen((s) {
+      for (final d in s.docs) { final m = d.data(); final r = double.tryParse('${m['rating'] ?? m['stars'] ?? ''}') ?? 0; if (r > 0) vals['fs/${d.id}'] = r; }
+      recompute(vals);
     });
   }
 
@@ -188,9 +225,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   void _onNursePos(Position pos) {
     if (!mounted) return;
     setState(() { _nurseLat = pos.latitude; _nurseLng = pos.longitude; });
-    // ===== PATCHED: AUTO GPS EVIDENCE for CEO - same booking ID, every 10m move =====
-    final activeGps = _activeBookingForMap;
-    if (activeGps != null) { final bidGps = _id(activeGps); FirebaseDatabase.instance.ref('nurse_locations/$bidGps').set({'lat': pos.latitude, 'lng': pos.longitude, 'nurseName': ownerName, 'updatedAt': DateTime.now().millisecondsSinceEpoch}).catchError((_) {}); }
     _updateMapMarkers();
     if (!_mapMovedToNurse && _mapController != null && _nurseLat != null) {
       _mapMovedToNurse = true;
@@ -264,26 +298,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     try { _liveClientSub?.cancel(); _liveClientSub = FirebaseDatabase.instance.ref('bookingsByClient/$clientEmailKey').onValue.listen((_) => _loadAll()); } catch (_) {}
   }
 
-
-  Map<String, dynamic> _mergeBooking(Map<String, dynamic> existing, Map<String, dynamic> incoming) {
-    final oldStep = _step(existing); final newStep = _step(incoming);
-    final out = Map<String, dynamic>.from(existing);
-    incoming.forEach((k, v) { if (v == null) return; if (v is String && v.isEmpty) return; if (k == 'status') return;
-      if ((k == 'clientConfirmedFinished' || k == 'clientOK' || k == 'cashReceivedByNurse' || k == 'nurseConfirmedCash' || k == 'cashPaidToNurse' || k == 'cashConfirmedByClient' || k == 'rated') && v == true) { out[k] = true; return; }
-      if (out[k] == null || (out[k] is String && out[k].toString().isEmpty)) out[k] = v; else if (newStep >= oldStep) out[k] = v; });
-    if (newStep > oldStep) out['status'] = incoming['status'];
-    else if (newStep == oldStep && incoming['status'] != null) { final inT = int.tryParse('${incoming['lastChangedAt'] ?? incoming['updatedAt'] ?? 0}') ?? 0; final outT = int.tryParse('${out['lastChangedAt'] ?? out['updatedAt'] ?? 0}') ?? 0; if (inT >= outT) out['status'] = incoming['status']; }
-    if ((out['cashReceivedByNurse'] == true || out['nurseConfirmedCash'] == true) && _step(out) < 5) out['status'] = 'cash_received_by_nurse';
-    else if ((out['clientConfirmedFinished'] == true || out['clientOK'] == true) && _step(out) < 4) out['status'] = 'client_confirmed_finished';
-    return out;
-  }
-
   Future<void> _loadAll() async {
     await _getAllIdentities();
     if (mounted) setState(() => _loading = false);
     _updateMapMarkers();
   }
-    Future<void> _getAllIdentities() async {
+
+  Future<void> _getAllIdentities() async {
     final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
     if (uid.isNotEmpty) ownerUid = uid;
     final myKeys = _myKeys;
@@ -309,27 +330,15 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         try { final s2 = await db.ref('clientBookings/$ck').get(); if (s2.exists && s2.value is Map) { (s2.value as Map).forEach((k, v) { if (v is Map) { final m = Map<String, dynamic>.from(v); m['__id'] = k.toString(); rtBooked.add(m); } }); } } catch (_) {}
       }
     } catch (_) {}
-    // Firestore copies too - client confirms/cash/rating are written here as well as RTDB.
-    try {
-      final fs = FirebaseFirestore.instance;
-      for (final k in myKeys) {
-        for (final coll in ['bookings']) {
-          try { final s = await fs.collection('bookingsByNurse').doc(k).collection(coll).get(); for (final d in s.docs) { final m = Map<String, dynamic>.from(d.data()); m['__id'] = d.id; rtBooked.add(m); } } catch (_) {}
-        }
-        try { final s = await fs.collection('job_offers').doc(k).collection('offers').get(); for (final d in s.docs) { final m = Map<String, dynamic>.from(d.data()); m['__id'] = d.id; rtBooked.add(m); } } catch (_) {}
-      }
-    } catch (_) {}
     final Map<String, Map<String, dynamic>> seen = {};
     for (final m in rtBooked) {
       final id = m['__id'].toString();
       final nid = (m['nurseId'] ?? '').toString();
       if (nid.isNotEmpty && nid != ownerUid && !_myKeys.contains(nid)) { if (!seen.containsKey(id)) continue; }
-      if (!seen.containsKey(id)) { seen[id] = m; } else { seen[id] = _mergeBooking(seen[id]!, m); }
+      if (!seen.containsKey(id)) { seen[id] = m; } else { seen[id]!.addAll(m); }
     }
     _offers = seen.values.toList();
     _offers.sort((a, b) => _time(b).compareTo(_time(a)));
-    for (final o in _offers) { final id = _id(o); final step = _step(o); if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) { SoundService.playStep(step); } _lastStep[id] = step; }
-    _firstLoadDone = true;
     if (_monitoringBooking != null) { final mid = _id(_monitoringBooking!); final found = _offers.where((e) => _id(e) == mid); if (found.isNotEmpty) _monitoringBooking = Map<String, dynamic>.from(found.first); }
     if (mounted) setState(() {});
   }
@@ -370,8 +379,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   void _onTabChanged(String tab) { setState(() => _tab = tab); _toast(tab == 'My Bookings' ? 'Showing My Bookings' : 'Showing History'); }
 
   String _normStatus(Map o) {
-    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true) return (o['rated'] == true || o['rating'] != null) ? 'completed' : 'cash_received_by_nurse';
-    if ((o['clientConfirmedFinished'] == true || o['clientOK'] == true) && (o['status'] ?? '').toString().toLowerCase().trim() == 'work_done_by_nurse') return 'client_confirmed_finished';
     var s = (o['status'] ?? 'pending').toString().toLowerCase().trim();
     if (['pending', 'new', 'waiting'].contains(s)) return 'pending';
     if (['accepted', 'accept', 'approved'].contains(s)) return 'accepted';
@@ -466,7 +473,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     try { final fs = FirebaseFirestore.instance; final id = _id(o); await fs.collection('bookingsByNurse').doc(ownerUid).collection('bookings').doc(id).set(payload, SetOptions(merge: true)); await fs.collection('job_offers').doc(ownerUid).collection('offers').doc(id).set(payload, SetOptions(merge: true)); final emailKey = _clientEmailKey(o); if (emailKey.isNotEmpty) await fs.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(id).set(payload, SetOptions(merge: true)); await fs.collection('ceoBookings').doc(id).set(payload, SetOptions(merge: true)); } catch (_) {}
     try { final db = FirebaseDatabase.instance; final id = _id(o); await db.ref('bookingsByNurse/$ownerUid/$id').update(payload); final emailKey = _clientEmailKey(o); if (emailKey.isNotEmpty) await db.ref('bookingsByClient/$emailKey/$id').update(payload); await db.ref('ceoBookings/$id').update(payload); await db.ref('ceoNotifications/$id').update({'bookingId': id, 'type': 'journey_update', 'status': _normStatus(o), 'message': 'Journey: $message - $eta', 'seen': false, 'updatedAt': now}); } catch (_) {}
   }
-    Future<void> _autoMarkArrived(Map o, double distance) async {
+
+  Future<void> _autoMarkArrived(Map o, double distance) async {
     if (_arrivalAlreadyMarked) return; _arrivalAlreadyMarked = true; _arrivedAtTime = DateTime.now(); final now = DateTime.now().millisecondsSinceEpoch;
     await _updateStatus(o, 'arrived', extra: {'arrivedAt': now, 'arrivedBy': 'system_auto', 'arrivedAuto': true, 'arrivalDistanceMeters': distance, 'arrivalNote': 'System marked Arrived - Nurse reached client home within ${distance.toStringAsFixed(0)}m', 'proximityStage': 'arrived', 'proximityMessage': 'Nurse has arrived', 'proximityEta': 'Your nurse is at your home now', 'journeyUpdate': 'Nurse has arrived - Your nurse is at your home now'});
     _toast('System: You don reach client home - Arrived marked green automatically');
@@ -482,23 +490,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (bookingId.isEmpty) return;
     try { await FirebaseFirestore.instance.collection('ceoBookings').doc(bookingId).set(payload, SetOptions(merge: true)); await FirebaseFirestore.instance.collection('ceoNotifications').doc(bookingId).set({'bookingId': bookingId, 'type': 'booking_update', 'status': payload['status'], 'seen': false, 'updatedAt': DateTime.now().millisecondsSinceEpoch}, SetOptions(merge: true)); } catch (_) {}
     try { await FirebaseDatabase.instance.ref('ceoBookings/$bookingId').update(payload); await FirebaseDatabase.instance.ref('ceoNotifications/$bookingId').update({'bookingId': bookingId, 'type': 'booking_update', 'status': payload['status'], 'message': 'Booking $bookingId -> ${payload['status']}', 'seen': false, 'updatedAt': DateTime.now().millisecondsSinceEpoch}); } catch (_) {}
-  }
-
-  // ===== PATCHED: CEO CENTRAL EVIDENCE BRIDGE - AUTO, NO MANUAL PRESS =====
-  Future<void> _logCeoEvidence(String bookingId, String action, String by, {String proof = ''}) async {
-    if (bookingId.isEmpty) return;
-    try {
-      await FirebaseDatabase.instance.ref('booking_events/$bookingId').push().set({'action': action, 'by': by, 'proof': proof, 'createdAt': DateTime.now().millisecondsSinceEpoch});
-    } catch (_) {}
-  }
-
-  Future<void> _syncCeoCentral(Map o, String bookingId, Map<String, dynamic> payload, {String action = ''}) async {
-    if (bookingId.isEmpty) return;
-    try {
-      await FirebaseDatabase.instance.ref('bookings/$bookingId').update(payload);
-      await FirebaseDatabase.instance.ref('bookings/$bookingId').update({'bookingId': bookingId, 'clientName': o['clientName'] ?? o['patientName'] ?? '', 'nurseName': ownerName, 'nursePhone': ownerPhone, 'service': o['service'] ?? o['serviceType'] ?? '', 'amount': o['nurseCash'] ?? o['total'] ?? o['amount'] ?? 0, 'address': o['patientLocation'] ?? o['location'] ?? '', 'clientLat': o['patientLat'] ?? o['patientLatitude'], 'clientLng': o['patientLng'] ?? o['patientLongitude']});
-    } catch (_) {}
-    if (action.isNotEmpty) await _logCeoEvidence(bookingId, action, 'Nurse - $ownerName', proof: 'Auto from Nurse Dashboard - status: ${payload['status']}');
   }
 
   Future<void> _syncToClient(Map o, String bookingId, Map<String, dynamic> payload) async {
@@ -517,8 +508,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (idx >= 0) { setState(() { _offers[idx]['status'] = newStatus; if (extra != null) _offers[idx].addAll(extra); }); }
     try { final fs = FirebaseFirestore.instance; await fs.collection('bookingsByNurse').doc(nurseId).collection('bookings').doc(id).set(payload, SetOptions(merge: true)); await fs.collection('job_offers').doc(nurseId).collection('offers').doc(id).set(payload, SetOptions(merge: true)); await fs.collection('nurseBookings').doc(nurseId).collection('bookings').doc(id).set(payload, SetOptions(merge: true)); } catch (_) {}
     await _syncToClient(o, id, payload); await _syncToCEO(id, payload);
-    // ===== PATCHED: CEO CENTRAL BRIDGE - 1 line =====
-    await _syncCeoCentral(o, id, payload, action: 'AUTO: Status -> $newStatus');
     try { final db = FirebaseDatabase.instance; await db.ref('bookingsByNurse/$nurseId/$id').update(payload); await db.ref('nurseBookings/$nurseId/$id').update(payload); for (final k in _myKeys) { if (k != nurseId) { try { await db.ref('bookingsByNurse/$k/$id').update(payload); } catch (_) {} try { await db.ref('nurseBookings/$k/$id').update(payload); } catch (_) {} } } } catch (_) {}
     await _loadAll();
   }
@@ -556,7 +545,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
 
   Future<void> _confirmCashReceived(Map o) async {
     if (_timerStarted(o) && !_timerDone(o)) { _toast('Timer never finish yet - ${_remainingText(o)}'); return; }
-    if (_normStatus(o) == 'cash_received_by_nurse' || _normStatus(o) == 'completed') { _toast('Cash already confirmed by client - you are Available again.'); await _setNurseBusy(ownerUid, false); return; }
     if (_normStatus(o) != 'cash_confirmed' && _normStatus(o) != 'client_confirmed_finished') { _toast('Wait - Client must confirm finished + cash paid first'); return; }
     final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Confirm Cash Received?'), content: Text('Confirm you received cash: ${o['nurseCash'] ?? o['payLater'] ?? ''} from client?'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Received'))]));
     if (ok != true) return; final now = DateTime.now().millisecondsSinceEpoch;
@@ -578,8 +566,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   Future<void> _rejectCancelRequest(Map o) async { await _updateStatus(o, 'in_progress', extra: {'cancelRequestedBy': '', 'cancelRejectedBy': 'nurse'}); _toast('You reject cancel - Work continue, timer still dey run'); }
 
   int _step(Map o) {
-    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true) return 5;
-    if (o['clientConfirmedFinished'] == true || o['clientOK'] == true) return 4;
     final s = _normStatus(o);
     if (s == 'pending') return 0; if (s == 'accepted') return 1;
     if (['on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return 2;
@@ -588,7 +574,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   }
 
   Widget _timelineDot(bool done) { return Container(width: 26, height: 26, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : Colors.transparent, border: Border.all(color: Colors.white, width: 2)), child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : null); }
-    @override
+
+  @override
   Widget build(BuildContext context) {
     final pending = _offers.where((e) => _normStatus(e) == 'pending').length;
     final active = _offers.where((e) => ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed', 'cancel_requested', 'cancel_pending_ceo'].contains(_normStatus(e))).length;
@@ -614,6 +601,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       drawer: Drawer(backgroundColor: darkBg, child: ListView(children: [
         DrawerHeader(decoration: BoxDecoration(color: darkPink), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.person, color: Colors.white, size: 40), const SizedBox(height: 8), Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), Text(ownerPhone, style: const TextStyle(color: Colors.white70))])),
         ListTile(leading: const Icon(Icons.home, color: Colors.white), title: const Text('Nurse Dashboard', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _toast('You are on Dashboard'); }),
+        ListTile(leading: const Icon(Icons.work, color: Colors.white), title: const Text('My Job Offers', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/my-job-offer', 'My Job Offers')),
         ListTile(leading: const Icon(Icons.settings, color: Colors.white), title: const Text('Nurse Settings', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/nurse-settings', 'Nurse Settings')),
         ListTile(leading: const Icon(Icons.sos, color: Colors.red), title: const Text('SOS', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/sos', 'SOS')),
         ListTile(leading: const Icon(Icons.chat, color: Colors.white), title: const Text('Nurse Group Chat', style: TextStyle(color: Colors.white)), onTap: () => _goMenu('/nurse-group-chat', 'Nurse Group Chat')),
@@ -633,6 +621,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
             Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: _isOnline ? Colors.green : Colors.grey, borderRadius: BorderRadius.circular(10)), child: Text(_isOnline ? 'ONLINE' : 'OFFLINE', style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))),
           ])),
           const SizedBox(height: 8),
+          // ===== MANUAL HIDE BUTTON - ALWAYS VISIBLE =====
           SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => setState(() { _hideCardsManual = true; _showDetailsInNav = false; }), style: ElevatedButton.styleFrom(backgroundColor: Colors.blue), child: const Text('👁 Hide - Clear Map', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
           const SizedBox(height: 8),
           Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6), decoration: BoxDecoration(color: _isOnline ? Colors.green : Colors.black.withOpacity(0.7), borderRadius: BorderRadius.circular(12)), child: Row(children: [Icon(_isOnline ? Icons.wifi : Icons.wifi_off, color: Colors.white), const SizedBox(width: 8), Expanded(child: Text(_isOnline ? 'ONLINE - Visible to clients' : 'OFFLINE - Hidden from clients', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), Switch(value: _isOnline, activeColor: Colors.white, activeTrackColor: Colors.green.shade800, inactiveThumbColor: Colors.white, onChanged: _onlineSaving ? null : _toggleOnline)])),
@@ -655,6 +644,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
           Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(10)))),
           if (hideCards && !_showDetailsInNav) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Row(children: [Expanded(child: Text(isNavigating ? 'Active booking: ${activeBooking!['patientName'] ?? activeBooking['clientName'] ?? ''} - ${_normStatus(activeBooking!)}' : 'Cards hidden - Map is clear', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), TextButton(onPressed: () => setState(() { _hideCardsManual = false; _showDetailsInNav = true; }), child: const Text('Show Booking Card', style: TextStyle(color: Colors.yellow)))])),
           const SizedBox(height: 6),
+          SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _seeJobOffers, style: ElevatedButton.styleFrom(backgroundColor: yellowBtn, padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))), child: const Text('See My Job Offers', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 16)))),
           const SizedBox(height: 12),
           Container(padding: const EdgeInsets.all(4), decoration: BoxDecoration(color: Colors.white.withOpacity(0.15), borderRadius: BorderRadius.circular(10)), child: Row(children: [Expanded(child: _tabBtn('My Bookings (${myBookings.length})', _tab == 'My Bookings', () => _onTabChanged('My Bookings'))), Expanded(child: _tabBtn('History (${history.length})', _tab == 'History', () => _onTabChanged('History')))])),
           const SizedBox(height: 12),
