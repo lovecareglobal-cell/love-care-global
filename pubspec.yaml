@@ -22,6 +22,7 @@ dependencies:
   web: ^1.1.0
   just_audio: ^0.9.42
   audioplayers: ^6.4.0
+  flutter_tts: ^4.2.0
 
   # GOOGLE MAP - Book Nurse / Live Nurse Map - MAIN MAP
   google_maps_flutter: ^2.10.0
@@ -70,6 +71,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/
+    - assets/sounds/
 
 flutter_icons:
   android: true
