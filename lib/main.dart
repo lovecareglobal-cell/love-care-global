@@ -389,6 +389,21 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
     );
   }
 }
+// ================= HOMEPAGE-FIRST - FIX =================
+// BUG: StartupGate used to decide on cold launch: logged-in user ->
+// Dashboard, or if the nurse approval check failed -> NurseLoginPage.
+// So the app NEVER showed the homepage on reopen, and a nurse whose
+// Firestore doc had isApproved in another field (approved / status)
+// or whose emailVerified had not refreshed landed straight on
+// Nurse Login - the screenshot. Homepage (education + safety warning)
+// was skipped entirely.
+// FIX: StartupGate ALWAYS returns LoveCareHomePage on cold launch.
+// No auto-jump to Dashboard, no auto-jump to Login, no sign-out,
+// and it NEVER overwrites lcg_last_screen with 'nurse_login'.
+// Stay-logged-in is kept: LoveCareHomePage shows a CONTINUE button
+// ONLY when a logged-in + approved user exists. One tap resumes to
+// Dashboard / last screen, no re-login. Nobody logged in -> no
+// Continue button, homepage looks exactly as before.
 // ================= RESUME RULE - 1 HOUR REMOVED =================
 // 1 HOUR REMOVED - no auto-logout any more.
 // Close app -> reopen ANY time later -> back to where you left, stay logged in.
@@ -478,81 +493,108 @@ class StartupGate extends StatelessWidget {
       default: return null;
     }
   }
+  // Cold launch: ALWAYS homepage. Never auto-jump to Login/Dashboard.
   Future<Widget> _decide() async {
+    return LoveCareHomePage();
+  }
+  // Called ONLY when the user taps CONTINUE on the homepage.
+  // Returns Dashboard / last screen for a logged-in + approved user,
+  // or null when there is nobody to resume (homepage stays).
+  static bool _isApproved(Map d) {
+    if (d['isApproved'] == true || d['approved'] == true || d['canLogin'] == true) return true;
+    final st = (d['status'] ?? d['approvalStatus'] ?? '').toString().toLowerCase().trim();
+    return st == 'approved';
+  }
+  static bool _isVerified(Map d, User? fresh) {
+    if (fresh?.emailVerified == true) return true;
+    if (d['emailVerified'] == true || d['verifiedByEmail'] == true) return true;
+    return false;
+  }
+  static Future<Widget?> resumeLoggedInUser() async {
     try {
       final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return null;
       final prefs = await SharedPreferences.getInstance();
-      final lastActive = prefs.getInt('lcg_last_active') ?? 0;
-      final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
-      final normLast = lastScreen.replaceAll('/', '').replaceAll('-', '_').toLowerCase();
-      // No logged-in user -> homepage. Do not erase saved screen here.
-      if (user == null) return LoveCareHomePage();
-      // NO TIME LIMIT: 1-hour auto-logout REMOVED completely.
-      // We never sign out here, no matter how long the app was closed.
-      // lastActive is still saved for info, but never used to log you out.
-      final clientPending = prefs.getBool('client_pending_verification') == true;
-      final nursePending = prefs.getBool('nurse_pending_verification') == true;
-      if (clientPending) return ClientRegistrationPage();
-      if (nursePending) return NurseRegistrationPage();
+      if (prefs.getBool('client_pending_verification') == true) return ClientRegistrationPage();
+      if (prefs.getBool('nurse_pending_verification') == true) return NurseRegistrationPage();
       try { await user.reload(); } catch (_) {}
       final fresh = FirebaseAuth.instance.currentUser ?? user;
       final uid = fresh.uid;
-      final email = (fresh.email ?? '').toLowerCase();
+      final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
+      final normLast = lastScreen.replaceAll('/', '').replaceAll('-', '_').toLowerCase();
       try {
         final cDoc = await FirebaseFirestore.instance.collection('clients').doc(uid).get();
         if (cDoc.exists) {
           final d = cDoc.data() ?? {};
-          if (fresh.emailVerified) {
-            if (d['isApproved'] != true) {
-              await FirebaseFirestore.instance.collection('clients').doc(uid).set({
-                'emailVerified': true, 'verifiedByEmail': true,
-                'isApproved': true, 'approved': true, 'status': 'approved',
-                'approvalStatus': 'approved', 'canLogin': true, 'isComplete': true, 'hasAll4': true,
-              }, SetOptions(merge: true));
-              try {
-                final now = DateTime.now().millisecondsSinceEpoch;
-                await FirebaseDatabase.instance.ref('clients/$uid').update({'emailVerified': true, 'isApproved': true, 'status': 'approved', 'canLogin': true, 'updatedAt': now});
-                await FirebaseDatabase.instance.ref('ceoRegistrationCenter/clients/$uid').update({'emailVerified': true, 'isApproved': true, 'status': 'approved', 'canLogin': true, 'updatedAt': now});
-              } catch (_) {}
-            }
-            await prefs.setString('clientEmail', email);
+          if (_isVerified(d, fresh)) {
+            await prefs.setString('clientEmail', (fresh.email ?? '').toLowerCase());
             await prefs.setString('lcg_client_uid', uid);
             await prefs.setString('clientUid', uid);
             await prefs.setBool('client_pending_verification', false);
-            // FIX: even if saved screen is 'home' / missing, approved client
-            // always goes to dashboard, not homepage/login. No time limit.
             final resumeClient = _screenForLastScreen(normLast, false);
-            if (resumeClient != null) { await _saveResume(normLast); return resumeClient; }
-            await _saveResume('client_dashboard');
+            if (resumeClient != null) return resumeClient;
             return ClientDashboardScreen();
-          } else {
-            await _saveResume('client_login');
-            return ClientLoginPage();
           }
+          return null;
         }
       } catch (_) {}
       try {
         final nDoc = await FirebaseFirestore.instance.collection('nurses').doc(uid).get();
         final pDoc = await FirebaseFirestore.instance.collection('pending_nurses').doc(uid).get();
-        if (nDoc.exists || pDoc.exists) {
-          final d = nDoc.exists ? (nDoc.data() ?? {}) : (pDoc.data() ?? {});
-          if (fresh.emailVerified && d['isApproved'] == true) {
-            // FIX: same fallback for nurse. Saved 'home' no longer sends
-            // an approved nurse to Login after 2 mins. No time limit.
+        Map d = {};
+        if (nDoc.exists) d = nDoc.data() ?? {};
+        if (d.isEmpty && pDoc.exists) d = pDoc.data() ?? {};
+        // Fallback: approval may live only in RTDB nurses/<uid>.
+        if (d.isEmpty || !_isApproved(d)) {
+          try {
+            final r = await FirebaseDatabase.instance.ref('nurses/$uid').get();
+            if (r.exists && r.value is Map) d = {...d, ...Map<String, dynamic>.from(r.value as Map)};
+          } catch (_) {}
+        }
+        if (nDoc.exists || pDoc.exists || d.isNotEmpty) {
+          if (_isVerified(d, fresh) && _isApproved(d)) {
             final resumeNurse = _screenForLastScreen(normLast, true);
-            if (resumeNurse != null) { await _saveResume(normLast); return resumeNurse; }
-            await _saveResume('nurse_dashboard');
+            if (resumeNurse != null) return resumeNurse;
             return NurseDashboardScreen();
           }
-          await _saveResume('nurse_login');
-          return NurseLoginPage();
+          return null;
         }
       } catch (_) {}
-      if (fresh.emailVerified) { await _saveResume('client_login'); return ClientLoginPage(); }
-      return LoveCareHomePage();
+      return null;
     } catch (_) {
-      return LoveCareHomePage();
+      return null;
     }
+  }
+  // Light check for the homepage CONTINUE button: is there a logged-in
+  // + approved user to resume? Returns 'nurse' / 'client' / ''.
+  static Future<String> resumeRole() async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return '';
+      final uid = user.uid;
+      try {
+        final cDoc = await FirebaseFirestore.instance.collection('clients').doc(uid).get();
+        if (cDoc.exists) {
+          final d = cDoc.data() ?? {};
+          if (_isVerified(d, user)) return 'client';
+        }
+      } catch (_) {}
+      try {
+        final nDoc = await FirebaseFirestore.instance.collection('nurses').doc(uid).get();
+        final pDoc = await FirebaseFirestore.instance.collection('pending_nurses').doc(uid).get();
+        Map d = {};
+        if (nDoc.exists) d = nDoc.data() ?? {};
+        if (d.isEmpty && pDoc.exists) d = pDoc.data() ?? {};
+        if (d.isEmpty || !_isApproved(d)) {
+          try {
+            final r = await FirebaseDatabase.instance.ref('nurses/$uid').get();
+            if (r.exists && r.value is Map) d = {...d, ...Map<String, dynamic>.from(r.value as Map)};
+          } catch (_) {}
+        }
+        if ((nDoc.exists || pDoc.exists || d.isNotEmpty) && _isVerified(d, user) && _isApproved(d)) return 'nurse';
+      } catch (_) {}
+    } catch (_) {}
+    return '';
   }
   @override
   Widget build(BuildContext context) {
@@ -675,6 +717,8 @@ class LoveCareHomePage extends StatefulWidget {
   State<LoveCareHomePage> createState() => _LoveCareHomePageState();
 }
 class _LoveCareHomePageState extends State<LoveCareHomePage> {
+  String _resumeRole = '';
+  bool _checkingResume = true;
   int _secretTaps = 0;
   DateTime _lastTap = DateTime.now();
   void _handleSecretTap() {
@@ -691,6 +735,11 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
   void initState() {
     super.initState();
     if (FirebaseAuth.instance.currentUser == null) _saveResume('home');
+    // Homepage-first: check quietly if a logged-in + approved user
+    // exists, so we can offer CONTINUE. Never auto-jump, never sign out.
+    StartupGate.resumeRole().then((r) {
+      if (mounted) setState(() { _resumeRole = r; _checkingResume = false; });
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (Uri.base.queryParameters['ceo'] == 'true') {
         Navigator.pushNamed(context, '/lc-ceo-9x7k2q-2026');
@@ -758,6 +807,13 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
                     const SizedBox(height: 8),
                     const SizedBox(height: 20),
                     const SizedBox(height: 24),
+                    if (!_checkingResume && _resumeRole.isNotEmpty)
+                      SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () async {
+                        final dest = await StartupGate.resumeLoggedInUser();
+                        if (!mounted) return;
+                        if (dest != null) Navigator.push(context, MaterialPageRoute(builder: (_) => dest));
+                      }, style: ElevatedButton.styleFrom(backgroundColor: Colors.amber, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: Text(_resumeRole == 'nurse' ? 'CONTINUE AS NURSE - GO TO DASHBOARD' : 'CONTINUE AS CLIENT - GO TO DASHBOARD', textAlign: TextAlign.center, style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 15)))),
+                    if (!_checkingResume && _resumeRole.isNotEmpty) const SizedBox(height: 12),
                     SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/auth-choice'), style: ElevatedButton.styleFrom(backgroundColor: Colors.white, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: const Text('GET STARTED ', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold, fontSize: 16)))),
                     const SizedBox(height: 12),
                     SizedBox(width: double.infinity, child: OutlinedButton(onPressed: _showAboutPopup, style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.white), padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: const Text('How It Works ', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
