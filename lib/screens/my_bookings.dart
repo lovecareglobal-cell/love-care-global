@@ -881,6 +881,30 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     );
   }
 
+  bool _isHistory(Map b) {
+    final s = _status(b);
+    return ['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s);
+  }
+
+  Future<void> _deleteHistoryBooking(Map b) async {
+    final id = _key(b);
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Delete history?'), content: Text('Delete $id from History? This cannot be undone.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Delete', style: TextStyle(color: Colors.white)))]));
+    if (ok != true) return;
+    final nurseId = (b['nurseId'] ?? b['nurseUid'] ?? '').toString();
+    try { await FirebaseFirestore.instance.collection('bookings').doc(id).delete(); } catch (_) {}
+    try { await FirebaseDatabase.instance.ref('bookings/$id').remove(); } catch (_) {}
+    for (final uid in myUids) {
+      try { await FirebaseFirestore.instance.collection('bookingsByClient').doc(uid).collection('bookings').doc(id).delete(); } catch (_) {}
+      try { await FirebaseDatabase.instance.ref('bookingsByClient/$uid/$id').remove(); } catch (_) {}
+    }
+    if (nurseId.isNotEmpty) {
+      try { await FirebaseFirestore.instance.collection('bookingsByNurse').doc(nurseId).collection('bookings').doc(id).delete(); } catch (_) {}
+      try { await FirebaseDatabase.instance.ref('bookingsByNurse/$nurseId/$id').remove(); } catch (_) {}
+    }
+    if (mounted) setState(() => bookings.removeWhere((e) => _key(e) == id));
+    _toast('History deleted');
+  }
+
   Widget _card(Map b) {
     final s = _status(b);
     final id = _key(b);
@@ -969,6 +993,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           const SizedBox(width: 8),
           Expanded(child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Book Another', style: TextStyle(fontSize: 12)))),
         ]),
+        if (_isHistory(b)) Padding(padding: const EdgeInsets.only(top: 10), child: SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(b), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))))),
       ]),
     );
   }
