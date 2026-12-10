@@ -191,34 +191,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
         });
       }
     } catch (_) {}
-  }
 
-  void _listenOwnerRating() {
-    if (ownerUid.isEmpty) return;
-    _ownerRatingSub?.cancel();
-    _ratingDetailSub?.cancel();
-    _ownerRatingSub = FirebaseDatabase.instance.ref('nurses/$ownerUid').onValue.listen((e) {
-      if (e.snapshot.value is! Map) return;
-      final m = Map<String, dynamic>.from(e.snapshot.value as Map);
-      if (!mounted) return;
-      setState(() {
-        _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0).toDouble();
-        _ownerRatingCount = _num(m['ratingCount'] ?? 0).toDouble();
-        if ((m['photo'] ?? m['photoURL'] ?? m['photoUrl'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL'] ?? m['photoUrl']).toString();
-        if ((m['name'] ?? m['fullName'] ?? '').toString().isNotEmpty) ownerName = (m['name'] ?? m['fullName']).toString();
-        _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? _ownerSpecialty).toString();
-        _isOnline = _asBool(m['online'] ?? m['isOnline'] ?? m['is_online'], _isOnline);
-        if ((m['availability'] ?? '').toString().toLowerCase() == 'offline') _isOnline = false;
-      });
-    });
-  }
-
-  void _startLive() {
-    if (ownerUid.isEmpty) return;
-    _liveSub?.cancel();
-    _liveSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((_) {
-      _loadAll();
-    });
   }
 
   void _listenLiveRatingRecomputed() {
@@ -258,6 +231,33 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     FirebaseFirestore.instance.collection('ratings').where('nurseId', isEqualTo: ownerUid).snapshots().listen((s) {
       for (final d in s.docs) { final m = d.data(); final r = double.tryParse('${m['rating'] ?? m['stars'] ?? ''}') ?? 0; if (r > 0) vals['fs/${d.id}'] = r; }
       recompute();
+    });
+  }
+
+  void _listenOwnerRating() {
+    if (ownerUid.isEmpty) return;
+    _ownerRatingSub?.cancel();
+    _ownerRatingSub = FirebaseDatabase.instance.ref('nurses/$ownerUid').onValue.listen((e) {
+      if (e.snapshot.value is! Map) return;
+      final m = Map<String, dynamic>.from(e.snapshot.value as Map);
+      if (!mounted) return;
+      setState(() {
+        _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0).toDouble();
+        _ownerRatingCount = _num(m['ratingCount'] ?? 0).toDouble();
+        if ((m['photo'] ?? m['photoURL'] ?? m['photoUrl'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL'] ?? m['photoUrl']).toString();
+        if ((m['name'] ?? m['fullName'] ?? '').toString().isNotEmpty) ownerName = (m['name'] ?? m['fullName']).toString();
+        _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? _ownerSpecialty).toString();
+        _isOnline = _asBool(m['online'] ?? m['isOnline'] ?? m['is_online'], _isOnline);
+        if ((m['availability'] ?? '').toString().toLowerCase() == 'offline') _isOnline = false;
+      });
+    });
+  }
+
+  void _startLive() {
+    if (ownerUid.isEmpty) return;
+    _liveSub?.cancel();
+    _liveSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((_) {
+      _loadAll();
     });
   }
 
@@ -540,6 +540,47 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return Container(width: 26, height: 26, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : Colors.transparent, border: Border.all(color: Colors.white, width: 2)), child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : null);
   }
 
+  bool _isHistory(Map o) {
+    final s = _normStatus(o);
+    return ['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s);
+  }
+
+  Future<void> _deleteHistoryBooking(Map o) async {
+    final id = _id(o);
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Delete history?'), content: Text('Delete $id from History? This cannot be undone.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Delete', style: TextStyle(color: Colors.white)))]));
+    if (ok != true) return;
+    try { await FirebaseDatabase.instance.ref('bookings/$id').remove(); } catch (_) {}
+    try { await FirebaseDatabase.instance.ref('bookingsByNurse/$ownerUid/$id').remove(); } catch (_) {}
+    try { await FirebaseFirestore.instance.collection('bookings').doc(id).delete(); } catch (_) {}
+    try { await FirebaseFirestore.instance.collection('bookingsByNurse').doc(ownerUid).collection('bookings').doc(id).delete(); } catch (_) {}
+    try { await FirebaseFirestore.instance.collection('job_offers').doc(ownerUid).collection('offers').doc(id).delete(); } catch (_) {}
+    if (mounted) setState(() => _offers.removeWhere((e) => _id(e) == id));
+    _toast('History deleted');
+  }
+
+  void _openHistory() {
+    Navigator.pop(context);
+    final history = _offers.where((e) => _isHistory(e)).toList();
+    showModalBottomSheet(context: context, backgroundColor: darkBg, isScrollControlled: true, shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))), builder: (_) => DraggableScrollableSheet(initialChildSize: 0.85, minChildSize: 0.5, maxChildSize: 0.95, expand: false, builder: (_, ctrl) => Container(padding: const EdgeInsets.all(12), child: ListView(controller: ctrl, children: [
+      Center(child: Container(width: 40, height: 5, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(10)))),
+      const SizedBox(height: 12),
+      Text('History (${history.length})', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
+      const SizedBox(height: 4),
+      const Text('Completed / Cancelled / Rejected bookings only. Delete to clear.', style: TextStyle(color: Colors.white70, fontSize: 12)),
+      const SizedBox(height: 12),
+      if (history.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No history yet.', style: TextStyle(color: Colors.white70), textAlign: TextAlign.center)),
+      ...history.map((o) => Container(margin: const EdgeInsets.only(bottom: 12), padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(12)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('${_id(o)} - ${o['clientName'] ?? ''}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+        const SizedBox(height: 6),
+        Text('Status: ${_normStatus(o).toUpperCase()}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        Text('Client: ${o['clientName'] ?? ''} - ${_money(o['amount'] ?? o['price'])}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        Text('Date: ${_date(o['createdAt'])}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        const SizedBox(height: 10),
+        SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: () { Navigator.pop(context); _deleteHistoryBooking(o); }, icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red)))),
+      ]))),
+    ]))));
+  }
+
   @override
   Widget build(BuildContext context) {
     final pending = _offers.where((e) => _normStatus(e) == 'pending').length;
@@ -567,6 +608,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
               ),
             ),
             ListTile(leading: const Icon(Icons.work, color: Color(0xFF880E4F)), title: const Text('My Job Offers'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/my-job-offers'); }),
+            ListTile(leading: const Icon(Icons.history, color: Color(0xFF880E4F)), title: const Text('History'), onTap: _openHistory),
             ListTile(leading: const Icon(Icons.settings, color: Color(0xFF880E4F)), title: const Text('Nurse Settings'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-settings'); }),
             ListTile(leading: const Icon(Icons.volume_up, color: Color(0xFF880E4F)), title: const Text('Sound Settings'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sound-settings'); }),
             ListTile(leading: const Icon(Icons.sos, color: Color(0xFF880E4F)), title: const Text('SOS'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sos'); }),
@@ -620,13 +662,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                       if (!_cardsHidden)
                         Positioned(
                           left: 0, right: 0, bottom: 0, top: 120,
-                          child: _offers.isEmpty
+                          child: _offers.where((e) => !_isHistory(e)).isEmpty
                               ? const Center(child: Text('No bookings yet', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))
                               : ListView.builder(
                                   padding: const EdgeInsets.all(12),
-                                  itemCount: _offers.length,
+                                  itemCount: _offers.where((e) => !_isHistory(e)).length,
                                   itemBuilder: (context, i) {
-                                    final o = _offers[i];
+                                    final o = _offers.where((e) => !_isHistory(e)).toList()[i];
                                     final s = _normStatus(o);
                                     final step = _step(o);
                                     final service = (o['service'] ?? o['serviceType'] ?? 'Service').toString();
