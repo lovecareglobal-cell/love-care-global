@@ -9,6 +9,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'sound_settings.dart';
+import 'book_nurse.dart';
 
 /// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT
 /// SAVE: Privately at RTDB
@@ -21,6 +22,11 @@ import 'sound_settings.dart';
 ///   Firestore bookingsByClient/<myEmail>/bookings/<BK> (fallback to find nurseId)
 /// UBER JOURNEY: Reads proximityMessage / proximityEta / journeyUpdate / nurseDistanceMeters from Firestore nurse
 /// ALL LOGICS: _normStatus, Timer, Confirm Finished, Confirm Cash, 3-way Cancel, Track, Rate, Unlock
+/// HARD RULE 10/12: If period not reached, Work Done -> Client OK -> Cash -> Rate CANNOT complete.
+/// _confirmFinished / _confirmCashPaid / _rateNurse already return early when !_timerDone.
+/// Buttons below now show grey LOCKED + remaining time instead of looking clickable.
+/// EXTENSION: after rating, client can book SAME nurse again for a continual
+/// extended booking by paying another 20% - Extend button on rated bookings.
 
 class MyBookingsScreen extends StatefulWidget {
   const MyBookingsScreen({super.key});
@@ -607,6 +613,33 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     Navigator.push(context, MaterialPageRoute(builder: (_) => _TrackNurseScreen(booking: Map<String, dynamic>.from(b as Map))));
   }
 
+  // ===== EXTENSION: book SAME nurse again after rating =====
+  // Only after rating, only for a finished booking. Opens Book Nurse with
+  // the SAME nurse pre-selected + same client/patient/care prefilled.
+  // Client picks a new period and pays another 20% - new BK_ id is born.
+  // If nurse took another client meanwhile, Book Nurse busy-check blocks it.
+  void _extendSameNurse(Map b) {
+    final nurseId = (b['nurseId'] ?? b['nurseUid'] ?? '').toString();
+    if (nurseId.isEmpty) { _toast('Nurse not found for this booking'); return; }
+    Navigator.push(context, MaterialPageRoute(builder: (_) => BookNurseScreen(
+      extendNurseId: nurseId,
+      extendNurseName: (b['nurseName'] ?? '').toString(),
+      extendFromBookingId: (b['bookingId'] ?? b['id'] ?? '').toString(),
+      extendPrefill: {
+        'clientName': b['clientName'], 'clientPhone': b['clientPhone'], 'clientEmail': b['clientEmail'],
+        'clientLocationText': b['clientLocationText'] ?? b['clientLocation'],
+        'patientName': b['patientName'], 'patientPhone': b['patientPhone'],
+        'patientLocationText': b['patientLocationText'] ?? b['patientLocation'],
+        'patientRelationship': b['patientRelationship'],
+        'currency': b['currency'], 'careMode': b['careMode'] ?? b['service'],
+        'startTime': b['startTime'], 'endTime': b['endTime'],
+        'quantity': b['quantity'], 'transport': b['transport'],
+        'sameLocation': b['sameLocation'],
+        'patientLat': b['patientLat'], 'patientLng': b['patientLng'],
+      },
+    )));
+  }
+
   Future<void> _rateNurse(Map b) async {
     if (_isRated(b)) {
       _toast('You already rated');
@@ -1022,19 +1055,24 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           const SizedBox(height: 8),
           SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Request Cancel (Need Nurse + CEO)'))),
         ]),
-        if (s == 'work_done_by_nurse') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmFinished(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Work Finished', style: TextStyle(color: Colors.white)))),
-        if (s == 'client_confirmed_finished') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmCashPaid(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Cash Paid to Nurse', style: TextStyle(color: Colors.white)))),
+        if (s == 'work_done_by_nurse') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmFinished(b), style: ElevatedButton.styleFrom(backgroundColor: _timerDone(b) ? Colors.green : Colors.grey), child: Text(_timerDone(b) ? 'Confirm Work Finished' : 'Confirm Finished LOCKED - ${_remainingText(b)}', style: const TextStyle(color: Colors.white)))),
+        if (s == 'client_confirmed_finished') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmCashPaid(b), style: ElevatedButton.styleFrom(backgroundColor: _timerDone(b) ? Colors.green : Colors.grey), child: Text(_timerDone(b) ? 'Confirm Cash Paid to Nurse' : 'Cash LOCKED - ${_remainingText(b)}', style: const TextStyle(color: Colors.white)))),
         if (s == 'cancel_requested' && cancelByNurse) Row(children: [
           Expanded(child: ElevatedButton(onPressed: () => _agreeNurseCancel(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.purple), child: const Text('Agree Cancel', style: TextStyle(color: Colors.white)))),
           const SizedBox(width: 8),
           Expanded(child: ElevatedButton(onPressed: () => _rejectCancelRequest(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Reject - Continue', style: TextStyle(color: Colors.white)))),
         ]),
-        if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black)))),
+        if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: _timerDone(b) ? Colors.amber : Colors.grey), child: Text(_timerDone(b) ? 'Rate Nurse' : 'Rate LOCKED - ${_remainingText(b)}', style: const TextStyle(color: Colors.black)))),
         if (_isRated(b)) Row(children: [
           const Icon(Icons.star, color: Colors.amber, size: 16),
           const SizedBox(width: 4),
           Text('You rated ${_myRating(b).toStringAsFixed(0)} / 5', style: const TextStyle(color: Colors.white70, fontSize: 12)),
         ]),
+        // EXTENSION: only after rating + finished. Same nurse, another 20%, new period.
+        if (_isRated(b) && ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () => _extendSameNurse(b), icon: const Icon(Icons.repeat, color: Colors.black), label: Text('Extend - Book Same Nurse Again - Pay Another 20%', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn))),
+        ),
         if (s == 'rejected_by_nurse') Row(children: [
           Expanded(child: ElevatedButton(onPressed: () => _requestCancel(b), child: const Text('Request Refund', style: TextStyle(fontSize: 12)))),
           const SizedBox(width: 8),
