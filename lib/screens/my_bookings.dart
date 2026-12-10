@@ -25,6 +25,10 @@ import 'book_nurse.dart';
 /// HARD RULE 10/12: If period not reached, Work Done -> Client OK -> Cash -> Rate CANNOT complete.
 /// _confirmFinished / _confirmCashPaid / _rateNurse already return early when !_timerDone.
 /// Buttons below now show grey LOCKED + remaining time instead of looking clickable.
+/// COUNTDOWN + AUTO-HISTORY: every booking card shows a live per-booking
+/// countdown (days / hrs / mins / secs, ticks every 1 sec). The second the
+/// period finishes, the booking leaves My Bookings and appears in History.
+/// Confirm / Cash / Rate buttons still show on the History card, so nothing is lost.
 /// EXTENSION: after rating, client can book SAME nurse again for a continual
 /// extended booking by paying another 20% - Extend button on rated bookings.
 
@@ -52,6 +56,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final Map<String, int> _lastStep = {};
+  final Set<String> _notifiedFinished = {};
   bool _firstLoadDone = false;
   bool _soundOn = true;
   bool _journeyChecking = false;
@@ -67,9 +72,23 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     _collectIdentities().then((_) => _loadAllFromFirestoreNurse());
     _collectIdentities().then((_) => _startLiveListeners());
     SharedPreferences.getInstance().then((p) { _soundOn = p.getBool('soundEnabled') ?? p.getBool('soundOn') ?? true; });
-    // Re-read every 10 sec like Uber - so journey updates show live
-    _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (mounted) _loadAllFromFirestoreNurse(silent: true);
+    // COUNTDOWN: tick every 1 sec so every booking card counts down live.
+    // Reload from Firestore every 10th tick so journey updates still show live.
+    int tick = 0;
+    _refreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      tick++;
+      // Toast once when a period finishes - card is about to move to History.
+      for (final b in bookings) {
+        final id = _key(b);
+        if (id.isEmpty || _notifiedFinished.contains(id)) continue;
+        if (_timerDone(b) && ['in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(_status(b))) {
+          _notifiedFinished.add(id);
+          _toast('$id period finished - Moved to History - Confirm / Cash / Rate in History');
+        }
+      }
+      if (mounted) setState(() {});
+      if (tick % 10 == 0) _loadAllFromFirestoreNurse(silent: true);
     });
     Future.delayed(const Duration(seconds: 8), () {
       if (mounted && isLoading) setState(() => isLoading = false);
@@ -304,12 +323,31 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (v is int) return v;
     return int.tryParse(v.toString()) ?? 0;
   }
+  int _asMs(dynamic v) {
+    if (v is int) return v;
+    if (v is double) return v.toInt();
+    return int.tryParse((v ?? '').toString()) ?? 0;
+  }
   int _endAt(Map m) {
-    final v = m['expectedEndAt'] ?? 0;
-    if (v is int && v > 0) return v;
+    for (final k in ['expectedEndAt', 'endAt', 'endTimeMs', 'timerEndAt', 'expectedEnd', 'periodEndAt']) {
+      final v = _asMs(m[k]);
+      if (v > 0) return v;
+    }
     final s = _startAt(m);
-    if (s > 0) return s + (_days(m) * 24 * 60 * 60 * 1000);
-    return 0;
+    if (s <= 0) return 0;
+    // totalHours is the exact period (e.g. 9 hrs) - prefer it over days.
+    final hrs = _num(m['totalHours'] ?? m['durationHours'] ?? 0);
+    if (hrs > 0) return s + (hrs * 60 * 60 * 1000).toInt();
+    return s + (_days(m) * 24 * 60 * 60 * 1000);
+  }
+  String _periodLabel(Map m) {
+    final hrs = _num(m['totalHours'] ?? m['durationHours'] ?? 0);
+    if (hrs > 0) {
+      if (hrs >= 24) return '${(hrs / 24).toStringAsFixed(hrs % 24 == 0 ? 0 : 1)} days (${hrs.toStringAsFixed(0)} hrs)';
+      return '${hrs.toStringAsFixed(0)} hrs';
+    }
+    final d = _days(m);
+    return d == 1 ? '1 day' : '$d days';
   }
   bool _timerStarted(Map m) => _startAt(m) > 0;
   bool _timerRunning(Map m) => _timerStarted(m) && !_timerDone(m);
@@ -318,17 +356,21 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (e <= 0) return false;
     return DateTime.now().millisecondsSinceEpoch >= e;
   }
-  String _remainingText(Map m) {
+  String _remainingText(Map m) => _countdownText(m);
+  String _countdownText(Map m) {
     final e = _endAt(m);
     if (e <= 0) return '';
     final diff = e - DateTime.now().millisecondsSinceEpoch;
-    if (diff <= 0) return 'Time reached - Work Done now open';
+    if (diff <= 0) return 'Time finished';
     final days = diff ~/ (24 * 60 * 60 * 1000);
     final hours = (diff % (24 * 60 * 60 * 1000)) ~/ (60 * 60 * 1000);
     final mins = (diff % (60 * 60 * 1000)) ~/ (60 * 1000);
-    if (days > 0) return '$days days $hours hrs left';
-    if (hours > 0) return '$hours hrs $mins mins left';
-    return '$mins mins left';
+    final secs = (diff % (60 * 1000)) ~/ 1000;
+    final hh = hours.toString().padLeft(2, '0');
+    final mm = mins.toString().padLeft(2, '0');
+    final ss = secs.toString().padLeft(2, '0');
+    if (days > 0) return '$days days $hh:$mm:$ss left';
+    return '$hh:$mm:$ss left';
   }
   bool _isRated(Map b) => b['rated'] == true || b['rating'] != null;
   bool _canRate(Map b) =>
@@ -840,14 +882,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       if (['cash_received_by_nurse', 'completed'].contains(s)) paidCash += _nurseCash(b);
     }
 
-    final myList = bookings.where((b) {
-      final s = _status(b);
-      return !['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s);
-    }).toList();
-    final history = bookings.where((b) {
-      final s = _status(b);
-      return ['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s);
-    }).toList();
+    // Use _isHistory so period-finished bookings move here at once.
+    final myList = bookings.where((b) => !_isHistory(b)).toList();
+    final history = bookings.where((b) => _isHistory(b)).toList();
     final showList = _tab == 'My Bookings' ? myList : history;
 
     return Scaffold(
@@ -959,7 +996,15 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
 
   bool _isHistory(Map b) {
     final s = _status(b);
-    return ['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s);
+    // Already finished / cancelled - always History.
+    if (['completed', 'cash_received_by_nurse', 'cash_confirmed', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s)) return true;
+    // PERIOD FINISHED -> History immediately. Covers in_progress / close /
+    // Work Done / Client OK. Confirm / Cash / Rate buttons still show on
+    // the History card, so the client finishes payment there.
+    // Pending / accepted / on_the_way / arrived have no work start yet,
+    // so _timerDone is false and they stay in My Bookings.
+    if (_timerDone(b) && ['in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return true;
+    return false;
   }
 
   Future<void> _deleteHistoryBooking(Map b) async {
@@ -1025,8 +1070,22 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
             Expanded(child: Text('To Pay CASH to nurse: GHS ${cash.toStringAsFixed(2)}', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
           ]),
         ),
-        if (_timerStarted(b))
-          Padding(padding: const EdgeInsets.only(top: 8), child: Text(timerRunning ? 'WORKING - ${_remainingText(b)} - Nurse LOCKED' : 'TIME REACHED - Work Done now open', style: const TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold))),
+        // COUNTDOWN BOX - on every booking card, ticks every second.
+        Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(top: 8),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(color: _timerDone(b) ? Colors.green.withOpacity(0.25) : Colors.black.withOpacity(0.35), borderRadius: BorderRadius.circular(8)),
+          child: Row(children: [
+            Icon(_timerDone(b) ? Icons.check_circle : Icons.timer, color: _timerDone(b) ? Colors.greenAccent : Colors.amber, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(_timerDone(b) ? 'TIME FINISHED - In History' : _timerStarted(b) ? 'TIME LEFT: ${_countdownText(b)}' : 'PERIOD: ${_periodLabel(b)} - Countdown starts when nurse starts work', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+              const SizedBox(height: 2),
+              Text(_timerDone(b) ? 'Period finished - Find this booking in History to Confirm / Cash / Rate' : _timerStarted(b) ? 'Period: ${_periodLabel(b)} - Nurse LOCKED until period finishes' : 'Waiting for nurse to start work', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+            ])),
+          ]),
+        ),
         if (b['arrivedBy'] == 'system_auto')
           const Padding(padding: EdgeInsets.only(top: 8), child: Text('System marked Arrived automatically - Nurse reached your home', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold))),
         if (b['startWorkBy'] == 'system_auto')
