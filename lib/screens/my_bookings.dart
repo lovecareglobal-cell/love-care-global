@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -104,7 +105,19 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       myEmails.add(email.trim().toLowerCase());
       myEmails.add(email.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_'));
     }
-    if (uid.isNotEmpty) myUids.add(uid);
+    if (uid.isNotEmpty) {
+      myUids.add(uid);
+      // CLOSED-APP: index.js sends booking pushes to topic 'user_<uid>'.
+      // Join it here (main.dart also does it) so a closed client app still gets nurse Accept / Arrived pushes.
+      try { await FirebaseMessaging.instance.subscribeToTopic('user_' + uid); } catch (_) {}
+      try {
+        final token = await FirebaseMessaging.instance.getToken();
+        if (token != null && token.isNotEmpty) {
+          try { await FirebaseDatabase.instance.ref('users/$uid/fcmToken').set(token); } catch (_) {}
+          try { await FirebaseDatabase.instance.ref('clients/$uid/fcmToken').set(token); } catch (_) {}
+        }
+      } catch (_) {}
+    }
     if (mounted) setState(() {});
   }
 
@@ -444,6 +457,12 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       }
       await fs.collection('ceoBookings').doc(id).set(payload, SetOptions(merge: true));
     } catch (_) {}
+
+    // 2c. SAVE TOP-LEVEL bookings/{id} - THIS IS THE NODE index.js (onBookingChanged) WATCHES.
+    // Without this, client confirms/cash/cancel never trigger a Cloud Function push,
+    // so the nurse hears NOTHING when the app is closed. _updateAll already stamps
+    // lastChangedBy='client', so the Function correctly pushes to the NURSE only.
+    try { await db.ref('bookings/$id').update(payload); } catch (_) {}
 
     // 3. SAVE RTDB CEO - PROGRESS + NOTIFICATION
     try {
