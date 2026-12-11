@@ -21,6 +21,18 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Check Secrets exist
+        run: |
+          if [ -z "${{ secrets.FIREBASE_PROJECT_ID }}" ]; then
+            echo "MISSING SECRET: FIREBASE_PROJECT_ID - Add it in GitHub repo Settings > Secrets and variables > Actions > New repository secret"
+            exit 1
+          fi
+          if [ -z "${{ secrets.FIREBASE_SERVICE_ACCOUNT }}" ]; then
+            echo "MISSING SECRET: FIREBASE_SERVICE_ACCOUNT - Add it in GitHub repo Settings > Secrets and variables > Actions > New repository secret"
+            exit 1
+          fi
+          echo "Both Secrets found. Continuing..."
+
       - name: Install Firebase CLI
         run: npm install -g firebase-tools
 
@@ -32,9 +44,6 @@ jobs:
           if [ ! -f firebase.json ]; then
             echo '{"functions":{"source":"functions"}}' > firebase.json
             echo "Created firebase.json"
-          else
-            echo "firebase.json already exists"
-            cat firebase.json
           fi
 
       - name: Deploy Functions
