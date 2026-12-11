@@ -389,70 +389,15 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
     );
   }
 }
-// ================= HOMEPAGE-FIRST - FIX =================
-// BUG: StartupGate used to decide on cold launch: logged-in user ->
-// Dashboard, or if the nurse approval check failed -> NurseLoginPage.
-// So the app NEVER showed the homepage on reopen, and a nurse whose
-// Firestore doc had isApproved in another field (approved / status)
-// or whose emailVerified had not refreshed landed straight on
-// Nurse Login - the screenshot. Homepage (education + safety warning)
-// was skipped entirely.
-// FIX: StartupGate ALWAYS returns LoveCareHomePage on cold launch.
-// No auto-jump to Dashboard, no auto-jump to Login, no sign-out,
-// and it NEVER overwrites lcg_last_screen with 'nurse_login'.
-// Stay-logged-in is kept: LoveCareHomePage shows a CONTINUE button
-// ONLY when a logged-in + approved user exists. One tap resumes to
-// Dashboard / last screen, no re-login. Nobody logged in -> no
-// Continue button, homepage looks exactly as before.
-// ================= RESUME RULE - 1 HOUR REMOVED =================
-// 1 HOUR REMOVED - no auto-logout any more.
-// Close app -> reopen ANY time later -> back to where you left, stay logged in.
-// Only the Logout button signs you out.
-//
-// BUG THAT WAS FIXED:
-// _ResumeObserver only read RouteSettings.name. Most pushes use
-// MaterialPageRoute(builder: (_) => NurseDashboardScreen()) with NO name,
-// so name was null, observer saved nothing, and lcg_last_screen stayed 'home'.
-// StartupGate then saw lastScreen == 'home' FIRST and returned HomePage
-// before even checking if a nurse was logged in - so after 2 mins you got
-// Login instead of Nurse Dashboard.
-// FIX:
-// 1. Observer now also tries to infer the screen from the route string /
-//    arguments, so named + unnamed pushes both save.
-// 2. StartupGate NO LONGER returns HomePage just because lastScreen == 'home'.
-//    If a nurse/client is still logged in + approved, it
-//    returns their Dashboard (or their last sub-screen) even when the saved
-//    screen is 'home' / empty / missing. That covers the old installs where
-//    lcg_last_screen was never saved.
-// 3. lcg_last_active is kept for info only - it never logs you out now.
-// 4. LoveCareHomePage only saves 'home' when nobody is logged in, so it
-//    can no longer erase a saved dashboard.
+// ================= 1-HOUR RESUME RULE =================
+// Close app -> reopen within 1 hour -> back to where you left, continue.
+// Close app -> reopen after 1 hour -> signed out, must login again.
+// Where-you-left is saved automatically on EVERY navigation by _ResumeObserver below,
+// so My Bookings / Book Nurse / Settings / Chat / etc. all resume, not just the dashboard.
 class _ResumeObserver extends NavigatorObserver {
-  String _infer(Route? r) {
-    if (r == null) return '';
-    final n = (r.settings.name ?? '').trim();
-    if (n.isNotEmpty) return n;
-    final a = r.settings.arguments;
-    if (a is String && a.isNotEmpty) return a;
-    final s = r.toString().toLowerCase();
-    if (s.contains('nursedashboard')) return 'nurse_dashboard';
-    if (s.contains('clientdashboard')) return 'client_dashboard';
-    if (s.contains('mybookings')) return 'my_bookings';
-    if (s.contains('booknurse')) return 'book_nurse';
-    if (s.contains('myjoboffer')) return 'my_job_offer';
-    if (s.contains('nursesettings')) return 'nurse_settings';
-    if (s.contains('clientsettings')) return 'client_settings';
-    if (s.contains('chatroom')) return 'chat_room';
-    if (s.contains('nursegroupchat')) return 'nurse_group_chat';
-    if (s.contains('soundsettings')) return 'sound_settings';
-    if (s.contains('alertsettings')) return 'alert_settings';
-    if (s.contains('sos')) return 'sos';
-    return '';
-  }
   void _save(Route? r) {
-    final name = _infer(r);
-    if (name.isEmpty) return;
-    if (name.contains('ceo') || name.contains('lc-ceo')) return;
+    final name = r?.settings.name;
+    if (name == null || name.isEmpty) return;
     _saveResume(name);
   }
   @override void didPush(Route r, Route? p) { _save(r); super.didPush(r, p); }
@@ -475,6 +420,8 @@ Future<void> _touchResume() async {
 // ================= STARTUP GATE =================
 class StartupGate extends StatelessWidget {
   const StartupGate({super.key});
+  // Maps the saved lastScreen to the real screen. Returns null = fall back to dashboard.
+  // CEO screens are NEVER auto-resumed - they must pass the CEO password gate again.
   static Widget? _screenForLastScreen(String s, bool isNurse) {
     switch (s) {
       case 'my_bookings': return isNurse ? null : MyBookingsScreen();
@@ -493,108 +440,87 @@ class StartupGate extends StatelessWidget {
       default: return null;
     }
   }
-  // Cold launch: ALWAYS homepage. Never auto-jump to Login/Dashboard.
   Future<Widget> _decide() async {
-    return LoveCareHomePage();
-  }
-  // Called ONLY when the user taps CONTINUE on the homepage.
-  // Returns Dashboard / last screen for a logged-in + approved user,
-  // or null when there is nobody to resume (homepage stays).
-  static bool _isApproved(Map d) {
-    if (d['isApproved'] == true || d['approved'] == true || d['canLogin'] == true) return true;
-    final st = (d['status'] ?? d['approvalStatus'] ?? '').toString().toLowerCase().trim();
-    return st == 'approved';
-  }
-  static bool _isVerified(Map d, User? fresh) {
-    if (fresh?.emailVerified == true) return true;
-    if (d['emailVerified'] == true || d['verifiedByEmail'] == true) return true;
-    return false;
-  }
-  static Future<Widget?> resumeLoggedInUser() async {
     try {
       final user = FirebaseAuth.instance.currentUser;
-      if (user == null) return null;
       final prefs = await SharedPreferences.getInstance();
-      if (prefs.getBool('client_pending_verification') == true) return ClientRegistrationPage();
-      if (prefs.getBool('nurse_pending_verification') == true) return NurseRegistrationPage();
+      final lastActive = prefs.getInt('lcg_last_active') ?? 0;
+      final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
+      final minsSinceClose = lastActive == 0 ? 999999 : DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(lastActive)).inMinutes;
+      final normLast = lastScreen.replaceAll('/', '').replaceAll('-', '_').toLowerCase();
+      // AFTER 1 HOUR: signed out, must login again. Only if there WAS a session.
+      if (lastActive != 0 && minsSinceClose >= 60 && user != null) {
+        try { await FirebaseAuth.instance.signOut(); } catch (_) {}
+        try {
+          await prefs.remove('lcg_last_screen');
+          await prefs.remove('lcg_last_active');
+        } catch (_) {}
+        return AuthChoicePage();
+      }
+      if (lastActive == 0 || lastScreen == 'home') {
+        await _saveResume('home');
+        return LoveCareHomePage();
+      }
+      final clientPending = prefs.getBool('client_pending_verification') == true;
+      final nursePending = prefs.getBool('nurse_pending_verification') == true;
+      if (user == null) return LoveCareHomePage();
+      if (clientPending) return ClientRegistrationPage();
+      if (nursePending) return NurseRegistrationPage();
       try { await user.reload(); } catch (_) {}
       final fresh = FirebaseAuth.instance.currentUser ?? user;
       final uid = fresh.uid;
-      final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
-      final normLast = lastScreen.replaceAll('/', '').replaceAll('-', '_').toLowerCase();
+      final email = (fresh.email ?? '').toLowerCase();
       try {
         final cDoc = await FirebaseFirestore.instance.collection('clients').doc(uid).get();
         if (cDoc.exists) {
           final d = cDoc.data() ?? {};
-          if (_isVerified(d, fresh)) {
-            await prefs.setString('clientEmail', (fresh.email ?? '').toLowerCase());
+          if (fresh.emailVerified) {
+            if (d['isApproved'] != true) {
+              await FirebaseFirestore.instance.collection('clients').doc(uid).set({
+                'emailVerified': true, 'verifiedByEmail': true,
+                'isApproved': true, 'approved': true, 'status': 'approved',
+                'approvalStatus': 'approved', 'canLogin': true, 'isComplete': true, 'hasAll4': true,
+              }, SetOptions(merge: true));
+              try {
+                final now = DateTime.now().millisecondsSinceEpoch;
+                await FirebaseDatabase.instance.ref('clients/$uid').update({'emailVerified': true, 'isApproved': true, 'status': 'approved', 'canLogin': true, 'updatedAt': now});
+                await FirebaseDatabase.instance.ref('ceoRegistrationCenter/clients/$uid').update({'emailVerified': true, 'isApproved': true, 'status': 'approved', 'canLogin': true, 'updatedAt': now});
+              } catch (_) {}
+            }
+            await prefs.setString('clientEmail', email);
             await prefs.setString('lcg_client_uid', uid);
             await prefs.setString('clientUid', uid);
             await prefs.setBool('client_pending_verification', false);
             final resumeClient = _screenForLastScreen(normLast, false);
-            if (resumeClient != null) return resumeClient;
+            if (resumeClient != null) { await _saveResume(normLast); return resumeClient; }
+            await _saveResume('client_dashboard');
             return ClientDashboardScreen();
+          } else {
+            await _saveResume('client_login');
+            return ClientLoginPage();
           }
-          return null;
         }
       } catch (_) {}
       try {
         final nDoc = await FirebaseFirestore.instance.collection('nurses').doc(uid).get();
         final pDoc = await FirebaseFirestore.instance.collection('pending_nurses').doc(uid).get();
-        Map d = {};
-        if (nDoc.exists) d = nDoc.data() ?? {};
-        if (d.isEmpty && pDoc.exists) d = pDoc.data() ?? {};
-        // Fallback: approval may live only in RTDB nurses/<uid>.
-        if (d.isEmpty || !_isApproved(d)) {
-          try {
-            final r = await FirebaseDatabase.instance.ref('nurses/$uid').get();
-            if (r.exists && r.value is Map) d = {...d, ...Map<String, dynamic>.from(r.value as Map)};
-          } catch (_) {}
-        }
-        if (nDoc.exists || pDoc.exists || d.isNotEmpty) {
-          if (_isVerified(d, fresh) && _isApproved(d)) {
+        if (nDoc.exists || pDoc.exists) {
+          final d = nDoc.exists ? (nDoc.data() ?? {}) : (pDoc.data() ?? {});
+          if (fresh.emailVerified && d['isApproved'] == true) {
             final resumeNurse = _screenForLastScreen(normLast, true);
-            if (resumeNurse != null) return resumeNurse;
+            if (resumeNurse != null) { await _saveResume(normLast); return resumeNurse; }
+            await _saveResume('nurse_dashboard');
             return NurseDashboardScreen();
           }
-          return null;
+          await _saveResume('nurse_login');
+          return NurseLoginPage();
         }
       } catch (_) {}
-      return null;
+      if (fresh.emailVerified) { await _saveResume('client_login'); return ClientLoginPage(); }
+      return LoveCareHomePage();
     } catch (_) {
-      return null;
+      return LoveCareHomePage();
     }
-  }
-  // Light check for the homepage CONTINUE button: is there a logged-in
-  // + approved user to resume? Returns 'nurse' / 'client' / ''.
-  static Future<String> resumeRole() async {
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) return '';
-      final uid = user.uid;
-      try {
-        final cDoc = await FirebaseFirestore.instance.collection('clients').doc(uid).get();
-        if (cDoc.exists) {
-          final d = cDoc.data() ?? {};
-          if (_isVerified(d, user)) return 'client';
-        }
-      } catch (_) {}
-      try {
-        final nDoc = await FirebaseFirestore.instance.collection('nurses').doc(uid).get();
-        final pDoc = await FirebaseFirestore.instance.collection('pending_nurses').doc(uid).get();
-        Map d = {};
-        if (nDoc.exists) d = nDoc.data() ?? {};
-        if (d.isEmpty && pDoc.exists) d = pDoc.data() ?? {};
-        if (d.isEmpty || !_isApproved(d)) {
-          try {
-            final r = await FirebaseDatabase.instance.ref('nurses/$uid').get();
-            if (r.exists && r.value is Map) d = {...d, ...Map<String, dynamic>.from(r.value as Map)};
-          } catch (_) {}
-        }
-        if ((nDoc.exists || pDoc.exists || d.isNotEmpty) && _isVerified(d, user) && _isApproved(d)) return 'nurse';
-      } catch (_) {}
-    } catch (_) {}
-    return '';
   }
   @override
   Widget build(BuildContext context) {
@@ -717,8 +643,6 @@ class LoveCareHomePage extends StatefulWidget {
   State<LoveCareHomePage> createState() => _LoveCareHomePageState();
 }
 class _LoveCareHomePageState extends State<LoveCareHomePage> {
-  String _resumeRole = '';
-  bool _checkingResume = true;
   int _secretTaps = 0;
   DateTime _lastTap = DateTime.now();
   void _handleSecretTap() {
@@ -734,12 +658,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
   @override
   void initState() {
     super.initState();
-    if (FirebaseAuth.instance.currentUser == null) _saveResume('home');
-    // Homepage-first: check quietly if a logged-in + approved user
-    // exists, so we can offer CONTINUE. Never auto-jump, never sign out.
-    StartupGate.resumeRole().then((r) {
-      if (mounted) setState(() { _resumeRole = r; _checkingResume = false; });
-    });
+    _saveResume('home');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (Uri.base.queryParameters['ceo'] == 'true') {
         Navigator.pushNamed(context, '/lc-ceo-9x7k2q-2026');
@@ -807,13 +726,6 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
                     const SizedBox(height: 8),
                     const SizedBox(height: 20),
                     const SizedBox(height: 24),
-                    if (!_checkingResume && _resumeRole.isNotEmpty)
-                      SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () async {
-                        final dest = await StartupGate.resumeLoggedInUser();
-                        if (!mounted) return;
-                        if (dest != null) Navigator.push(context, MaterialPageRoute(builder: (_) => dest));
-                      }, style: ElevatedButton.styleFrom(backgroundColor: Colors.amber, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: Text(_resumeRole == 'nurse' ? 'CONTINUE AS NURSE - GO TO DASHBOARD' : 'CONTINUE AS CLIENT - GO TO DASHBOARD', textAlign: TextAlign.center, style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 15)))),
-                    if (!_checkingResume && _resumeRole.isNotEmpty) const SizedBox(height: 12),
                     SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/auth-choice'), style: ElevatedButton.styleFrom(backgroundColor: Colors.white, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: const Text('GET STARTED ', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold, fontSize: 16)))),
                     const SizedBox(height: 12),
                     SizedBox(width: double.infinity, child: OutlinedButton(onPressed: _showAboutPopup, style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.white), padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: const Text('How It Works ', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
