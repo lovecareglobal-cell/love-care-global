@@ -652,6 +652,36 @@ async function sendOtpCore(request) {
     const wait = Math.ceil((30 * 1000 - (now - Number(prev.lastSentAt || 0))) / 1000);
     return { ok: false, reason: 'wait', retryIn: wait, message: 'Wait ' + wait + 's before resending' };
   }
+  // ---- GHANA (+233): Use Arkesel MANAGED OTP - Arkesel makes + sends + stores the code ----
+  // POST /api/otp/generate { phone_number: digits only NO +, sender_id, message with %otp_code% }
+  // Success = { code: "1000" }. This is more reliable than our own code + plain SMS.
+  if (phone.startsWith('+233')) {
+    const S = getSmsSecrets();
+    if (!S.arkeselKey) return { ok: false, reason: 'sms_failed', message: 'ARKESEL_API_KEY secret not set.' };
+    const digits = phone.replace(/\D/g, '');
+    try {
+      const res = await fetch('https://sms.arkesel.com/api/otp/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'api-key': S.arkeselKey },
+        body: JSON.stringify({
+          phone_number: digits,
+          sender_id: S.arkeselSender,
+          message: 'Love Care Global: Your code is %otp_code%. Do not share. Valid for 5 minutes.',
+          expiry: 5, length: 6, medium: 'sms', type: 'numeric',
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      console.log('Arkesel OTP generate to', digits, 'http', res.status, JSON.stringify(j).slice(0, 400));
+      await ref.set({ phone, lastSentAt: now, createdAt: now, via: 'arkesel_otp' }).catch(()=>{});
+      if (String(j.code || '') === '1000') return { ok: true, phone, expiresIn: 300, message: 'OTP sent' };
+      if (['1007','1008'].includes(String(j.code || ''))) return { ok: false, reason: 'sms_failed', message: 'Arkesel balance low. Top up, then Resend.' };
+      return { ok: false, reason: 'sms_failed', message: 'Arkesel OTP failed: ' + (j.message || ('code ' + j.code)) + '. Tap Resend.' };
+    } catch (e) {
+      console.error('Arkesel OTP generate failed', e);
+      return { ok: false, reason: 'sms_failed', message: 'Arkesel OTP failed. Check connection, then Resend.' };
+    }
+  }
+  // ---- REST OF WORLD: keep our own code + Twilio SMS (same as before) ----
   const code = String(Math.floor(100000 + Math.random() * 900000));
   const expiresAt = now + 5 * 60 * 1000;
   await ref.set({ phone, code, expiresAt, attempts: 0, lastSentAt: now, createdAt: now });
@@ -669,6 +699,30 @@ async function verifyOtpCore(request) {
   const phone = normPhone(data.phone || data.phoneNumber || data.to || '');
   const code = String(data.code || data.otp || '').trim();
   if (!phone || !code) throw new HttpsError('invalid-argument', 'phone and code are required');
+  // ---- GHANA: Ask Arkesel if code is correct. Success = { code: "1100" } ----
+  if (phone.startsWith('+233')) {
+    const S = getSmsSecrets();
+    if (!S.arkeselKey) return { ok: false, reason: 'sms_failed', message: 'ARKESEL_API_KEY secret not set.' };
+    const digits = phone.replace(/\D/g, '');
+    try {
+      const res = await fetch('https://sms.arkesel.com/api/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'api-key': S.arkeselKey },
+        body: JSON.stringify({ phone_number: digits, code }),
+      });
+      const j = await res.json().catch(() => ({}));
+      console.log('Arkesel OTP verify for', digits, 'http', res.status, JSON.stringify(j).slice(0, 300));
+      if (String(j.code || '') === '1100') {
+        await admin.database().ref('phoneOtps/' + otpKey(phone)).remove().catch(()=>{});
+        return { ok: true, phone, message: 'Verified' };
+      }
+      return { ok: false, reason: 'wrong', message: 'Wrong or expired code. Try again or tap Resend.' };
+    } catch (e) {
+      console.error('Arkesel OTP verify failed', e);
+      return { ok: false, reason: 'wrong', message: 'Verify failed. Try again.' };
+    }
+  }
+  // ---- REST OF WORLD: check our own stored code ----
   const db = admin.database();
   const key = otpKey(phone);
   const ref = db.ref('phoneOtps/' + key);
