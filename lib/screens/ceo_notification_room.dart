@@ -705,7 +705,7 @@ class _CEONotificationRoomScreenState extends State<CEONotificationRoomScreen> {
     );
   }
 
-  Widget _card(Map n) {
+  Widget _notifCard(Map n) {
     final isUnread = n['read'] != true;
     final stage = _stageOf(n);
     final ms = _asMillis(n['createdAt']);
@@ -806,7 +806,7 @@ class _CEONotificationRoomScreenState extends State<CEONotificationRoomScreen> {
               final items = groups[label]!;
               return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(label, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white70))),
-                ...items.map(_card).toList(),
+                ...items.map(_notifCard).toList(),
               ]);
             }),
         ),
