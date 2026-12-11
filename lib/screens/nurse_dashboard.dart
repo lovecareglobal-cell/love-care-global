@@ -85,7 +85,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   void initState() {
     super.initState();
     _init();
-    _tickTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+    _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
     });
   }
@@ -159,24 +159,49 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     SoundService.playCustomSound('booking-step-$step');
   }
 
-  // ===== PERIOD / LOCK / HISTORY - FIX 10/12 =====
-  // Period end = explicit end field if present, else start + days.
+  // ===== PERIOD / LOCK / HISTORY - BOTH-CONFIRM START =====
+  // COUNTDOWN STARTS ONLY WHEN BOTH CONFIRM WORK STARTED.
+  // Nurse taps Start Work -> nurseStartedWorkAt only, timer NOT started.
+  // Client taps Confirm Work Started -> workStartConfirmedAt set, timer starts
+  // from that moment. Auto Start Work after 2 mins does the same: it only
+  // marks the nurse side, it never starts the timer alone.
+  int _nurseStartedAt(Map o) => _num(o['nurseStartedWorkAt'] ?? o['workStartedAt'] ?? o['startWorkAt'] ?? o['startAt'] ?? 0).toInt();
+  int _clientStartedAt(Map o) => _num(o['clientConfirmedWorkStartAt'] ?? o['clientConfirmedStartAt'] ?? o['clientStartedWorkAt'] ?? 0).toInt();
+  bool _isWorkStartConfirmed(Map o) => _workStartConfirmedAt(o) > 0;
+  int _workStartConfirmedAt(Map o) {
+    final explicit = _num(o['workStartConfirmedAt'] ?? 0).toInt();
+    if (explicit > 0) return explicit;
+    final n = _nurseStartedAt(o);
+    final c = _clientStartedAt(o);
+    if (n > 0 && c > 0) return n > c ? n : c;
+    // Legacy: booking already past Work Done / Client OK / Cash - its timer
+    // already ran under the old nurse-only rule. Do not stall finished work.
+    if (['work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_normStatus(o))) return n > 0 ? n : 0;
+    return 0;
+  }
+  String _workStartWaitingText(Map o) {
+    final n = _nurseStartedAt(o);
+    if (n <= 0) return 'Work not started yet - period not reached';
+    return 'Nurse says work started - Waiting for client to confirm - Timer not started yet';
+  }
+  // Period end = explicit end field if present AND both confirmed,
+  // else confirmed-start + hours/days. Returns 0 until both confirm.
   int _periodEndMs(Map o) {
+    final confirmed = _workStartConfirmedAt(o);
+    if (confirmed <= 0) return 0;
     for (final k in ['expectedEndAt', 'endAt', 'endTimeMs', 'timerEndAt', 'expectedEnd', 'periodEndAt']) {
       final v = _num(o[k]).toInt();
-      if (v > 0) return v;
+      if (v > 0 && v > confirmed) return v;
     }
-    final start = _num(o['workStartedAt'] ?? o['startWorkAt'] ?? o['startAt'] ?? o['acceptedAt'] ?? o['createdAt'] ?? 0).toInt();
-    if (start <= 0) return 0;
     final hrs = _num(o['totalHours'] ?? o['durationHours'] ?? 0);
-    if (hrs > 0) return start + (hrs.toDouble() * 60 * 60 * 1000).toInt();
+    if (hrs > 0) return confirmed + (hrs.toDouble() * 60 * 60 * 1000).toInt();
     final days = _num(o['days'] ?? o['durationDays'] ?? o['duration'] ?? 1);
-    if (days > 0) return start + (days.toDouble() * 24 * 60 * 60 * 1000).toInt();
+    if (days > 0) return confirmed + (days.toDouble() * 24 * 60 * 60 * 1000).toInt();
     return 0;
   }
   String _periodRemainingText(Map o) {
     final end = _periodEndMs(o);
-    if (end <= 0) return 'Work not started yet - period not reached';
+    if (end <= 0) return _workStartWaitingText(o);
     final diff = end - DateTime.now().millisecondsSinceEpoch;
     if (diff <= 0) return 'Time reached - Work Done now open';
     final days = diff ~/ (24 * 60 * 60 * 1000);
@@ -185,6 +210,28 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (days > 0) return '$days days $hours hrs left';
     if (hours > 0) return '$hours hrs $mins mins left';
     return '$mins mins left';
+  }
+  String _two(int v) => v.toString().padLeft(2, '0');
+  // LIVE countdown for the active booking id - same period end as
+  // _periodRemainingText / _periodDone, but ticking every second.
+  // Format: 2 days 03:14:22 left / 03:14:22 left / 14:22 left.
+  // Shown on EVERY active card from Accepted onward, not only after Start Work.
+  String _periodCountdownText(Map o) {
+    final end = _periodEndMs(o);
+    if (end <= 0) return _workStartWaitingText(o);
+    final diff = end - DateTime.now().millisecondsSinceEpoch;
+    if (diff <= 0) return 'TIME REACHED - Work Done now open';
+    final days = diff ~/ (24 * 60 * 60 * 1000);
+    final hours = (diff % (24 * 60 * 60 * 1000)) ~/ (60 * 60 * 1000);
+    final mins = (diff % (60 * 60 * 1000)) ~/ (60 * 1000);
+    final secs = (diff % (60 * 1000)) ~/ 1000;
+    final hms = '${_two(hours)}:${_two(mins)}:${_two(secs)}';
+    if (days > 0) return '$days days $hms left';
+    return '$hms left';
+  }
+  bool _showsCountdown(Map o) {
+    if (_isHistory(o)) return false;
+    return ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(_normStatus(o));
   }
   // HARD RULE 10/12: Work Done + Client OK + Cash + Rated can ONLY complete
   // AFTER the booking period is reached. One gate for all three.
@@ -614,7 +661,22 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       update['arrivedAt'] = now;
       _arrivedAtTime = DateTime.now();
     }
-    if (status == 'in_progress') update['workStartedAt'] = now;
+    if (status == 'in_progress') {
+      // Nurse confirms work started - timer still waits for client.
+      // Keep the first nurse timestamp, never overwrite it on re-tap.
+      final prevNurse = _num(o['nurseStartedWorkAt'] ?? o['workStartedAt'] ?? o['startWorkAt'] ?? 0).toInt();
+      final nurseAt = prevNurse > 0 ? prevNurse : now;
+      update['nurseStartedWork'] = true;
+      update['nurseStartedWorkAt'] = nurseAt;
+      update['workStartedAt'] = nurseAt;
+      update['startWorkAt'] = nurseAt;
+      // If client already confirmed first (out of order), both are now in.
+      final clientAt = _num(o['clientConfirmedWorkStartAt'] ?? o['clientConfirmedStartAt'] ?? o['clientStartedWorkAt'] ?? 0).toInt();
+      if (clientAt > 0) {
+        update['workStartConfirmedByBoth'] = true;
+        update['workStartConfirmedAt'] = nurseAt > clientAt ? nurseAt : clientAt;
+      }
+    }
     if (status == 'work_done_by_nurse') update['workDoneAt'] = now;
     if (status == 'client_confirmed_finished') update['clientConfirmedAt'] = now;
     if (status == 'cash_confirmed') update['cashConfirmedAt'] = now;
@@ -672,7 +734,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   }
 
   String _fmtTimer(Map o) {
-    final start = _num(o['workStartedAt'] ?? o['arrivedAt'] ?? 0).toInt();
+    final start = _workStartConfirmedAt(o);
     if (start == 0) return '00:00:00';
     final secs = ((DateTime.now().millisecondsSinceEpoch - start) / 1000).toInt();
     final h = secs ~/ 3600;
@@ -839,6 +901,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                             Text('Client: $client • ${_money(o['amount'] ?? o['price'])}', style: const TextStyle(color: Colors.white)),
                                             Text('Date: ${_date(o['createdAt'])}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                                             if (o['address'] != null) Text('Address: ${o['address']}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                                            if (_showsCountdown(o)) Padding(padding: const EdgeInsets.only(top: 6), child: Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.black.withOpacity(0.35), borderRadius: BorderRadius.circular(10)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_periodDone(o) ? 'TIME REACHED - Work Done now open - Nurse still LOCKED until cash' : 'TIME LEFT: ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold, fontSize: 15)), if (_periodEndMs(o) > 0) Padding(padding: const EdgeInsets.only(top: 2), child: Text('Period ends: ${_date(_periodEndMs(o))} - Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.white70, fontSize: 11)))]))),
                                             const SizedBox(height: 10),
                                             Row(children: List.generate(6, (idx) {
                                               final done = idx <= step;
@@ -854,7 +917,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                                 children: [
                                                   const Text('System monitoring ON - Arrived go mark green', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
                                                   Text('Proximity: $_lastProximityStage • System marked Arrived automatically if you dey patient location', style: const TextStyle(color: Colors.white70, fontSize: 11)),
-                                                  if (s == 'in_progress' || s == 'arrived' || s == 'close') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Work Done now open • Nurse still LOCKED until cash' : 'WORKING - ${_periodRemainingText(o)} • Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                  if (s == 'accepted' || s == 'on_the_way' || s == 'arrived') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Work Done now open • Nurse still LOCKED until cash' : 'TIME LEFT: ${_periodCountdownText(o)} • Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                  if (s == 'in_progress' || s == 'arrived' || s == 'close') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Work Done now open • Nurse still LOCKED until cash' : 'WORKING - ${_periodCountdownText(o)} • Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
                                                   if (s == 'work_done_by_nurse' || s == 'client_confirmed_finished') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Next step now open' : 'Period not reached - ${_periodRemainingText(o)} • Next step LOCKED', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
                                                 ],
                                               ),
@@ -868,9 +932,9 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                                 if (s == 'accepted') ElevatedButton(onPressed: () => _updateStatus(o, 'on_the_way'), child: const Text('On The Way')),
                                                 if (s == 'on_the_way') ElevatedButton(onPressed: () => _updateStatus(o, 'arrived'), child: const Text('Arrived')),
                                                 if (s == 'arrived') ElevatedButton(onPressed: () => _updateStatus(o, 'in_progress'), child: const Text('Start Work')),
-                                                if (s == 'in_progress' || s == 'close') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'work_done_by_nurse') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Work Done' : 'Work Done LOCKED - ${_periodRemainingText(o)}', style: const TextStyle(color: Colors.white))),
-                                                if (s == 'work_done_by_nurse') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'client_confirmed_finished') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.blue : Colors.grey), child: Text(_canFinishSteps(o) ? 'Client OK' : 'Client OK LOCKED - ${_periodRemainingText(o)}', style: const TextStyle(color: Colors.white))),
-                                                if (s == 'client_confirmed_finished') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'cash_confirmed') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Cash + Rated' : 'Cash LOCKED - ${_periodRemainingText(o)}', style: const TextStyle(color: Colors.white))),
+                                                if (s == 'in_progress' || s == 'close') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'work_done_by_nurse') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Work Done' : 'Work Done LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
+                                                if (s == 'work_done_by_nurse') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'client_confirmed_finished') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.blue : Colors.grey), child: Text(_canFinishSteps(o) ? 'Client OK' : 'Client OK LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
+                                                if (s == 'client_confirmed_finished') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'cash_confirmed') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Cash + Rated' : 'Cash LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
                                                 ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
                                                 OutlinedButton(onPressed: () async { await SoundService.playCustomSound('test'); }, style: OutlinedButton.styleFrom(foregroundColor: Colors.white), child: const Text('Test Sound')),
                                                 if (_isHistory(o)) OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(o), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))),
