@@ -255,7 +255,10 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
         setState(() { _otpSending = false; _waitingOtp = true; _otpStatus = 'SMS OTP sent to $_fullPhone. Enter 6-digit code.'; });
         _startResendCountdown();
       } else if (d['reason'] == 'wait') {
-        if (mounted) setState(() { _otpSending = false; _otpStatus = 'Wait ${d['retryIn'] ?? 30}s before resending.'; });
+        // FIX: OTP was already sent on first tap - open OTP screen so user can enter it.
+        // Before, it stayed on registration form with no message, looked like spin-and-cut.
+        if (mounted) setState(() { _otpSending = false; _waitingOtp = true; _otpStatus = 'OTP already sent to $_fullPhone. Enter it. Wait ${d['retryIn'] ?? 30}s before resending.'; });
+        _startResendCountdown();
       } else {
         if (mounted) setState(() { _otpSending = false; _otpStatus = (d['message'] ?? 'SMS failed. Check Arkesel balance, then tap Resend.').toString(); });
       }
@@ -545,6 +548,7 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
           ListTile(leading: const Icon(Icons.photo), title: Text(_photo == null ? 'Upload Photo (optional)' : 'Photo Selected: ${_photo!.name}'), trailing: ElevatedButton(onPressed: _pickPhoto, child: const Text('Pick Photo'))),
           const SizedBox(height: 20),
           _loading ? const CircularProgressIndicator() : ElevatedButton(onPressed: _register, child: const Text('REGISTER - SEND SMS OTP')),
+          if (_otpStatus.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_otpStatus, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFC2185B), fontWeight: FontWeight.bold))),
           const SizedBox(height: 8),
           const Text('After SMS OTP, login with Phone Number + Password. No CEO approval needed.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 12)),
         ]),
