@@ -123,6 +123,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       selectedNurseId = widget.extendNurseId;
       selectedNurseName = widget.extendNurseName ?? '';
     }
+    _clientNameCtrl.addListener(_syncPatientFromClient);
+    _clientPhoneCtrl.addListener(_syncPatientFromClient);
+    _clientLocCtrl.addListener(_syncPatientFromClient);
     _loadClient();
     _loadRates();
     _loadNurses();
@@ -139,6 +142,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     _ratesSub2?.cancel();
     _ratesSub3?.cancel();
     _workTimer?.cancel();
+    _clientNameCtrl.removeListener(_syncPatientFromClient);
+    _clientPhoneCtrl.removeListener(_syncPatientFromClient);
+    _clientLocCtrl.removeListener(_syncPatientFromClient);
     _clientNameCtrl.dispose();
     _clientPhoneCtrl.dispose();
     _clientEmailCtrl.dispose();
@@ -252,6 +258,17 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     }
   }
 
+  void _syncPatientFromClient() {
+    if (!sameLocation) return;
+    var changed = false;
+    if (_patientNameCtrl.text != _clientNameCtrl.text) { _patientNameCtrl.text = _clientNameCtrl.text; changed = true; }
+    if (_patientPhoneCtrl.text != _clientPhoneCtrl.text) { _patientPhoneCtrl.text = _clientPhoneCtrl.text; changed = true; }
+    if (_patientLocCtrl.text != _clientLocCtrl.text) { _patientLocCtrl.text = _clientLocCtrl.text; changed = true; }
+    if (patientRelationship != 'Self') { patientRelationship = 'Self'; changed = true; }
+    if (clientLat != null && (patientLat != clientLat || patientLng != clientLng)) { patientLat = clientLat; patientLng = clientLng; changed = true; }
+    if (changed && mounted) setState(() {});
+  }
+
   Future<void> _loadClient() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -263,6 +280,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       _use24Hour = prefs.getBool('timeFormat24') ?? false;
       _patientNameCtrl.text = _clientNameCtrl.text;
       _patientPhoneCtrl.text = _clientPhoneCtrl.text;
+      _patientLocCtrl.text = _clientLocCtrl.text;
+      patientRelationship = 'Self';
       final pre = widget.extendPrefill;
       if (pre != null) {
         String s(dynamic v) => (v ?? '').toString();
@@ -360,13 +379,24 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       }
       final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 10));
       if (_disposed || !mounted) return;
+      try {
+        final marks = await placemarkFromCoordinates(pos.latitude, pos.longitude);
+        if (marks.isNotEmpty) {
+          final m = marks.first;
+          final addr = [m.street, m.locality, m.administrativeArea, m.country].where((e) => (e ?? '').trim().isNotEmpty).join(', ');
+          if (addr.isNotEmpty && _clientLocCtrl.text.trim().isEmpty) _clientLocCtrl.text = addr;
+        }
+      } catch (_) {}
+      if (_clientLocCtrl.text.trim().isEmpty) _clientLocCtrl.text = '${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}';
       setState(() {
         clientLat = pos.latitude;
         clientLng = pos.longitude;
-        // If patient = client, patient GPS = client GPS
         if (sameLocation) {
           patientLat = pos.latitude;
           patientLng = pos.longitude;
+          _patientLocCtrl.text = _clientLocCtrl.text;
+          _patientNameCtrl.text = _clientNameCtrl.text;
+          _patientPhoneCtrl.text = _clientPhoneCtrl.text;
         }
       });
       _loadNurses();
@@ -377,10 +407,13 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   void _onSameLocationChanged(bool v) {
     setState(() {
       sameLocation = v;
-      if (v && clientLat != null) {
+      if (v) {
         patientLat = clientLat;
         patientLng = clientLng;
         _patientLocCtrl.text = _clientLocCtrl.text;
+        _patientNameCtrl.text = _clientNameCtrl.text;
+        _patientPhoneCtrl.text = _clientPhoneCtrl.text;
+        patientRelationship = 'Self';
       } else if (!v) {
         // Booking for someone else - clear patient GPS, user go type location text
         // patientLat / patientLng go be set by _geocodePatientLocation() before payment
@@ -394,11 +427,11 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   // ===== GEOCODING - Patient text -> lat/lng for map =====
   Future<void> _geocodePatientLocation() async {
     if (sameLocation) {
-      // Patient = Client, use client GPS
-      if (clientLat != null) {
-        patientLat = clientLat;
-        patientLng = clientLng;
-      }
+      if (clientLat != null) { patientLat = clientLat; patientLng = clientLng; }
+      _patientNameCtrl.text = _clientNameCtrl.text;
+      _patientPhoneCtrl.text = _clientPhoneCtrl.text;
+      _patientLocCtrl.text = _clientLocCtrl.text;
+      patientRelationship = 'Self';
       return;
     }
     // Booking for someone else - convert typed text to lat/lng
@@ -782,8 +815,10 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
 
   // ===== REAL PAYSTACK INLINE - WEBVIEW - NO flutter_paystack package =====
   Future<void> _payWithPaystack() async {
+    _syncPatientFromClient();
     // FIRST: resolve patient location - if booking for someone else, geocode typed text
     await _geocodePatientLocation();
+    _syncPatientFromClient();
     if (selectedNurseId == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Select a nurse first')));
       return;
@@ -1086,11 +1121,11 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           TextField(controller: _clientLocCtrl, decoration: const InputDecoration(labelText: 'Client Location Text (optional)', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 16),
           _sectionTitle('PATIENT - Booking for someone? Type patient location'),
-          TextField(controller: _patientNameCtrl, decoration: const InputDecoration(labelText: 'Patient Name', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
+          TextField(controller: _patientNameCtrl, readOnly: sameLocation, decoration: InputDecoration(labelText: sameLocation ? 'Patient Name (Same as Client)' : 'Patient Name', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 8),
-          TextField(controller: _patientPhoneCtrl, decoration: const InputDecoration(labelText: 'Patient Phone', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
+          TextField(controller: _patientPhoneCtrl, readOnly: sameLocation, decoration: InputDecoration(labelText: sameLocation ? 'Patient Phone (Same as Client)' : 'Patient Phone', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 8),
-          TextField(controller: _patientLocCtrl, decoration: InputDecoration(labelText: sameLocation ? 'PATIENT LOCATION (Same as Client)' : 'PATIENT LOCATION TEXT - e.g. Madina, Accra', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), onChanged: (_) { if (!sameLocation) { /* geocoded on Pay */ } }),
+          TextField(controller: _patientLocCtrl, readOnly: sameLocation, decoration: InputDecoration(labelText: sameLocation ? 'PATIENT LOCATION (Same as Client)' : 'PATIENT LOCATION TEXT - e.g. Madina, Accra', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), onChanged: (_) { if (!sameLocation) { /* geocoded on Pay */ } }),
           const SizedBox(height: 8),
           SwitchListTile(title: const Text('Same location as Client', style: TextStyle(color: Colors.white)), subtitle: Text(sameLocation ? 'Patient = Client (auto GPS)' : 'Booking for someone else - Type patient address above, map go use patient location', style: const TextStyle(color: Colors.white70)), value: sameLocation, onChanged: _onSameLocationChanged),
           if (!sameLocation)
