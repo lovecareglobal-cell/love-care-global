@@ -19,37 +19,9 @@
 //   ceoRegistrationCenter/clients/{uid} -> "New Client: <name> - Pending verification / Verified"
 // Who gets it:
 //   Topic 'ceo' - CEO phone subscribes in main.dart
-const { onValueCreated, onValueWritten } = require('firebase-functions/v2/database');
-const { onSchedule } = require('firebase-functions/v2/scheduler');
+const { onValueCreated } = require('firebase-functions/v2/database');
 const admin = require('firebase-admin');
 admin.initializeApp();
-// ========== SECRETS - from Secret Manager, NEVER hardcode ==========
-// You created these 5 in Secret Manager (Google Cloud):
-//   ARKESEL_API_KEY, ARKESEL_SENDER_ID, TWILIO_SID, TWILIO_TOKEN, TWILIO_NUMBER
-// If a secret is missing, SMS is skipped and the log says which one is missing.
-// Legacy names (ARKESEL_SENDER, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER)
-// are still checked as fallback via process.env, so old deploys keep working.
-const { defineSecret } = require('firebase-functions/params');
-const arkeselKeySecret = defineSecret('ARKESEL_API_KEY');
-const arkeselSenderSecret = defineSecret('ARKESEL_SENDER_ID');
-const twilioSidSecret = defineSecret('TWILIO_SID');
-const twilioTokenSecret = defineSecret('TWILIO_TOKEN');
-const twilioNumberSecret = defineSecret('TWILIO_NUMBER');
-const ALL_SMS_SECRETS = [arkeselKeySecret, arkeselSenderSecret, twilioSidSecret, twilioTokenSecret, twilioNumberSecret];
-function secretValue(sec, ...envNames) {
-  try { const v = sec && sec.value ? sec.value() : ''; if (v) return v; } catch (_) {}
-  for (const n of envNames) { if (process.env[n]) return process.env[n]; }
-  return '';
-}
-function getSmsSecrets() {
-  return {
-    arkeselKey: secretValue(arkeselKeySecret, 'ARKESEL_API_KEY'),
-    arkeselSender: secretValue(arkeselSenderSecret, 'ARKESEL_SENDER_ID', 'ARKESEL_SENDER') || 'Lovecare',
-    twilioSid: secretValue(twilioSidSecret, 'TWILIO_SID', 'TWILIO_ACCOUNT_SID'),
-    twilioToken: secretValue(twilioTokenSecret, 'TWILIO_TOKEN', 'TWILIO_AUTH_TOKEN'),
-    twilioFrom: secretValue(twilioNumberSecret, 'TWILIO_NUMBER', 'TWILIO_FROM_NUMBER'),
-  };
-}
 
 async function sendToCeo(title, body, type) {
   const message = {
@@ -108,136 +80,6 @@ exports.onNewClient = onValueCreated(
 //       missing lastChangedBy (old bookings) -> pending/new -> nurse, anything else -> client
 const STEP = { pending: 0, accepted: 1, on_the_way: 2, arrived: 2, in_progress: 3, work_done_by_nurse: 3, client_confirmed_finished: 4, cash_confirmed: 5, cash_received_by_nurse: 5, completed: 5, rejected_by_nurse: 1, cancelled: 1, cancelled_by_client: 1 };
 
-// ========== SMS - ONLY 4 SMS, NOTHING ELSE ==========
-// 1. Pending -> NURSE only
-// 2. Journey (on_the_way) -> CLIENT only
-// 3. Arrival (arrived) -> CLIENT only
-// 4. Timer complete (expectedEndAt reached) -> CLIENT only, with full period + booking id
-// NO SMS for accepted, cash, rate, rejected, cancelled.
-// Worldwide: +233 -> Arkesel (cheap Ghana), everything else -> Twilio (global).
-// Env / Secrets (Firebase Secret Manager or functions config, NEVER hardcode):
-//   ARKESEL_API_KEY, ARKESEL_SENDER_ID (= Lovecare), TWILIO_SID, TWILIO_TOKEN, TWILIO_NUMBER
-//   Legacy fallbacks also checked: ARKESEL_SENDER, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER
-// Deploy secrets: firebase functions:secrets:set ARKESEL_API_KEY  (same for others)
-// Each SMS is sent once per booking per stage. Flag is saved on bookings/{id}:
-//   smsPendingSent, smsJourneySent, smsArrivedSent, smsWorkDoneSent
-function normPhone(raw) {
-  if (!raw) return '';
-  let p = String(raw).trim().replace(/[\s\-()]/g, '');
-  if (!p) return '';
-  if (p.startsWith('+')) return p;
-  if (p.startsWith('00')) return '+' + p.slice(2);
-  if (p.startsWith('233')) return '+' + p;
-  if (p.startsWith('0') && p.length >= 10) return '+233' + p.slice(1);
-  if (/^\d{10}$/.test(p)) return '+233' + p;
-  if (/^\d{9}$/.test(p)) return '+233' + p;
-  return '+' + p;
-}
-function fmtTime(ms) {
-  if (!ms) return '';
-  const d = new Date(Number(ms));
-  if (isNaN(d.getTime())) return '';
-  let h = d.getHours(); const m = d.getMinutes();
-  const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12; if (h === 0) h = 12;
-  return h + ':' + String(m).padStart(2, '0') + ' ' + ap;
-}
-function bookingPeriod(b) {
-  const startMs = Number(b.startWorkAt || b.workStartedAt || b.startAt || b.acceptedAt || b.createdAt || 0) || 0;
-  let endMs = Number(b.expectedEndAt || b.endAt || b.endTimeMs || b.timerEndAt || 0) || 0;
-  const days = Number(b.days || b.durationDays || 1) || 1;
-  if (!endMs && startMs) endMs = startMs + days * 24 * 60 * 60 * 1000;
-  if (!startMs || !endMs) return '';
-  const durMs = Math.max(0, endMs - startMs);
-  const durDays = Math.round(durMs / (24 * 60 * 60 * 1000));
-  const durHrs = Math.round(durMs / (60 * 60 * 1000));
-  let dur = '';
-  if (durDays >= 1 && durMs % (24 * 60 * 60 * 1000) === 0) dur = durDays + (durDays === 1 ? ' day' : ' days');
-  else if (durHrs >= 1) dur = durHrs + (durHrs === 1 ? ' hour' : ' hours');
-  else dur = Math.max(1, Math.round(durMs / (60 * 1000))) + ' mins';
-  const s = fmtTime(startMs); const e = fmtTime(endMs);
-  if (s && e) return s + ' - ' + e + ', ' + dur;
-  return dur;
-}
-function endMsOf(b) {
-  const startMs = Number(b.startWorkAt || b.workStartedAt || b.startAt || b.acceptedAt || b.createdAt || 0) || 0;
-  let endMs = Number(b.expectedEndAt || b.endAt || b.endTimeMs || b.timerEndAt || 0) || 0;
-  const days = Number(b.days || b.durationDays || 1) || 1;
-  if (!endMs && startMs) endMs = startMs + days * 24 * 60 * 60 * 1000;
-  return endMs;
-}
-async function phoneFor(b, who) {
-  const keys = who === 'nurse'
-    ? ['nursePhone', 'nursePhoneNumber', 'nurseMobile', 'nursePhoneE164']
-    : ['clientPhone', 'clientPhoneNumber', 'clientMobile', 'clientPhoneE164', 'phone'];
-  for (const k of keys) { const v = normPhone(b[k]); if (v) return v; }
-  const uid = who === 'nurse' ? (b.nurseId || b.nurseUid) : (b.clientId || b.clientUid || b.userId);
-  if (!uid) return '';
-  const db = admin.database();
-  const bases = who === 'nurse' ? ['nurses/' + uid, 'users/' + uid] : ['clients/' + uid, 'users/' + uid];
-  for (const p of bases) {
-    try {
-      const snap = await db.ref(p).get();
-      if (snap.exists()) {
-        const v = snap.val() || {};
-        const ph = normPhone(v.phone || v.phoneNumber || v.phoneE164 || v.mobile);
-        if (ph) return ph;
-      }
-    } catch (_) {}
-  }
-  try {
-    const u = await admin.auth().getUser(String(uid));
-    if (u.phoneNumber) return normPhone(u.phoneNumber);
-  } catch (_) {}
-  return '';
-}
-function smsOptedOut(b, who) {
-  if (b.smsOptIn === false) return true;
-  if (who === 'nurse' && (b.nurseSmsOptIn === false || b.nurseSmsEnabled === false)) return true;
-  if (who === 'client' && (b.clientSmsOptIn === false || b.clientSmsEnabled === false)) return true;
-  if (b.smsStopped === true) return true;
-  return false;
-}
-async function sendSmsWorldwide(phone, text) {
-  const to = normPhone(phone);
-  if (!to || !text) return false;
-  const S = getSmsSecrets();
-  try {
-    if (to.startsWith('+233')) {
-      if (!S.arkeselKey) { console.log('SMS skipped: ARKESEL_API_KEY secret not set, would send to', to, text); return false; }
-      const res = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'api-key': S.arkeselKey },
-        body: JSON.stringify({ sender: S.arkeselSender, message: text, recipients: [to] }),
-      });
-      const j = await res.json().catch(() => ({}));
-      console.log('Arkesel SMS to', to, 'sender', S.arkeselSender, 'status', res.status, JSON.stringify(j).slice(0, 400));
-      return res.ok;
-    }
-    if (!S.twilioSid || !S.twilioToken || !S.twilioFrom) { console.log('SMS skipped: TWILIO_SID / TWILIO_TOKEN / TWILIO_NUMBER secret not set, would send to', to, text); return false; }
-    const params = new URLSearchParams({ To: to, From: S.twilioFrom, Body: text });
-    const res = await fetch('https://api.twilio.com/2010-04-01/Accounts/' + S.twilioSid + '/Messages.json', {
-      method: 'POST',
-      headers: { Authorization: 'Basic ' + Buffer.from(S.twilioSid + ':' + S.twilioToken).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: params.toString(),
-    });
-    const j = await res.text().catch(() => '');
-    console.log('Twilio SMS to', to, 'from', S.twilioFrom, 'status', res.status, j.slice(0, 400));
-    return res.ok;
-  } catch (e) { console.error('SMS send failed to', to, e); return false; }
-}
-async function sendSmsOnce(bookingId, b, flag, who, text) {
-  if (b[flag] === true) return false;
-  if (smsOptedOut(b, who)) { console.log('SMS skipped opt-out', flag, bookingId); return false; }
-  const phone = await phoneFor(b, who);
-  if (!phone) { console.log('SMS skipped no phone', flag, bookingId); return false; }
-  const ok = await sendSmsWorldwide(phone, text);
-  if (ok) {
-    try { await admin.database().ref('bookings/' + bookingId).update({ [flag]: true, [flag + 'At']: Date.now() }); } catch (_) {}
-  }
-  return ok;
-}
-
-
 async function sendBookingPush(topic, title, body, data) {
   try {
     await admin.messaging().send({
@@ -253,37 +95,20 @@ async function sendBookingPush(topic, title, body, data) {
 }
 
 exports.onBookingChanged = onValueWritten(
-  { ref: 'bookings/{bookingId}', region: 'us-central1', secrets: ALL_SMS_SECRETS },
+  { ref: 'bookings/{bookingId}', region: 'us-central1' },
   async (event) => {
     const after = (event.data && event.data.after) ? event.data.after.val() : null;
     const before = (event.data && event.data.before) ? event.data.before.val() : null;
     if (!after) return;
     const newStatus = String(after.status || 'pending').toLowerCase();
     const oldStatus = before ? String(before.status || '') : '';
-    const bookingId = event.params.bookingId;
-    const nurseName = after.nurseName || after.nurseFullName || 'Your nurse';
-    // --- SMS: ONLY 4 SMS. Push still only on status change. SMS has its own dedupe flags. ---
-    // Pending -> nurse (on create OR on status -> pending)
-    if ((before === null || oldStatus !== 'pending') && newStatus === 'pending') {
-      await sendSmsOnce(bookingId, after, 'smsPendingSent', 'nurse', 'Love Care: New booking ' + bookingId + '. Open app to accept. Reply STOP to stop.');
-    }
-    // Journey -> client (on_the_way)
-    const journeyChanged = before ? (String(after.journeyUpdate || '') !== String(before.journeyUpdate || '') || String(after.proximityMessage || '') !== String(before.proximityMessage || '')) : false;
-    if (newStatus === 'on_the_way' || (journeyChanged && String(after.journeyUpdate || after.proximityMessage || '').toLowerCase().includes('way'))) {
-      if (oldStatus !== 'on_the_way' || journeyChanged) {
-        await sendSmsOnce(bookingId, after, 'smsJourneySent', 'client', 'Love Care: ' + nurseName + ' is on the way. Booking ' + bookingId + '.');
-      }
-    }
-    // Arrival -> client
-    if (newStatus === 'arrived' && oldStatus !== 'arrived') {
-      await sendSmsOnce(bookingId, after, 'smsArrivedSent', 'client', 'Love Care: ' + nurseName + ' has arrived. Booking ' + bookingId + '.');
-    }
-    if (newStatus === oldStatus && !journeyChanged) return; // no step change, no push
+    if (newStatus === oldStatus) return; // no step change, no sound
     const by = String(after.lastChangedBy || '').toLowerCase();
     const nurseId = after.nurseId || after.nurseUid || null;
     const clientId = after.clientId || after.clientUid || after.userId || null;
     const clientName = after.clientName || after.clientFullName || 'A Client';
     const step = STEP[newStatus] ?? 0;
+    const bookingId = event.params.bookingId;
     // Direction: who acted? The OTHER side gets the push.
     const toNurse = by === 'client' || (by === '' && (newStatus === 'pending' || newStatus === 'new'));
     if (toNurse) {
@@ -302,38 +127,6 @@ exports.onBookingChanged = onValueWritten(
       else if (newStatus.includes('arriv')) { title = 'Nurse Arrived'; body = 'Your nurse has arrived - Tap to view'; }
       else if (newStatus.includes('way')) { title = 'Nurse On The Way'; body = 'Your nurse is on the way - Tap to view'; }
       await sendBookingPush('user_' + clientId, title, body, { bookingId, step, to: 'client', status: newStatus, url: '/love-care-global/#/client-dashboard' });
-    }
-  }
-);
-
-// ========== TIMER COMPLETE -> CLIENT SMS (AUTOMATIC, LIVE) ==========
-// Runs every 1 minute. Server is the timer, not the phone, so it fires even if both apps are closed.
-// Condition: expectedEndAt reached, timer started, not already sent, not cancelled / completed / cash.
-// It does NOT change status - nurse still presses Work Done, client still confirms. It only sends the SMS
-// with the COMPLETE period + booking id, and marks smsWorkDoneSent so it never resends.
-exports.checkBookingTimers = onSchedule(
-  { schedule: 'every 1 minutes', region: 'us-central1', timeoutSeconds: 120, secrets: ALL_SMS_SECRETS },
-  async () => {
-    const db = admin.database();
-    const now = Date.now();
-    let snap;
-    try { snap = await db.ref('bookings').orderByChild('expectedEndAt').endAt(now).limitToLast(200).get(); } catch (e) { console.error('Timer scan failed', e); return; }
-    if (!snap.exists()) return;
-    const val = snap.val() || {};
-    for (const bookingId of Object.keys(val)) {
-      const b = val[bookingId] || {};
-      if (b.smsWorkDoneSent === true) continue;
-      const st = String(b.status || '').toLowerCase();
-      if (['cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'completed', 'cash_received_by_nurse', 'cash_confirmed'].includes(st)) continue;
-      const endMs = endMsOf(b);
-      if (!endMs || endMs > now) continue;
-      const startMs = Number(b.startWorkAt || b.workStartedAt || b.startAt || b.acceptedAt || b.createdAt || 0) || 0;
-      if (!startMs) continue;
-      const period = bookingPeriod(b);
-      const text = period
-        ? 'Love Care: Booking ' + bookingId + ' complete. ' + period + '. Work done. Confirm in app.'
-        : 'Love Care: Booking ' + bookingId + ' complete. Work done. Confirm in app.';
-      await sendSmsOnce(bookingId, b, 'smsWorkDoneSent', 'client', text);
     }
   }
 );
@@ -621,124 +414,3 @@ exports.fixAllClientsToNewRule = onCall(
     return { ok: true, fixed, stillPending, emails, message: 'Auto-approved ' + fixed + ' verified clients, ' + stillPending + ' still pending (not verified)' };
   }
 );
-
-// ========== OTP - Option B Custom OTP (NO reCAPTCHA) ==========
-// WHY OTP NEVER ARRIVED BEFORE: there was NO sendOtp / verifyOtp in this file.
-// The app screen said "SMS OTP sent" but no function existed to call Arkesel / Twilio.
-// Now the app calls:
-//   FirebaseFunctions.instance.httpsCallable('sendOtp').call({'phone': '+233...', 'appHash': 'abcDEF12345'})
-//   FirebaseFunctions.instance.httpsCallable('verifyOtp').call({'phone': '+233...', 'code': '123456'})
-// Aliases sendSmsOtp / verifySmsOtp do the same, in case the app uses those names.
-// Storage: RTDB phoneOtps/{digitsOnly} = { code, expiresAt, attempts, lastSentAt }
-//   - Code is 6 digits, valid 5 minutes, max 5 verify attempts, resend allowed after 30 seconds.
-//   - Code is NEVER returned to the client. Verify only returns ok:true / ok:false.
-// SMS text:
-//   - If app sends appHash (Android SMS Retriever), text is "<#> Love Care Global: Your code is 123456. <hash>"
-//     so Android auto-reads it. If no hash, plain text is sent and user types the code.
-//   - +233 -> Arkesel sender Lovecare. Everything else -> Twilio number.
-function otpKey(phone) { return normPhone(phone).replace(/\D/g, ''); }
-async function sendOtpCore(request) {
-  const data = request.data || {};
-  const phone = normPhone(data.phone || data.phoneNumber || data.to || '');
-  if (!phone) throw new HttpsError('invalid-argument', 'phone is required, e.g. +233...');
-  const appHash = String(data.appHash || data.appSignature || '').trim();
-  const db = admin.database();
-  const key = otpKey(phone);
-  const ref = db.ref('phoneOtps/' + key);
-  const now = Date.now();
-  const snap = await ref.get().catch(() => null);
-  const prev = snap && snap.exists() ? (snap.val() || {}) : {};
-  if (prev.lastSentAt && now - Number(prev.lastSentAt || 0) < 30 * 1000) {
-    const wait = Math.ceil((30 * 1000 - (now - Number(prev.lastSentAt || 0))) / 1000);
-    return { ok: false, reason: 'wait', retryIn: wait, message: 'Wait ' + wait + 's before resending' };
-  }
-  // ---- GHANA (+233): Use Arkesel MANAGED OTP - Arkesel makes + sends + stores the code ----
-  // POST /api/otp/generate { phone_number: digits only NO +, sender_id, message with %otp_code% }
-  // Success = { code: "1000" }. This is more reliable than our own code + plain SMS.
-  if (phone.startsWith('+233')) {
-    const S = getSmsSecrets();
-    if (!S.arkeselKey) return { ok: false, reason: 'sms_failed', message: 'ARKESEL_API_KEY secret not set.' };
-    const digits = phone.replace(/\D/g, '');
-    try {
-      const res = await fetch('https://sms.arkesel.com/api/otp/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'api-key': S.arkeselKey },
-        body: JSON.stringify({
-          phone_number: digits,
-          sender_id: S.arkeselSender,
-          message: 'Love Care Global: Your code is %otp_code%. Do not share. Valid for 5 minutes.',
-          expiry: 5, length: 6, medium: 'sms', type: 'numeric',
-        }),
-      });
-      const j = await res.json().catch(() => ({}));
-      console.log('Arkesel OTP generate to', digits, 'http', res.status, JSON.stringify(j).slice(0, 400));
-      await ref.set({ phone, lastSentAt: now, createdAt: now, via: 'arkesel_otp' }).catch(()=>{});
-      if (String(j.code || '') === '1000') return { ok: true, phone, expiresIn: 300, message: 'OTP sent' };
-      if (['1007','1008'].includes(String(j.code || ''))) return { ok: false, reason: 'sms_failed', message: 'Arkesel balance low. Top up, then Resend.' };
-      return { ok: false, reason: 'sms_failed', message: 'Arkesel OTP failed: ' + (j.message || ('code ' + j.code)) + '. Tap Resend.' };
-    } catch (e) {
-      console.error('Arkesel OTP generate failed', e);
-      return { ok: false, reason: 'sms_failed', message: 'Arkesel OTP failed. Check connection, then Resend.' };
-    }
-  }
-  // ---- REST OF WORLD: keep our own code + Twilio SMS (same as before) ----
-  const code = String(Math.floor(100000 + Math.random() * 900000));
-  const expiresAt = now + 5 * 60 * 1000;
-  await ref.set({ phone, code, expiresAt, attempts: 0, lastSentAt: now, createdAt: now });
-  let text = 'Love Care Global: Your code is ' + code + '. Do not share. Valid for 5 minutes.';
-  if (appHash) text = '<#> Love Care Global: Your code is ' + code + '. ' + appHash;
-  const sent = await sendSmsWorldwide(phone, text);
-  if (!sent) {
-    console.log('sendOtp: SMS provider returned false for', phone, '- check Secret Manager secrets + wallet balance + Arkesel Reports');
-    return { ok: false, reason: 'sms_failed', message: 'SMS provider failed. Check Arkesel balance / Reports and Secret Manager secrets, then Resend.' };
-  }
-  return { ok: true, phone, expiresIn: 300, message: 'OTP sent' };
-}
-async function verifyOtpCore(request) {
-  const data = request.data || {};
-  const phone = normPhone(data.phone || data.phoneNumber || data.to || '');
-  const code = String(data.code || data.otp || '').trim();
-  if (!phone || !code) throw new HttpsError('invalid-argument', 'phone and code are required');
-  // ---- GHANA: Ask Arkesel if code is correct. Success = { code: "1100" } ----
-  if (phone.startsWith('+233')) {
-    const S = getSmsSecrets();
-    if (!S.arkeselKey) return { ok: false, reason: 'sms_failed', message: 'ARKESEL_API_KEY secret not set.' };
-    const digits = phone.replace(/\D/g, '');
-    try {
-      const res = await fetch('https://sms.arkesel.com/api/otp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'api-key': S.arkeselKey },
-        body: JSON.stringify({ phone_number: digits, code }),
-      });
-      const j = await res.json().catch(() => ({}));
-      console.log('Arkesel OTP verify for', digits, 'http', res.status, JSON.stringify(j).slice(0, 300));
-      if (String(j.code || '') === '1100') {
-        await admin.database().ref('phoneOtps/' + otpKey(phone)).remove().catch(()=>{});
-        return { ok: true, phone, message: 'Verified' };
-      }
-      return { ok: false, reason: 'wrong', message: 'Wrong or expired code. Try again or tap Resend.' };
-    } catch (e) {
-      console.error('Arkesel OTP verify failed', e);
-      return { ok: false, reason: 'wrong', message: 'Verify failed. Try again.' };
-    }
-  }
-  // ---- REST OF WORLD: check our own stored code ----
-  const db = admin.database();
-  const key = otpKey(phone);
-  const ref = db.ref('phoneOtps/' + key);
-  const snap = await ref.get().catch(() => null);
-  if (!snap || !snap.exists()) return { ok: false, reason: 'not_found', message: 'No OTP found. Tap Resend.' };
-  const v = snap.val() || {};
-  if (Number(v.attempts || 0) >= 5) { await ref.remove().catch(()=>{}); return { ok: false, reason: 'too_many', message: 'Too many attempts. Tap Resend.' }; }
-  if (Date.now() > Number(v.expiresAt || 0)) { await ref.remove().catch(()=>{}); return { ok: false, reason: 'expired', message: 'Code expired. Tap Resend.' }; }
-  if (String(v.code || '') !== code) {
-    await ref.update({ attempts: Number(v.attempts || 0) + 1 }).catch(()=>{});
-    return { ok: false, reason: 'wrong', message: 'Wrong code. Try again.' };
-  }
-  await ref.remove().catch(()=>{});
-  return { ok: true, phone, message: 'Verified' };
-}
-exports.sendOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, sendOtpCore);
-exports.verifyOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, verifyOtpCore);
-exports.sendSmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, sendOtpCore);
-exports.verifySmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, verifyOtpCore);
