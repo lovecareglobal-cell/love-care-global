@@ -682,8 +682,13 @@ async function sendOtpCore(request) {
       });
       const j = await res.json().catch(() => ({}));
       console.log('Arkesel OTP generate to', digits, 'http', res.status, JSON.stringify(j).slice(0, 400));
-      await ref.set({ phone, lastSentAt: now, createdAt: now, via: 'arkesel_otp' }).catch(()=>{});
-      if (String(j.code || '') === '1000') return { ok: true, phone, expiresIn: 300, message: 'OTP sent' };
+      // FIX 2026-12-11: Only save lastSentAt on SUCCESS.
+      // Before, even a failed Arkesel call saved lastSentAt, so the next tap
+      // returned 'wait' in 1 second and blocked retry for 30s even though no SMS was sent.
+      if (String(j.code || '') === '1000') {
+        await ref.set({ phone, lastSentAt: now, createdAt: now, via: 'arkesel_otp' }).catch(()=>{});
+        return { ok: true, phone, expiresIn: 300, message: 'OTP sent' };
+      }
       if (['1007','1008'].includes(String(j.code || ''))) return { ok: false, reason: 'sms_failed', message: 'Arkesel balance low. Top up, then Resend.' };
       return { ok: false, reason: 'sms_failed', message: 'Arkesel OTP failed: ' + (j.message || ('code ' + j.code)) + '. Tap Resend.' };
     } catch (e) {
