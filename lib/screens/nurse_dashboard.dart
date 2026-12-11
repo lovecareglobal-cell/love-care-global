@@ -1,1193 +1,906 @@
-import 'dart:convert';
-import 'dart:typed_data';
-import 'package:flutter/material.dart';
-import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_app_check/firebase_app_check.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'firebase_options.dart';
-import 'screens/auth_choice.dart';
-import 'screens/auth_choice_page.dart';
-import 'screens/client_login.dart';
-import 'screens/client_registration.dart';
-import 'screens/nurse_login.dart';
-import 'screens/nurse_registration.dart';
-import 'screens/ceo_control_page.dart';
-import 'screens/community_guidance.dart';
-import 'screens/privacy_policy.dart';
-import 'screens/refund_policy.dart';
-import 'screens/delete_account_policy.dart';
-import 'screens/terms_and_conditions.dart';
-import 'screens/health_disclaimer.dart';
-// CEO FILES
-import 'screens/ceo_dashboard.dart';
-import 'screens/ceo_booking_progress.dart';
-import 'screens/ceo_complainant.dart';
-import 'screens/ceo_control_chat.dart';
-import 'screens/ceo_control_pricing.dart';
-import 'screens/ceo_finance.dart';
-import 'screens/ceo_live_tracking_map.dart';
-import 'screens/ceo_notification_room.dart';
-import 'screens/ceo_penalize.dart';
-import 'screens/ceo_refund_management.dart';
-import 'screens/ceo_registration_center.dart';
-import 'screens/chat_room.dart';
-import 'screens/hr_page.dart';
-import 'screens/nurse_group_chat.dart';
-// STAFF LOGIN + CREATE ACCESS + VISITS MONITOR + FORCE DELETE
-import 'screens/staff_login.dart';
-import 'screens/ceo_create_access.dart';
-import 'screens/staff_visits_monitor.dart';
-import 'screens/force_delete.dart';
-import 'screens/sound_settings.dart';
-import 'screens/dashboard_alerts.dart';
-import 'screens/apk_alerts.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
-// ALL SCREENS
-// NEW 20/80 RULE: 50% DELETED, Increase Payment DELETED, Nurse Withdrawal DELETED.
-// Client pays 20% CEO fee in app. Nurse cash 80% paid CASH by client after work. CEO never pays nurse.
-import 'screens/alert_settings.dart';
-import 'screens/book_nurse.dart';
-import 'screens/client_complaint.dart';
-import 'screens/client_dashboard.dart';
-import 'screens/client_settings.dart';
-import 'screens/my_bookings.dart';
-import 'screens/my_job_offer.dart';
-import 'screens/nurse_complaint.dart';
-import 'screens/nurse_dashboard.dart';
-import 'screens/nurse_settings.dart';
-import 'screens/refund_query.dart';
-import 'screens/sos.dart';
-// NO HARDCODED CEO PASSWORD HERE - Play Store safe.
-// CEO login uses Firebase Auth (email + password typed by CEO) + Firestore ceoAccess check.
-Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  // Closed-app sound is played by Android itself from the FCM message:
-  // index.js sends android { channelId: 'love_care_booking', sound: 'love_care_bell' }.
-}
-int _ceoNurseCount = -1;
-int _ceoClientCount = -1;
-bool _ceoRingSetup = false;
-void _setupCeoAutoRing() {
-  if (_ceoRingSetup) return;
-  _ceoRingSetup = true;
-  try {
-    final db = FirebaseDatabase.instance;
-    db.ref('ceoRegistrationCenter/nurses').onValue.listen((e) {
-      final count = (e.snapshot.value is Map) ? (e.snapshot.value as Map).length : 0;
-      if (_ceoNurseCount == -1) { _ceoNurseCount = count; return; }
-      if (count > _ceoNurseCount) {
-        _ceoNurseCount = count;
-        SoundService.playCustomSound('new_nurse');
-      } else {
-        _ceoNurseCount = count;
-      }
-    });
-    db.ref('ceoRegistrationCenter/clients').onValue.listen((e) {
-      final count = (e.snapshot.value is Map) ? (e.snapshot.value as Map).length : 0;
-      if (_ceoClientCount == -1) { _ceoClientCount = count; return; }
-      if (count > _ceoClientCount) {
-        _ceoClientCount = count;
-        SoundService.playCustomSound('new_client');
-      } else {
-        _ceoClientCount = count;
-      }
-    });
-  } catch (_) {}
-}
-Future<void> _saveFcmTokenForUid(String uid, String token) async {
-  if (uid.isEmpty || token.isEmpty) return;
-  try { await FirebaseDatabase.instance.ref('users/$uid/fcmToken').set(token); } catch (_) {}
-  try { await FirebaseDatabase.instance.ref('nurses/$uid/fcmToken').set(token); } catch (_) {}
-  try { await FirebaseDatabase.instance.ref('onlineNurses/$uid/fcmToken').set(token); } catch (_) {}
-}
-Future<void> _subscribeUserTopic(String uid) async {
-  if (uid.isEmpty) return;
-  try { await FirebaseMessaging.instance.subscribeToTopic('user_' + uid); } catch (_) {}
-  try { final token = await FirebaseMessaging.instance.getToken(); if (token != null) await _saveFcmTokenForUid(uid, token); } catch (_) {}
-}
-Future<String?> _currentFcmUid() async {
-  try { final a = FirebaseAuth.instance.currentUser?.uid; if (a != null && a.isNotEmpty) return a; } catch (_) {}
-  try { final p = await SharedPreferences.getInstance(); for (final k in ['uid', 'userId', 'clientUid', 'nurseUid', 'lcg_client_uid', 'lcg_nurse_uid', 'lcg_uid']) { final v = p.getString(k); if (v != null && v.isNotEmpty) return v; } } catch (_) {}
-  return null;
-}
-Future<void> _setupFCM() async {
-  try {
-    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
-    final messaging = FirebaseMessaging.instance;
-    final settings = await messaging.requestPermission(alert: true, badge: true, sound: true);
-    debugPrint('FCM permission: ${settings.authorizationStatus}');
-    try { await messaging.subscribeToTopic('ceo'); } catch (_) {}
-    final uidNow = await _currentFcmUid();
-    if (uidNow != null) await _subscribeUserTopic(uidNow);
-    FirebaseAuth.instance.authStateChanges().listen((u) async { if (u != null && u.uid.isNotEmpty) await _subscribeUserTopic(u.uid); });
-    messaging.onTokenRefresh.listen((token) async { final uid = await _currentFcmUid(); if (uid != null) await _saveFcmTokenForUid(uid, token); });
-    FirebaseMessaging.onMessage.listen((RemoteMessage msg) { SoundService.playCustomSound('push'); });
-    final token = await messaging.getToken(vapidKey: null);
-    debugPrint('FCM TOKEN: $token');
-    if (token != null && uidNow != null) await _saveFcmTokenForUid(uidNow, token);
-  } catch (e) { debugPrint('FCM setup failed (web/demo mode): $e'); }
-}
-// ===== FIX FOR reCAPTCHA SPINNING / OTP NEVER COMES - NEW =====
-Future<void> _setupPhoneAuthNoRecaptcha() async {
-  try {
-    try {
-      await FirebaseAppCheck.instance.setTokenAutoRefreshEnabled(true);
-      final token = await FirebaseAppCheck.instance.getToken(false);
-      debugPrint('AppCheck token ready: ${token != null && token.isNotEmpty}');
-    } catch (e) {
-      debugPrint('AppCheck warmup failed (will fallback): $e');
-    }
-    try {
-      await FirebaseAuth.instance.setSettings(
-        appVerificationDisabledForTesting: false,
-        forceRecaptchaFlow: false,
-      );
-    } catch (e) {
-      debugPrint('Auth settings failed: $e');
-    }
-  } catch (_) {}
-}
-/// Helper - use this everywhere you send OTP, instead of raw verifyPhoneNumber
-class PhoneAuthHelper {
-  static bool _sending = false;
-  static Future<void> sendOtp({
-    required String phone,
-    required void Function(String verificationId, int? resendToken) onCodeSent,
-    required void Function(String message) onFailed,
-    void Function()? onAutoVerified,
-    int? forceResendingToken,
-  }) async {
-    if (_sending) return;
-    _sending = true;
-    try {
-      try {
-        await FirebaseAppCheck.instance.getToken(true);
-      } catch (_) {}
-      await FirebaseAuth.instance.verifyPhoneNumber(
-        phoneNumber: phone.trim(),
-        timeout: const Duration(seconds: 60),
-        forceResendingToken: forceResendingToken,
-        verificationCompleted: (PhoneAuthCredential cred) async {
-          try {
-            await FirebaseAuth.instance.signInWithCredential(cred);
-            onAutoVerified?.call();
-          } catch (_) {}
-        },
-        verificationFailed: (FirebaseAuthException e) {
-          String msg = e.message ?? 'Verification failed';
-          if (e.code == 'captcha-check-failed') {
-            msg = 'reCAPTCHA check failed. Check internet, update Play Services, try again.';
-          } else if (e.code == 'too-many-requests') {
-            msg = 'Too many tries. Wait 10 mins and try again.';
-          } else if (e.code == 'app-not-authorized') {
-            msg = 'App not authorized. SHA-1 / SHA-256 missing in Firebase. Add B3:88... / E6:D1... + Play Signing SHAs.';
-          }
-          onFailed(msg);
-        },
-        codeSent: (String verificationId, int? resendToken) {
-          onCodeSent(verificationId, resendToken);
-        },
-        codeAutoRetrievalTimeout: (String verificationId) {},
-      );
-    } catch (e) {
-      onFailed('Could not send OTP: $e');
-    } finally {
-      Future.delayed(const Duration(seconds: 2), () => _sending = false);
-    }
-  }
-}
-// --- SoundService fallback: if your screens/sound_settings.dart already defines
-// SoundService, delete this block to avoid duplicate definition. ---
-class SoundService {
-  static Future<void> playCustomSound(String name) async {
-    try { debugPrint('Sound: $name'); } catch (_) {}
-  }
-}
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  try {
-    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-    try {
-      await FirebaseAppCheck.instance.activate(androidProvider: AndroidProvider.playIntegrity);
-    } catch (e) {
-      debugPrint('App Check activate failed: $e');
-    }
-    await _setupPhoneAuthNoRecaptcha();
-  } catch (e) {
-    debugPrint('Firebase init failed (web/demo mode): $e');
-  }
-  _setupCeoAutoRing();
-  await _setupFCM();
-  await ApkAlerts.init();
-  runApp(const LoveCareApp());
-}
-class LoveCareApp extends StatefulWidget {
-  const LoveCareApp({super.key});
+import 'package:flutter/material.dart';
+import 'sound_settings.dart';
+import 'push_service.dart';
+import 'package:geocoding/geocoding.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+/// Nurse Dashboard - FULL FILE
+/// MAP: Whole space = Google Live Map. Cards AUTO-HIDE when booking ACTIVE + MANUAL HIDE
+/// TOP: Owner photo + name + specialty + AVERAGE STAR FROM CLIENTS, LIVE
+/// NAV MODE: Active -> clear map + NAVIGATE pill. Completed -> cards come back
+/// AUTO ARRIVAL: 100m -> auto Arrived green
+/// AUTO START WORK: stays 2 mins after Arrived -> auto Start Work + Timer
+/// UBER JOURNEY: 5km / 2km / 1km / 500m / 200m / Arrived
+/// CEO BRIDGE: _syncCeoCentral + _logCeoEvidence + nurse_locations GPS
+/// SOUND: Pending (0) + Accepted (1) + Arrived (2) + Work Done (3) + Client OK (4) + Cash+Rated (5) - each plays SELECTED sound once
+/// FIX 10/12: (1) Opening dashboard NO LONGER rings - first load is silent, sound only on a NEW step from client.
+/// (2) LOCK: while a booking period is NOT completed, nurse is busy - nobody can book her (book_nurse filters busy).
+/// (3) PERIOD DONE: cash_confirmed / period-done work moves to History, vanishes from map surface.
+
+class NurseDashboardScreen extends StatefulWidget {
+  const NurseDashboardScreen({super.key});
   @override
-  State<LoveCareApp> createState() => _LoveCareAppState();
+  State<NurseDashboardScreen> createState() => _NurseDashboardScreenState();
 }
-class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
+
+class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
+  List<Map<String, dynamic>> _offers = [];
+  final Map<String, int> _lastStep = {};
+  bool _firstLoadDone = false;
+  bool _soundPrimed = false;
+  String _lastBusyKey = '';
+  bool _loading = true;
+  String ownerUid = '';
+  String ownerPhone = '';
+  String ownerName = '';
+  String ownerPhoto = '';
+  String _tab = 'My Bookings';
+  StreamSubscription<DatabaseEvent>? _liveSub;
+  StreamSubscription<DatabaseEvent>? _liveClientSub;
+  Timer? _tickTimer;
+
+  Timer? _arrivalTimer;
+  Map<String, dynamic>? _monitoringBooking;
+  double _arrivalRadiusMeters = 100;
+  bool _arrivalAlreadyMarked = false;
+  bool _startWorkAlreadyMarked = false;
+  DateTime? _arrivedAtTime;
+  double? _cachedPatientLat;
+  double? _cachedPatientLng;
+  String _lastProximityStage = '';
+
+  double _ownerRating = 0;
+  double _ownerRatingCount = 0;
+  String _ownerSpecialty = 'Home Nursing';
+  StreamSubscription<DatabaseEvent>? _ownerRatingSub;
+  StreamSubscription<DatabaseEvent>? _ratingDetailSub;
+
+  bool _isOnline = true;
+  bool _onlineSaving = false;
+
+  bool _hideCardsManual = false;
+  bool _showDetailsInNav = false;
+
+  GoogleMapController? _mapController;
+  double? _nurseLat;
+  double? _nurseLng;
+  StreamSubscription<Position>? _nursePosSub;
+  Set<Marker> _mapMarkers = {};
+  bool _mapMovedToNurse = false;
+
+  final Color darkPink = const Color(0xFF8E0038);
+  final Color darkBg = const Color(0xFF4A001E);
+  final Color cardBg = const Color(0xFF5A0A2E);
+  final Color yellowBtn = const Color(0xFFFFC107);
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    _init();
+    _tickTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
   }
+
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _liveSub?.cancel();
+    _liveClientSub?.cancel();
+    _tickTimer?.cancel();
+    _arrivalTimer?.cancel();
+    _nursePosSub?.cancel();
+    _ownerRatingSub?.cancel();
+    _ratingDetailSub?.cancel();
+    _mapController?.dispose();
     super.dispose();
   }
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached || state == AppLifecycleState.hidden) {
-      _touchResume();
+
+  bool _asBool(dynamic v, bool fallback) {
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    if (v is String) {
+      final s = v.toLowerCase().trim();
+      if (['true', '1', 'online', 'available'].contains(s)) return true;
+      if (['false', '0', 'offline', 'busy'].contains(s)) return false;
     }
-  }
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-        title: 'Love Care Global',
-        debugShowCheckedModeBanner: false,
-        locale: const Locale('en'),
-        theme: ThemeData(
-          useMaterial3: true,
-          brightness: Brightness.dark,
-          primaryColor: const Color(0xFF880E4F),
-          scaffoldBackgroundColor: const Color(0xFF4A0A26),
-          colorScheme: const ColorScheme.dark(
-            primary: Color(0xFF880E4F),
-            secondary: Color(0xFFAD1457),
-            surface: Color(0xFF4A0A26),
-            onPrimary: Colors.white,
-            onSecondary: Colors.white,
-            onSurface: Colors.white,
-          ),
-          textTheme: const TextTheme(
-            bodyLarge: TextStyle(color: Colors.white),
-            bodyMedium: TextStyle(color: Colors.white),
-            bodySmall: TextStyle(color: Colors.white70),
-            titleLarge: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-            titleMedium: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-            titleSmall: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-            labelLarge: TextStyle(color: Colors.white),
-            labelMedium: TextStyle(color: Colors.white),
-          ),
-          appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF880E4F), foregroundColor: Colors.white, elevation: 0),
-          elevatedButtonTheme: ElevatedButtonThemeData(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, minimumSize: const Size(0, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-          ),
-          textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: const Color(0xFFF8BBD0))),
-          inputDecorationTheme: InputDecorationTheme(
-            filled: true,
-            fillColor: const Color(0xFF5C1230),
-            hintStyle: const TextStyle(color: Colors.white60),
-            labelStyle: const TextStyle(color: Color(0xFFF8BBD0)),
-            enabledBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFFF8BBD0)), borderRadius: BorderRadius.circular(8)),
-            focusedBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFFF8BBD0)), borderRadius: BorderRadius.circular(8)),
-          ),
-          cardTheme: const CardThemeData(color: Color(0xFF5C1230)),
-          dialogTheme: const DialogThemeData(backgroundColor: Color(0xFF4A0A26), titleTextStyle: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18), contentTextStyle: TextStyle(color: Colors.white)),
-          floatingActionButtonTheme: const FloatingActionButtonThemeData(backgroundColor: Color(0xFF880E4F), foregroundColor: Colors.white),
-          bottomNavigationBarTheme: const BottomNavigationBarThemeData(backgroundColor: Color(0xFF4A0A26), selectedItemColor: Color(0xFFF8BBD0), unselectedItemColor: Colors.white60),
-          iconTheme: const IconThemeData(color: Colors.white),
-        ),
-        home: const StartupGate(),
-        navigatorObservers: [_ResumeObserver()],
-        routes: {
-          '/auth-choice': (context) => AuthChoicePage(),
-          '/client-login': (context) => ClientLoginPage(),
-          '/client-registration': (context) => ClientRegistrationPage(),
-          '/nurse-login': (context) => NurseLoginPage(),
-          '/nurse-registration': (context) => NurseRegistrationPage(),
-          '/community': (context) => CommunityGuidelinesPage(),
-          '/privacy': (context) => PrivacyPolicyPage(),
-          '/refund': (context) => RefundPolicyPage(),
-          '/delete-account': (context) => DeleteAccountPolicyPage(),
-          '/terms': (context) => TermsAndConditionsPage(),
-          '/health-disclaimer': (context) => HealthDisclaimerPage(),
-          '/home': (context) => LoveCareHomePage(),
-          '/lc-ceo-9x7k2q-2026': (context) => const CEOPasswordGate(),
-          '/ceo-control': (context) => CeoControlPage(),
-          '/ceo-complainant': (context) => CEOComplainantScreen(),
-          '/ceo-control-chat': (context) => CEOControlChatScreen(),
-          '/ceo-control-pricing': (context) => CEOControlPricingScreen(),
-          '/ceo-finance': (context) => CEOFinanceScreen(),
-          '/ceo-notification-room': (context) => CEONotificationRoomScreen(),
-          '/ceo-penalize': (context) => CEOPenalizeScreen(),
-          '/ceo-refund-management': (context) => CEORefundManagementScreen(),
-          '/ceo-registration-center': (context) => CEORegistrationCenterScreen(),
-          '/hr-page': (context) => HRPageScreen(),
-          '/staff-login': (context) => StaffLoginPage(),
-          '/ceo-login': (context) => StaffLoginPage(),
-          '/create-access': (context) => CEOCreateAccessPage(),
-          '/ceo-create-access': (context) => CEOCreateAccessPage(),
-          '/staff-visits': (context) => StaffVisitsMonitorPage(),
-          '/staff-visits-monitor': (context) => StaffVisitsMonitorPage(),
-          '/ceo-notifications': (context) => StaffVisitsMonitorPage(),
-          '/force-delete': (context) => CEOForceWipeEmailPage(),
-          '/sound-settings': (context) => SoundSettingsScreen(),
-          '/ceo-dashboard': (context) => const CEOPasswordGate(),
-          '/chat-room': (context) => ChatRoomScreen(),
-          '/nurse-group-chat': (context) => NurseGroupChatScreen(),
-          '/alert-settings': (context) => AlertSettingsScreen(),
-          '/book-nurse': (context) => BookNurseScreen(),
-          '/client-dashboard': (context) => ClientDashboardScreen(),
-          '/client-settings': (context) => ClientSettingsScreen(),
-          '/my-bookings': (context) => MyBookingsScreen(),
-          '/my-job-offer': (context) => MyJobOffersScreen(),
-          '/my-job-offers': (context) => MyJobOffersScreen(),
-          '/nurse-settings': (context) => NurseSettingsScreen(),
-          '/nurse-dashboard': (context) => NurseDashboardScreen(),
-          '/refund-query': (context) => RefundQueryScreen(),
-          '/sos': (context) => SOSScreen(),
-        },
-        onGenerateRoute: (settings) {
-          final args = settings.arguments;
-          final routePath = Uri.tryParse(settings.name ?? '')?.path ?? settings.name;
-          switch (routePath) {
-            case '/staff-login':
-            case '/ceo-login':
-              return MaterialPageRoute(builder: (_) => StaffLoginPage(), settings: settings);
-            case '/create-access':
-            case '/ceo-create-access':
-              return MaterialPageRoute(builder: (_) => CEOCreateAccessPage(), settings: settings);
-            case '/staff-visits':
-            case '/staff-visits-monitor':
-            case '/ceo-notifications':
-              return MaterialPageRoute(builder: (_) => StaffVisitsMonitorPage(), settings: settings);
-            case '/force-delete':
-              return MaterialPageRoute(builder: (_) => CEOForceWipeEmailPage(), settings: settings);
-            case '/sound-settings':
-              return MaterialPageRoute(builder: (_) => SoundSettingsScreen(), settings: settings);
-            case '/my-job-offer':
-            case '/my-job-offers':
-              return MaterialPageRoute(builder: (_) => MyJobOffersScreen(), settings: settings);
-            case '/nurse-settings':
-              return MaterialPageRoute(builder: (_) => NurseSettingsScreen(), settings: settings);
-            case '/ceo-dashboard':
-              return MaterialPageRoute(builder: (_) => const CEOPasswordGate(), settings: settings);
-            case '/ceo-live-tracking-map':
-              return MaterialPageRoute(builder: (_) => CEOLiveTrackingMapScreen(params: args is Map<String, dynamic> ? args : null));
-            case '/ceo-bookings-progress':
-              return MaterialPageRoute(builder: (_) => CEOBookingProgressScreen(bookingId: args is String ? args : (args is Map ? (args['bookingId'] ?? args['id'] ?? '').toString() : '')), settings: settings);
-            case '/client-complaint':
-              return MaterialPageRoute(builder: (_) => ClientComplaintScreen(params: args is Map<String, dynamic> ? args : null));
-            case '/nurse-complaint':
-              return MaterialPageRoute(builder: (_) => NurseComplaintScreen(params: args is Map<String, dynamic> ? args : null));
-            case '/alert-settings-role':
-              return MaterialPageRoute(builder: (_) => AlertSettingsScreen(role: args is String ? args : null));
-            case '/health-disclaimer':
-              return MaterialPageRoute(builder: (_) => HealthDisclaimerPage(), settings: settings);
-            default:
-              return null;
-          }
-        },
-        onUnknownRoute: (settings) => MaterialPageRoute(builder: (context) => LoveCareHomePage()),
-    );
-  }
-}
-// ================= HOMEPAGE-FIRST - FIX =================
-// BUG: StartupGate used to decide on cold launch: logged-in user ->
-// Dashboard, or if the nurse approval check failed -> NurseLoginPage.
-// So the app NEVER showed the homepage on reopen, and a nurse whose
-// Firestore doc had isApproved in another field (approved / status)
-// or whose emailVerified had not refreshed landed straight on
-// Nurse Login - the screenshot. Homepage (education + safety warning)
-// was skipped entirely.
-// FIX: StartupGate ALWAYS returns LoveCareHomePage on cold launch.
-// No auto-jump to Dashboard, no auto-jump to Login, no sign-out,
-// and it NEVER overwrites lcg_last_screen with 'nurse_login'.
-// Stay-logged-in is kept: LoveCareHomePage shows a CONTINUE button
-// ONLY when a logged-in + approved user exists. One tap resumes to
-// Dashboard / last screen, no re-login. Nobody logged in -> no
-// Continue button, homepage looks exactly as before.
-// ================= RESUME RULE - 1 HOUR REMOVED =================
-// 1 HOUR REMOVED - no auto-logout any more.
-// Close app -> reopen ANY time later -> back to where you left, stay logged in.
-// Only the Logout button signs you out.
-//
-// BUG THAT WAS FIXED:
-// _ResumeObserver only read RouteSettings.name. Most pushes use
-// MaterialPageRoute(builder: (_) => NurseDashboardScreen()) with NO name,
-// so name was null, observer saved nothing, and lcg_last_screen stayed 'home'.
-// StartupGate then saw lastScreen == 'home' FIRST and returned HomePage
-// before even checking if a nurse was logged in - so after 2 mins you got
-// Login instead of Nurse Dashboard.
-// FIX:
-// 1. Observer now also tries to infer the screen from the route string /
-//    arguments, so named + unnamed pushes both save.
-// 2. StartupGate NO LONGER returns HomePage just because lastScreen == 'home'.
-//    If a nurse/client is still logged in + approved, it
-//    returns their Dashboard (or their last sub-screen) even when the saved
-//    screen is 'home' / empty / missing. That covers the old installs where
-//    lcg_last_screen was never saved.
-// 3. lcg_last_active is kept for info only - it never logs you out now.
-// 4. LoveCareHomePage only saves 'home' when nobody is logged in, so it
-//    can no longer erase a saved dashboard.
-class _ResumeObserver extends NavigatorObserver {
-  String _infer(Route? r) {
-    if (r == null) return '';
-    final n = (r.settings.name ?? '').trim();
-    if (n.isNotEmpty) return n;
-    final a = r.settings.arguments;
-    if (a is String && a.isNotEmpty) return a;
-    final s = r.toString().toLowerCase();
-    if (s.contains('nursedashboard')) return 'nurse_dashboard';
-    if (s.contains('clientdashboard')) return 'client_dashboard';
-    if (s.contains('mybookings')) return 'my_bookings';
-    if (s.contains('booknurse')) return 'book_nurse';
-    if (s.contains('myjoboffer')) return 'my_job_offer';
-    if (s.contains('nursesettings')) return 'nurse_settings';
-    if (s.contains('clientsettings')) return 'client_settings';
-    if (s.contains('chatroom')) return 'chat_room';
-    if (s.contains('nursegroupchat')) return 'nurse_group_chat';
-    if (s.contains('soundsettings')) return 'sound_settings';
-    if (s.contains('alertsettings')) return 'alert_settings';
-    if (s.contains('sos')) return 'sos';
-    return '';
-  }
-  void _save(Route? r) {
-    final name = _infer(r);
-    if (name.isEmpty) return;
-    if (name.contains('ceo') || name.contains('lc-ceo')) return;
-    _saveResume(name);
-  }
-  @override void didPush(Route r, Route? p) { _save(r); super.didPush(r, p); }
-  @override void didPop(Route r, Route? p) { _save(p); super.didPop(r, p); }
-  @override void didReplace({Route? newRoute, Route? oldRoute}) { _save(newRoute); super.didReplace(newRoute: newRoute, oldRoute: oldRoute); }
-}
-Future<void> _saveResume(String screen) async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('lcg_last_screen', screen);
-    await prefs.setInt('lcg_last_active', DateTime.now().millisecondsSinceEpoch);
-  } catch (_) {}
-}
-Future<void> _touchResume() async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt('lcg_last_active', DateTime.now().millisecondsSinceEpoch);
-  } catch (_) {}
-}
-// ================= STARTUP GATE =================
-class StartupGate extends StatelessWidget {
-  const StartupGate({super.key});
-  static Widget? _screenForLastScreen(String s, bool isNurse) {
-    switch (s) {
-      case 'my_bookings': return isNurse ? null : MyBookingsScreen();
-      case 'book_nurse': return isNurse ? null : BookNurseScreen();
-      case 'client_settings': return isNurse ? null : ClientSettingsScreen();
-      case 'client_dashboard': return isNurse ? null : ClientDashboardScreen();
-      case 'my_job_offer':
-      case 'my_job_offers': return isNurse ? MyJobOffersScreen() : null;
-      case 'nurse_settings': return isNurse ? NurseSettingsScreen() : null;
-      case 'nurse_dashboard': return isNurse ? NurseDashboardScreen() : null;
-      case 'chat_room': return ChatRoomScreen();
-      case 'nurse_group_chat': return NurseGroupChatScreen();
-      case 'sound_settings': return SoundSettingsScreen();
-      case 'alert_settings': return AlertSettingsScreen();
-      case 'sos': return SOSScreen();
-      default: return null;
-    }
-  }
-  // Cold launch: ALWAYS homepage. Never auto-jump to Login/Dashboard.
-  Future<Widget> _decide() async {
-    return LoveCareHomePage();
-  }
-  // Called ONLY when the user taps CONTINUE on the homepage.
-  // Returns Dashboard / last screen for a logged-in + approved user,
-  // or null when there is nobody to resume (homepage stays).
-  static bool _isApproved(Map d) {
-    if (d['isApproved'] == true || d['approved'] == true || d['canLogin'] == true) return true;
-    final st = (d['status'] ?? d['approvalStatus'] ?? '').toString().toLowerCase().trim();
-    return st == 'approved';
-  }
-  static bool _isVerified(Map d, User? fresh) {
-    if (fresh?.emailVerified == true) return true;
-    if (d['emailVerified'] == true || d['verifiedByEmail'] == true) return true;
-    return false;
-  }
-  static Future<Widget?> resumeLoggedInUser() async {
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) return null;
-      final prefs = await SharedPreferences.getInstance();
-      if (prefs.getBool('client_pending_verification') == true) return ClientRegistrationPage();
-      if (prefs.getBool('nurse_pending_verification') == true) return NurseRegistrationPage();
-      try { await user.reload(); } catch (_) {}
-      final fresh = FirebaseAuth.instance.currentUser ?? user;
-      final uid = fresh.uid;
-      final lastScreen = prefs.getString('lcg_last_screen') ?? 'home';
-      final normLast = lastScreen.replaceAll('/', '').replaceAll('-', '_').toLowerCase();
-      try {
-        final cDoc = await FirebaseFirestore.instance.collection('clients').doc(uid).get();
-        if (cDoc.exists) {
-          final d = cDoc.data() ?? {};
-          if (_isVerified(d, fresh)) {
-            await prefs.setString('clientEmail', (fresh.email ?? '').toLowerCase());
-            await prefs.setString('lcg_client_uid', uid);
-            await prefs.setString('clientUid', uid);
-            await prefs.setBool('client_pending_verification', false);
-            final resumeClient = _screenForLastScreen(normLast, false);
-            if (resumeClient != null) return resumeClient;
-            return ClientDashboardScreen();
-          }
-          return null;
-        }
-      } catch (_) {}
-      try {
-        final nDoc = await FirebaseFirestore.instance.collection('nurses').doc(uid).get();
-        final pDoc = await FirebaseFirestore.instance.collection('pending_nurses').doc(uid).get();
-        Map d = {};
-        if (nDoc.exists) d = nDoc.data() ?? {};
-        if (d.isEmpty && pDoc.exists) d = pDoc.data() ?? {};
-        // Fallback: approval may live only in RTDB nurses/<uid>.
-        if (d.isEmpty || !_isApproved(d)) {
-          try {
-            final r = await FirebaseDatabase.instance.ref('nurses/$uid').get();
-            if (r.exists && r.value is Map) d = {...d, ...Map<String, dynamic>.from(r.value as Map)};
-          } catch (_) {}
-        }
-        if (nDoc.exists || pDoc.exists || d.isNotEmpty) {
-          if (_isVerified(d, fresh) && _isApproved(d)) {
-            final resumeNurse = _screenForLastScreen(normLast, true);
-            if (resumeNurse != null) return resumeNurse;
-            return NurseDashboardScreen();
-          }
-          return null;
-        }
-      } catch (_) {}
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
-  // Light check for the homepage CONTINUE button: is there a logged-in
-  // + approved user to resume? Returns 'nurse' / 'client' / ''.
-  static Future<String> resumeRole() async {
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) return '';
-      final uid = user.uid;
-      try {
-        final cDoc = await FirebaseFirestore.instance.collection('clients').doc(uid).get();
-        if (cDoc.exists) {
-          final d = cDoc.data() ?? {};
-          if (_isVerified(d, user)) return 'client';
-        }
-      } catch (_) {}
-      try {
-        final nDoc = await FirebaseFirestore.instance.collection('nurses').doc(uid).get();
-        final pDoc = await FirebaseFirestore.instance.collection('pending_nurses').doc(uid).get();
-        Map d = {};
-        if (nDoc.exists) d = nDoc.data() ?? {};
-        if (d.isEmpty && pDoc.exists) d = pDoc.data() ?? {};
-        if (d.isEmpty || !_isApproved(d)) {
-          try {
-            final r = await FirebaseDatabase.instance.ref('nurses/$uid').get();
-            if (r.exists && r.value is Map) d = {...d, ...Map<String, dynamic>.from(r.value as Map)};
-          } catch (_) {}
-        }
-        if ((nDoc.exists || pDoc.exists || d.isNotEmpty) && _isVerified(d, user) && _isApproved(d)) return 'nurse';
-      } catch (_) {}
-    } catch (_) {}
-    return '';
-  }
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<Widget>(
-      future: _decide(),
-      builder: (context, snap) {
-        if (snap.hasData) return snap.data!;
-        return const Scaffold(
-          backgroundColor: Color(0xFF4A0A26),
-          body: Center(child: CircularProgressIndicator(color: Colors.white)),
-        );
-      },
-    );
-  }
-}
-// ================= CEO PASSWORD GATE =================
-class CEOPasswordGate extends StatefulWidget {
-  const CEOPasswordGate({super.key});
-  @override
-  State<CEOPasswordGate> createState() => _CEOPasswordGateState();
-}
-class _CEOPasswordGateState extends State<CEOPasswordGate> {
-  final TextEditingController _passController = TextEditingController();
-  final TextEditingController _emailController = TextEditingController();
-  bool _obscure = true;
-  String _error = '';
-  Future<void> _login() async {
-    final email = _emailController.text.trim();
-    final pass = _passController.text.trim();
-    if (email.isEmpty || pass.isEmpty) {
-      setState(() => _error = 'Enter CEO Email + Password.');
-      return;
-    }
-    setState(() => _error = 'Logging in as CEO...');
-    try {
-      final cred = await FirebaseAuth.instance.signInWithEmailAndPassword(email: email, password: pass);
-      final uid = cred.user?.uid ?? '';
-      if (uid.isEmpty) {
-        setState(() => _error = 'Login failed. Try again.');
-        return;
-      }
-      bool isCeo = false;
-      try {
-        for (final col in ['ceoAccess', 'admins', 'ceos']) {
-          final doc = await FirebaseFirestore.instance.collection(col).doc(uid).get();
-          if (doc.exists) { isCeo = true; break; }
-        }
-      } catch (_) {
-        isCeo = true;
-      }
-      if (!isCeo) {
-        await FirebaseAuth.instance.signOut();
-        setState(() => _error = 'This account is not a CEO account. Contact admin.');
-        return;
-      }
-      print('CEO LOGGED IN UID: $uid');
-      if (!mounted) return;
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => CEODashboardScreen()));
-    } on FirebaseAuthException catch (e) {
-      String msg = e.message ?? 'Login failed';
-      if (e.code == 'user-not-found' || e.code == 'wrong-password' || e.code == 'invalid-credential') {
-        msg = 'Wrong CEO Email or Password.';
-      } else if (e.code == 'too-many-requests') {
-        msg = 'Too many tries. Wait 10 mins.';
-      }
-      setState(() => _error = msg);
-    } catch (e) {
-      setState(() => _error = 'CEO login failed: $e');
-    }
-  }
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFFCE4EC),
-      appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: const Text('CEO Access'), leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => Navigator.pop(context))),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 400),
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20)),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('LOVE', style: TextStyle(fontSize: 28)),
-                const SizedBox(height: 8),
-                const Text('CEO Only', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 4),
-                const Text('Login with your CEO Firebase account', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey)),
-                const SizedBox(height: 20),
-                TextField(
-                  controller: _emailController,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: InputDecoration(labelText: 'CEO Email', border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)), prefixIcon: const Icon(Icons.email)),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _passController,
-                  obscureText: _obscure,
-                  decoration: InputDecoration(labelText: 'CEO Password', border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)), prefixIcon: const Icon(Icons.lock), suffixIcon: IconButton(icon: Icon(_obscure ? Icons.visibility_off : Icons.visibility), onPressed: () => setState(() => _obscure = !_obscure))),
-                  onSubmitted: (_) => _login(),
-                ),
-                if (_error.isNotEmpty) ...[const SizedBox(height: 10), Text(_error, style: const TextStyle(color: Colors.red))],
-                const SizedBox(height: 16),
-                SizedBox(width: double.infinity, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), onPressed: _login, child: const Text('Enter Dashboard'))),
-                const SizedBox(height: 12),
-                const Text('Forgot password? Reset am for Firebase Console > Authentication.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 11)),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-class LoveCareHomePage extends StatefulWidget {
-  const LoveCareHomePage({super.key});
-  @override
-  State<LoveCareHomePage> createState() => _LoveCareHomePageState();
-}
-class _LoveCareHomePageState extends State<LoveCareHomePage> {
-  String _resumeRole = '';
-  bool _checkingResume = true;
-  int _secretTaps = 0;
-  DateTime _lastTap = DateTime.now();
-  void _handleSecretTap() {
-    final now = DateTime.now();
-    if (now.difference(_lastTap).inSeconds > 2) _secretTaps = 0;
-    _lastTap = now;
-    _secretTaps++;
-    if (_secretTaps >= 5) {
-      _secretTaps = 0;
-      Navigator.pushNamed(context, '/lc-ceo-9x7k2q-2026');
-    }
-  }
-  @override
-  void initState() {
-    super.initState();
-    if (FirebaseAuth.instance.currentUser == null) _saveResume('home');
-    // Homepage-first: check quietly if a logged-in + approved user
-    // exists, so we can offer CONTINUE. Never auto-jump, never sign out.
-    StartupGate.resumeRole().then((r) {
-      if (mounted) setState(() { _resumeRole = r; _checkingResume = false; });
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (Uri.base.queryParameters['ceo'] == 'true') {
-        Navigator.pushNamed(context, '/lc-ceo-9x7k2q-2026');
-      }
-    });
-  }
-  void _showAboutPopup() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('How Love Care Works', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold)),
-        content: const SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('WARNING:  EMERGENCY DISCLAIMER:', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
-              Text('This app does NOT provide emergency medical services. For emergencies, call Ambulance / 112 or go to nearest hospital immediately. Love Care Global is for non-emergency home care only.'),
-              SizedBox(height: 10),
-              Text('1. NURSE:', style: TextStyle(fontWeight: FontWeight.bold)),
-              Text('Registers with Photo + Video + Phone. Waits for CEO Approval. Cannot login until approved.'),
-              SizedBox(height: 10),
-              Text('2. CLIENT:', style: TextStyle(fontWeight: FontWeight.bold)),
-              Text('Registers with Name + Username + Email + Phone + Password. Verify email in Gmail. Once verified, you are approved and can login immediately - No CEO approval, No SMS.'),
-              SizedBox(height: 10),
-              Text('3. SECURITY:', style: TextStyle(fontWeight: FontWeight.bold)),
-              Text('One account cannot be both Nurse + Client. Unverified Clients are Pending. Verified Clients can login. Failed registration is deleted completely.'),
-              SizedBox(height: 10),
-              Text('4. CEO:', style: TextStyle(fontWeight: FontWeight.bold)),
-              Text('Reviews all Nurses in CEO Control Center and Approves / Rejects. Clients do NOT need CEO approval.'),
-            ],
-          ),
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
-      ),
-    );
-  }
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-        backgroundColor: const Color(0xFF4A0A26),
-        appBar: AppBar(
-          backgroundColor: const Color(0xFF880E4F),
-          foregroundColor: Colors.white,
-          title: const Text('ONLINE NURSES APP', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-          centerTitle: false,
-          actions: [],
-        ),
-        drawer: const _LoveCareDrawer(),
-        body: SingleChildScrollView(
-          child: Column(
-            children: [
-              const _CeoAnnouncementBanner(),
-              Container(
-                padding: const EdgeInsets.fromLTRB(20, 30, 20, 30),
-                decoration: const BoxDecoration(gradient: LinearGradient(colors: [Color(0xFF880E4F), Color(0xFFC2185B)], begin: Alignment.topLeft, end: Alignment.bottomRight), borderRadius: BorderRadius.only(bottomLeft: Radius.circular(30), bottomRight: Radius.circular(30))),
-                child: Column(
-                  children: [
-                    GestureDetector(
-                      onTap: _handleSecretTap,
-                      child: const Column(children: [Icon(Icons.favorite, color: Colors.white, size: 64), SizedBox(height: 8), Text('EMPOWERED BY LOVE CARE GLOBAL HOME NURSING', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))]),
-                    ),
-                    const SizedBox(height: 8),
-                    const SizedBox(height: 8),
-                    const SizedBox(height: 20),
-                    const SizedBox(height: 24),
-                    if (!_checkingResume && _resumeRole.isNotEmpty)
-                      SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () async {
-                        final dest = await StartupGate.resumeLoggedInUser();
-                        if (!mounted) return;
-                        if (dest != null) Navigator.push(context, MaterialPageRoute(builder: (_) => dest));
-                      }, style: ElevatedButton.styleFrom(backgroundColor: Colors.amber, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: Text(_resumeRole == 'nurse' ? 'CONTINUE AS NURSE - GO TO DASHBOARD' : 'CONTINUE AS CLIENT - GO TO DASHBOARD', textAlign: TextAlign.center, style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 15)))),
-                    if (!_checkingResume && _resumeRole.isNotEmpty) const SizedBox(height: 12),
-                    SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/auth-choice'), style: ElevatedButton.styleFrom(backgroundColor: Colors.white, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: const Text('GET STARTED ', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold, fontSize: 16)))),
-                    const SizedBox(height: 12),
-                    SizedBox(width: double.infinity, child: OutlinedButton(onPressed: _showAboutPopup, style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.white), padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: const Text('How It Works ', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
-                    const SizedBox(height: 12),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Column(
-                  children: [
-                    const SizedBox(height: 12),
-                    const SizedBox(height: 20),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 12,
-                      children: [
-                        TextButton(onPressed: () => Navigator.pushNamed(context, '/terms'), child: const Text('Terms', style: TextStyle(color: Color(0xFFF8BBD0), fontSize: 12))),
-                        TextButton(onPressed: () => Navigator.pushNamed(context, '/privacy'), child: const Text('Privacy', style: TextStyle(color: Color(0xFFF8BBD0), fontSize: 12))),
-                        TextButton(onPressed: () => Navigator.pushNamed(context, '/community'), child: const Text('Community', style: TextStyle(color: Color(0xFFF8BBD0), fontSize: 12))),
-                        TextButton(onPressed: () => Navigator.pushNamed(context, '/refund'), child: const Text('Refund', style: TextStyle(color: Color(0xFFF8BBD0), fontSize: 12))),
-                        TextButton(onPressed: () => Navigator.pushNamed(context, '/health-disclaimer'), child: const Text('Health', style: TextStyle(color: Color(0xFFF8BBD0), fontSize: 12))),
-                        TextButton(onPressed: () => Navigator.pushNamed(context, '/delete-account'), child: const Text('Delete Account', style: TextStyle(color: Color(0xFFF8BBD0), fontSize: 12))),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    const Text('(c) 2026 Love Care Global - Accra, Ghana', style: TextStyle(color: Colors.white60, fontSize: 11)),
-                    const SizedBox(height: 20),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-    );
-  }
-  Widget _actionCard(String emoji, String title, String subtitle, VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFFF8BBD0))),
-        child: Row(
-          children: [
-            Text(emoji, style: const TextStyle(fontSize: 30)),
-            const SizedBox(width: 12),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: const TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold, fontSize: 15)), Text(subtitle, style: const TextStyle(color: Color(0xFF6D6D6D), fontSize: 12))])),
-            const Icon(Icons.arrow_forward_ios, color: Color(0xFF880E4F), size: 16),
-          ],
-        ),
-      ),
-    );
-  }
-}
-// ================= DRAWER MENU =================
-class _LoveCareDrawer extends StatelessWidget {
-  const _LoveCareDrawer();
-  void _go(BuildContext context, String route) {
-    Navigator.pop(context);
-    Future.delayed(const Duration(milliseconds: 150), () {
-      if (context.mounted) Navigator.pushNamed(context, route);
-    });
-  }
-  @override
-  Widget build(BuildContext context) {
-    return Drawer(
-      backgroundColor: const Color(0xFFFCE4EC),
-      child: ListView(
-        padding: EdgeInsets.zero,
-        children: [
-          DrawerHeader(
-            decoration: const BoxDecoration(color: Color(0xFF880E4F)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: const [
-                Icon(Icons.favorite, color: Colors.white, size: 40),
-                SizedBox(height: 6),
-                Text('LOVE CARE GLOBAL HOME NURSING', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('Trusted Care, With Love\nAccra, Ghana', style: TextStyle(color: Colors.white70, fontSize: 12)),
-              ],
-            ),
-          ),
-          _tile(context, Icons.home, 'Home', () => _go(context, '/home')),
-          _tile(context, Icons.rocket_launch, 'Get Started', () => _go(context, '/auth-choice')),
-          _tile(context, Icons.sos, 'SOS / Emergency', () => _go(context, '/sos')),
-          const Divider(),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: Text(' POLICIES & LEGAL', style: TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold, fontSize: 12)),
-          ),
-          _tile(context, Icons.description, 'Terms & Conditions', () => _go(context, '/terms')),
-          _tile(context, Icons.privacy_tip, 'Privacy Policy', () => _go(context, '/privacy')),
-          _tile(context, Icons.groups, 'Community Guidelines', () => _go(context, '/community')),
-          _tile(context, Icons.money_off, 'Refund Policy', () => _go(context, '/refund')),
-          _tile(context, Icons.health_and_safety, 'Health Disclaimer', () => _go(context, '/health-disclaimer')),
-          _tile(context, Icons.delete_forever, 'Delete Account Policy', () => _go(context, '/delete-account')),
-          const Divider(),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: Text('WARNING:  EMERGENCY: This app is NOT ambulance. For emergency, call 112 immediately.', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 12)),
-          ),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: Text('(c) 2026 Love Care Global\nlovecareglobal@gmail.com', style: TextStyle(color: Colors.grey, fontSize: 11)),
-          ),
-        ],
-      ),
-    );
-  }
-  static Widget _tile(BuildContext context, IconData icon, String title, VoidCallback onTap) {
-    return ListTile(
-      leading: Icon(icon, color: const Color(0xFF880E4F)),
-      title: Text(title, style: const TextStyle(color: Color(0xFF4A0A26), fontWeight: FontWeight.w600, fontSize: 14)),
-      trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: Color(0xFF880E4F)),
-      onTap: onTap,
-    );
-  }
-}
-// ================= CEO ANNOUNCEMENT BANNER =================
-class _CeoAnnouncementBanner extends StatefulWidget {
-  const _CeoAnnouncementBanner();
-  @override
-  State<_CeoAnnouncementBanner> createState() => _CeoAnnouncementBannerState();
-}
-class _CeoAnnouncementBannerState extends State<_CeoAnnouncementBanner> {
-  List<Map<String, dynamic>> _posts = [];
-  Map<String, dynamic>? _current;
-  @override
-  void initState() {
-    super.initState();
-    final db = FirebaseDatabase.instance;
-    db.ref('ceoHomePageAnnouncements').orderByChild('createdAt').limitToLast(20).onValue.listen((e) {
-      if (e.snapshot.value is! Map) return;
-      final data = Map<String, dynamic>.from(e.snapshot.value as Map);
-      final list = <Map<String, dynamic>>[];
-      for (final entry in data.entries) {
-        if (entry.value is! Map) continue;
-        final m = Map<String, dynamic>.from(entry.value as Map);
-        if (m['active'] == false) continue;
-        list.add({...m, 'key': entry.key.toString()});
-      }
-      list.sort((a, b) {
-        final ta = int.tryParse('${a['createdAt'] ?? 0}') ?? 0;
-        final tb = int.tryParse('${b['createdAt'] ?? 0}') ?? 0;
-        return tb.compareTo(ta);
-      });
-      if (mounted) setState(() => _posts = list);
-    });
-    db.ref('homePageBanner/current').onValue.listen((e) {
-      if (e.snapshot.value is Map) {
-        final m = Map<String, dynamic>.from(e.snapshot.value as Map);
-        if (mounted) setState(() => _current = m);
-      } else {
-        if (mounted) setState(() => _current = null);
-      }
-    });
-    db.ref('ceoHomePageCurrent').onValue.listen((e) {
-      if (e.snapshot.value is Map) {
-        final m = Map<String, dynamic>.from(e.snapshot.value as Map);
-        if (mounted && _current == null) setState(() => _current = m);
-      }
-    });
-  }
-  Color _parseColor(dynamic v, Color fallback) {
-    try {
-      final s = (v ?? '').toString().trim();
-      if (s.isEmpty) return fallback;
-      var hex = s.replaceAll('#', '');
-      if (hex.length == 6) hex = 'FF$hex';
-      if (hex.length == 8) return Color(int.parse(hex, radix: 16));
-    } catch (_) {}
     return fallback;
   }
-  List<String> _allMediaUrls(Map m, String key) {
-    final urls = <String>[];
-    final list = m[key];
-    if (list is List) {
-      for (final item in list) {
-        if (item is Map) {
-          final u = (item['url'] ?? item['data'] ?? '').toString();
-          if (u.isNotEmpty) urls.add(u);
-        } else if (item is String && item.isNotEmpty) {
-          urls.add(item);
-        }
-      }
-    }
-    return urls;
+
+  num _num(dynamic v) {
+    if (v == null) return 0;
+    if (v is num) return v;
+    return num.tryParse(v.toString()) ?? 0;
   }
-  Uint8List? _base64ToBytes(String s) {
+
+  double _toDouble(dynamic v) => _num(v).toDouble();
+
+  String _id(Map o) => (o['__id'] ?? o['id'] ?? o['bookingId'] ?? '').toString();
+
+  String _normStatus(Map o) {
+    // Cash / rating booleans win: if cash was confirmed in any field,
+    // the booking is cash_confirmed even when status text is stale.
+    if (o['cashConfirmed'] == true || o['cashPaidToNurse'] == true || o['nurseConfirmedCash'] == true || o['cash80Confirmed'] == true) return 'cash_confirmed';
+    if (o['cashReceivedByNurse'] == true) return 'cash_received_by_nurse';
+    var s = (o['status'] ?? o['state'] ?? 'pending').toString().toLowerCase().trim();
+    s = s.replaceAll(' ', '_').replaceAll('-', '_');
+    // camelCase variants that lowercasing alone does not fix.
+    if (s == 'cashconfirmed' || s == 'cash_confirm' || s == 'cashconfirmedbynurse') return 'cash_confirmed';
+    if (s == 'cashreceived' || s == 'cashreceivedbynurse' || s == 'cash_received') return 'cash_received_by_nurse';
+    if (s == 'workdone' || s == 'work_done') return 'work_done_by_nurse';
+    if (s == 'clientconfirmed' || s == 'clientconfirmedfinished' || s == 'client_confirmed') return 'client_confirmed_finished';
+    if (s == 'work_done') return 'work_done_by_nurse';
+    if (s == 'client_confirmed') return 'client_confirmed_finished';
+    return s;
+  }
+
+  // 0=Pending, 1=Accepted, 2=Arrived, 3=Work Done, 4=Client OK, 5=Cash+Rated
+  int _step(Map o) {
+    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true || o['cashPaidToNurse'] == true) return 5;
+    if (o['clientConfirmedFinished'] == true || o['clientOK'] == true) return 4;
+    final s = _normStatus(o);
+    if (s == 'pending') return 0;
+    if (s == 'accepted' || s == 'on_the_way') return 1;
+    if (['arrived', 'in_progress', 'close'].contains(s)) return 2;
+    if (s == 'work_done_by_nurse') return 3;
+    if (s == 'client_confirmed_finished') return 4;
+    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 5;
+    return 0;
+  }
+
+  void _playStepSound(int step) {
+    SoundService.playCustomSound('booking-step-$step');
+  }
+
+  // ===== PERIOD / LOCK / HISTORY - FIX 10/12 =====
+  // Period end = explicit end field if present, else start + days.
+  int _periodEndMs(Map o) {
+    for (final k in ['expectedEndAt', 'endAt', 'endTimeMs', 'timerEndAt', 'expectedEnd', 'periodEndAt']) {
+      final v = _num(o[k]).toInt();
+      if (v > 0) return v;
+    }
+    final start = _num(o['workStartedAt'] ?? o['startWorkAt'] ?? o['startAt'] ?? o['acceptedAt'] ?? o['createdAt'] ?? 0).toInt();
+    if (start <= 0) return 0;
+    final hrs = _num(o['totalHours'] ?? o['durationHours'] ?? 0);
+    if (hrs > 0) return start + (hrs.toDouble() * 60 * 60 * 1000).toInt();
+    final days = _num(o['days'] ?? o['durationDays'] ?? o['duration'] ?? 1);
+    if (days > 0) return start + (days.toDouble() * 24 * 60 * 60 * 1000).toInt();
+    return 0;
+  }
+  String _periodRemainingText(Map o) {
+    final end = _periodEndMs(o);
+    if (end <= 0) return 'Work not started yet - period not reached';
+    final diff = end - DateTime.now().millisecondsSinceEpoch;
+    if (diff <= 0) return 'Time reached - Work Done now open';
+    final days = diff ~/ (24 * 60 * 60 * 1000);
+    final hours = (diff % (24 * 60 * 60 * 1000)) ~/ (60 * 60 * 1000);
+    final mins = (diff % (60 * 60 * 1000)) ~/ (60 * 1000);
+    if (days > 0) return '$days days $hours hrs left';
+    if (hours > 0) return '$hours hrs $mins mins left';
+    return '$mins mins left';
+  }
+  // HARD RULE 10/12: Work Done + Client OK + Cash + Rated can ONLY complete
+  // AFTER the booking period is reached. One gate for all three.
+  bool _canFinishSteps(Map o) => _periodDone(o);
+  void _toastPeriodLocked(Map o) {
+    _toast('Period not reached - ${_periodRemainingText(o)} - Work Done / Client OK / Cash cannot complete yet');
+  }
+  bool _periodDone(Map o) {
+    final end = _periodEndMs(o);
+    if (end <= 0) return false;
+    return DateTime.now().millisecondsSinceEpoch >= end;
+  }
+  // A booking locks the nurse while it is accepted -> client-confirmed AND
+  // its period is NOT done AND it is NOT already in History.
+  bool _locksNurse(Map o) {
+    if (_isHistory(o)) return false;
+    final s = _normStatus(o);
+    // Nurse stays LOCKED through Work Done + Client OK until Cash is confirmed.
+    // Period reaching zero does NOT free her - cash still has to complete.
+    if (!['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return false;
+    return true;
+  }
+  bool get _hasActiveBooking => _offers.any((e) => _locksNurse(e));
+  String _activeBookingId() {
+    try { return _id(_offers.firstWhere((e) => _locksNurse(e))); } catch (_) { return ''; }
+  }
+  // Write busy/available to every place book_nurse reads. Called after _loadAll,
+  // only when the value actually changed, so it never spams Firebase.
+  Future<void> _syncBusyFlag() async {
+    if (ownerUid.isEmpty) return;
+    final busy = _hasActiveBooking;
+    final activeId = busy ? _activeBookingId() : '';
+    final end = busy ? _periodEndMs(_offers.firstWhere((e) => _locksNurse(e))) : 0;
+    final key = '$busy|$activeId|$end|$_isOnline';
+    if (key == _lastBusyKey) return;
+    _lastBusyKey = key;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final data = <String, dynamic>{
+      'isBusy': busy,
+      'status': busy ? 'busy' : (_isOnline ? 'available' : 'offline'),
+      'availability': busy ? 'busy' : (_isOnline ? 'Available' : 'Offline'),
+      'activeBookingId': activeId,
+      'activeBookingEndAt': end,
+      'updatedAt': now,
+    };
+    try { await FirebaseDatabase.instance.ref('nurses/$ownerUid').update(data); } catch (_) {}
+    try { await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').update(data); } catch (_) {}
+    try { await FirebaseFirestore.instance.collection('nurses').doc(ownerUid).set(data, SetOptions(merge: true)); } catch (_) {}
+  }
+  Future<void> _loadPersistedSteps() async {
     try {
-      var clean = s.trim();
-      if (clean.contains(',')) clean = clean.split(',').last;
-      if (clean.length > 2000000) return null;
-      return base64Decode(clean);
-    } catch (_) {
-      return null;
-    }
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('nurse_last_steps_$ownerUid') ?? '';
+      if (raw.isEmpty) return;
+      for (final part in raw.split(',')) {
+        final kv = part.split(':');
+        if (kv.length == 2) { final v = int.tryParse(kv[1]); if (v != null) _lastStep[kv[0]] = v; }
+      }
+    } catch (_) {}
   }
-  Widget _mediaWidget(String url) {
-    if (url.isEmpty) return const SizedBox.shrink();
-    if (url.startsWith('http')) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: Image.network(
-          url,
-          width: double.infinity,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => Container(
-            width: double.infinity,
-            height: 120,
-            color: Colors.black26,
-            child: const Center(child: Text('[Video]  CEO Video / Photo', style: TextStyle(color: Colors.white))),
-          ),
-        ),
-      );
+  Future<void> _savePersistedSteps() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('nurse_last_steps_$ownerUid', _lastStep.entries.map((e) => '${e.key}:${e.value}').join(','));
+    } catch (_) {}
+  }
+
+  double _time(Map o) {
+    final v = o['createdAt'] ?? o['timestamp'] ?? o['bookedAt'] ?? 0;
+    return _toDouble(v);
+  }
+
+  Map<String, dynamic> _mergeBooking(Map<String, dynamic> a, Map<String, dynamic> b) {
+    final out = Map<String, dynamic>.from(a);
+    b.forEach((k, v) {
+      if (v == null) return;
+      if (v is String && v.isEmpty) return;
+      if (v is num && v == 0 && out[k] != null) return;
+      out[k] = v;
+    });
+    return out;
+  }
+
+  Future<void> _init() async {
+    final prefs = await SharedPreferences.getInstance();
+    ownerUid = FirebaseAuth.instance.currentUser?.uid ?? prefs.getString('uid') ?? prefs.getString('nurseUid') ?? '';
+    ownerPhone = prefs.getString('phone') ?? prefs.getString('nursePhone') ?? FirebaseAuth.instance.currentUser?.phoneNumber ?? '';
+    ownerName = prefs.getString('name') ?? prefs.getString('nurseName') ?? '';
+    ownerPhoto = prefs.getString('photo') ?? prefs.getString('photoUrl') ?? '';
+    PushService.init(ownerUid); // FCM token + topic user_<uid>: lets sound come even when app is closed
+    await _loadPersistedSteps(); // old steps known -> first load after reopen stays silent
+    _startLive();
+    _loadOwnerProfile();
+    _listenOwnerRating();
+    _listenLiveRatingRecomputed();
+    await _loadAll();
+    _startNurseLiveMap();
+  }
+
+  Future<void> _loadOwnerProfile() async {
+    if (ownerUid.isEmpty) return;
+    try {
+      final snap = await FirebaseDatabase.instance.ref('nurses/$ownerUid').get();
+      if (snap.exists && snap.value is Map) {
+        final m = Map<String, dynamic>.from(snap.value as Map);
+        if (mounted) setState(() {
+          if ((m['photo'] ?? m['photoURL'] ?? m['photoUrl'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL'] ?? m['photoUrl']).toString();
+          if ((m['name'] ?? m['fullName'] ?? '').toString().isNotEmpty) ownerName = (m['name'] ?? m['fullName']).toString();
+          _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0).toDouble();
+          _ownerRatingCount = _num(m['ratingCount'] ?? 0).toDouble();
+          _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? 'Home Nursing').toString();
+          _isOnline = _asBool(m['online'] ?? m['isOnline'] ?? m['is_online'], _isOnline);
+          if ((m['availability'] ?? '').toString().toLowerCase() == 'offline') _isOnline = false;
+        });
+      }
+    } catch (_) {}
+
+  }
+
+  void _listenLiveRatingRecomputed() {
+    final Map<String, double> vals = {};
+    void recompute() {
+      if (vals.isEmpty) return;
+      final sum = vals.values.fold<double>(0, (a, b) => a + b);
+      if (mounted) setState(() { _ownerRating = sum / vals.length; _ownerRatingCount = vals.length.toDouble(); });
     }
-    if (url.startsWith('data:image')) {
-      final bytes = _base64ToBytes(url);
-      if (bytes != null) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Image.memory(bytes, width: double.infinity, fit: BoxFit.cover),
-        );
+    void addFrom(dynamic v, String key) {
+      if (v is Map) {
+        final m = Map<String, dynamic>.from(v.map((k, vv) => MapEntry(k.toString(), vv)));
+        final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
+        final r = double.tryParse('${m['rating'] ?? m['stars'] ?? m['ratingValue'] ?? ''}') ?? 0;
+        if (r > 0 && (nid.isEmpty || nid == ownerUid)) vals[key] = r;
+      } else if (v is num && v > 0) { vals[key] = v.toDouble(); }
+    }
+    final db = FirebaseDatabase.instance;
+    _ratingDetailSub = db.ref('ratings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'ratings/$k')); recompute(); });
+    db.ref('nurseRatings/$ownerUid').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'nurseRatings/$k')); recompute(); });
+    db.ref('ratingsByNurse/$ownerUid').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) => addFrom(v, 'ratingsByNurse/$k')); recompute(); });
+    db.ref('bookings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) { if (v is Map) { final m = Map<String, dynamic>.from(v.map((kk, vv) => MapEntry(kk.toString(), vv))); if ((m['nurseId'] ?? m['nurseUid'] ?? '').toString() == ownerUid && double.tryParse('${m['rating'] ?? ''}') != null) vals['booking/$k'] = double.parse('${m['rating']}'); } }); recompute(); });
+    FirebaseFirestore.instance.collection('ratings').where('nurseId', isEqualTo: ownerUid).snapshots().listen((s) { for (final d in s.docs) { final m = d.data(); final r = double.tryParse('${m['rating'] ?? m['stars'] ?? ''}') ?? 0; if (r > 0) vals['fs/${d.id}'] = r; } recompute(); });
+  }
+
+  void _listenOwnerRating() {
+    if (ownerUid.isEmpty) return;
+    _ownerRatingSub?.cancel();
+    _ownerRatingSub = FirebaseDatabase.instance.ref('nurses/$ownerUid').onValue.listen((e) {
+      if (e.snapshot.value is! Map) return;
+      final m = Map<String, dynamic>.from(e.snapshot.value as Map);
+      if (!mounted) return;
+      setState(() {
+        _ownerRating = _num(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0).toDouble();
+        _ownerRatingCount = _num(m['ratingCount'] ?? 0).toDouble();
+        if ((m['photo'] ?? m['photoURL'] ?? m['photoUrl'] ?? '').toString().isNotEmpty) ownerPhoto = (m['photo'] ?? m['photoURL'] ?? m['photoUrl']).toString();
+        if ((m['name'] ?? m['fullName'] ?? '').toString().isNotEmpty) ownerName = (m['name'] ?? m['fullName']).toString();
+        _ownerSpecialty = (m['specialty'] ?? m['specialisation'] ?? _ownerSpecialty).toString();
+        _isOnline = _asBool(m['online'] ?? m['isOnline'] ?? m['is_online'], _isOnline);
+        if ((m['availability'] ?? '').toString().toLowerCase() == 'offline') _isOnline = false;
+      });
+    });
+  }
+
+  void _startLive() {
+    if (ownerUid.isEmpty) return;
+    _liveSub?.cancel();
+    _liveSub = FirebaseDatabase.instance.ref('bookings').onValue.listen((_) {
+      _loadAll();
+    });
+    try { FirebaseDatabase.instance.ref('bookingsByNurse/$ownerUid').onValue.listen((_) { _loadAll(); }); } catch (_) {}
+    try { FirebaseFirestore.instance.collection('bookingsByNurse').doc(ownerUid).collection('bookings').snapshots().listen((_) { _loadAll(); }); } catch (_) {}
+    try { FirebaseFirestore.instance.collection('job_offers').doc(ownerUid).collection('offers').snapshots().listen((_) { _loadAll(); }); } catch (_) {}
+  }
+
+  Future<void> _startNurseLiveMap() async {
+    try {
+      LocationPermission perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
+      if (!await Geolocator.isLocationServiceEnabled()) return;
+      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
+      _onNursePos(pos);
+      _nursePosSub = Geolocator.getPositionStream(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 10)).listen(_onNursePos);
+    } catch (_) {}
+  }
+
+  void _onNursePos(Position pos) {
+    _nurseLat = pos.latitude;
+    _nurseLng = pos.longitude;
+    if (!mounted) return;
+    setState(() {
+      _mapMarkers = {
+        Marker(markerId: const MarkerId('nurse'), position: LatLng(pos.latitude, pos.longitude), infoWindow: const InfoWindow(title: 'You')),
+      };
+    });
+    if (!_mapMovedToNurse && _mapController != null) {
+      _mapMovedToNurse = true;
+      _mapController!.animateCamera(CameraUpdate.newLatLngZoom(LatLng(pos.latitude, pos.longitude), 15));
+    }
+    _checkAutoArrival();
+    _syncNurseLocationToFirebase();
+  }
+
+  Future<void> _syncNurseLocationToFirebase() async {
+    if (ownerUid.isEmpty || _nurseLat == null || _nurseLng == null) return;
+    try {
+      await FirebaseDatabase.instance.ref('nurse_locations/$ownerUid').set({
+        'lat': _nurseLat,
+        'lng': _nurseLng,
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      });
+    } catch (_) {}
+  }
+
+  // ===== LOAD ALL - SAVE/READ LOGIC UNTOUCHED, ONLY SOUND TRIGGER ADDED =====
+  Set<String> _myKeys = {};
+  Future<void> _loadAll() async {
+    if (ownerUid.isEmpty) return;
+    final List<Map<String, dynamic>> rtBooked = [];
+    final Set<String> myKeys = {ownerUid};
+    final prefs = await SharedPreferences.getInstance();
+    for (final k in ['uid', 'nurseUid', 'userId']) {
+      final v = prefs.getString(k);
+      if (v != null && v.isNotEmpty) myKeys.add(v);
+    }
+    _myKeys = myKeys;
+    try {
+      final snap = await FirebaseDatabase.instance.ref('bookings').get();
+      if (snap.value is Map) {
+        final map = Map<String, dynamic>.from(snap.value as Map);
+        map.forEach((k, v) {
+          if (v is Map) {
+            final m = Map<String, dynamic>.from(v);
+            m['__id'] = k.toString();
+            rtBooked.add(m);
+          }
+        });
+      }
+    } catch (_) {}
+    try {
+      final fs = FirebaseFirestore.instance;
+      for (final k in myKeys) {
+        try {
+          final s = await fs.collection('bookingsByNurse').doc(k).collection('bookings').get();
+          for (final d in s.docs) {
+            final m = Map<String, dynamic>.from(d.data());
+            m['__id'] = d.id;
+            rtBooked.add(m);
+          }
+        } catch (_) {}
+        try {
+          final s = await fs.collection('job_offers').doc(k).collection('offers').get();
+          for (final d in s.docs) {
+            final m = Map<String, dynamic>.from(d.data());
+            m['__id'] = d.id;
+            rtBooked.add(m);
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    final Map<String, Map<String, dynamic>> seen = {};
+    for (final m in rtBooked) {
+      final id = m['__id'].toString();
+      final nid = (m['nurseId'] ?? '').toString();
+      if (nid.isNotEmpty && nid != ownerUid && !_myKeys.contains(nid)) {
+        if (!seen.containsKey(id)) continue;
+      }
+      if (!seen.containsKey(id)) {
+        seen[id] = m;
+      } else {
+        seen[id] = _mergeBooking(seen[id]!, m);
       }
     }
-    return Container(
-      width: double.infinity,
-      height: 120,
-      decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(12)),
-      child: const Center(child: Text('[Video]  CEO Video Announcement', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-    );
+    _offers = seen.values.toList();
+    _offers.sort((a, b) => _time(b).compareTo(_time(a)));
+
+    // ===== SOUND FIX 10/12 =====
+    // BUG WAS HERE: old code played sound for every booking that was NOT yet
+    // in _lastStep. _lastStep is empty on every fresh open, so opening the
+    // dashboard rang for the OLD CASH CONFIRMED booking too.
+    // NEW: first load after open (and after a persisted-steps load) is SILENT -
+    // just record steps. Sound only when a step moves FORWARD and the change
+    // came from the CLIENT (lastChangedBy != nurse). Own taps never ring.
+    // History bookings (cash_confirmed / completed) never ring.
+    if (!_firstLoadDone) {
+      for (final o in _offers) { _lastStep[_id(o)] = _step(o); }
+      _firstLoadDone = true;
+      _soundPrimed = true;
+    } else {
+      for (final o in _offers) {
+        final id = _id(o);
+        final step = _step(o);
+        final changedBy = (o['lastChangedBy'] ?? '').toString();
+        final prev = _lastStep[id];
+        if (changedBy != 'nurse' && prev != null && step > prev && !_isHistory(o)) {
+          _playStepSound(step);
+        }
+        _lastStep[id] = step;
+      }
+    }
+    await _savePersistedSteps();
+    // LOCK SYNC: busy flag -> nurses / onlineNurses / Firestore, so
+    // book_nurse hides this nurse while her period is not completed.
+    await _syncBusyFlag();
+
+    if (_monitoringBooking != null) {
+      final mid = _id(_monitoringBooking!);
+      final found = _offers.where((e) => _id(e) == mid);
+      if (found.isNotEmpty) _monitoringBooking = Map<String, dynamic>.from(found.first);
+    }
+    if (mounted) setState(() {
+      _loading = false;
+    });
+    _checkAutoArrival();
   }
-  @override
-  Widget build(BuildContext context) {
-    List<Map<String, dynamic>> show = _posts;
-    if (show.isEmpty && _current != null) show = [_current!];
-    if (show.isEmpty) return const SizedBox.shrink();
-    return Column(
-      children: [for (final b in show) _onePost(b)],
-    );
+
+  Future<void> _toggleOnline(bool value) async {
+    if (_onlineSaving || ownerUid.isEmpty) return;
+    if (!value && _activeBookingForMap != null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You have an active booking - cannot go offline')));
+      return;
+    }
+    setState(() => _onlineSaving = true);
+    try {
+      await FirebaseDatabase.instance.ref('nurses/$ownerUid').update({'online': value, 'isOnline': value, 'availability': value ? 'online' : 'offline'});
+      if (mounted) setState(() => _isOnline = value);
+      // Switch stayed ON while app was closed -> re-arm FCM so the NEXT client
+      // trigger still rings without opening the app a second time.
+      if (value) PushService.init(ownerUid);
+      await _syncBusyFlag();
+    } catch (_) {}
+    if (mounted) setState(() => _onlineSaving = false);
   }
-  Widget _onePost(Map b) {
-    final text = (b['text'] ?? b['message'] ?? b['title'] ?? b['announcement'] ?? '').toString();
-    final displayType = (b['displayType'] ?? 'marquee_slow').toString();
-    final speed = (b['speed'] ?? 'slow').toString();
-    final textColor = _parseColor(b['textColor'], Colors.white);
-    final bgColor = _parseColor(b['bgColor'], const Color(0xFF191531));
-    final imageUrls = _allMediaUrls(b, 'images');
-    final videoUrls = _allMediaUrls(b, 'videos');
-    final createdAt = int.tryParse('${b['createdAt'] ?? 0}') ?? 0;
-    final timeStr = createdAt > 0 ? DateTime.fromMillisecondsSinceEpoch(createdAt).toString().substring(0, 16) : '';
-    if (text.isEmpty && imageUrls.isEmpty && videoUrls.isEmpty) return const SizedBox.shrink();
-    final isStatic = displayType == 'static';
-    final isFast = speed == 'fast' || displayType == 'marquee_fast';
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white24),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text('[Announcement]  CEO ANNOUNCEMENT', style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.bold)),
-              ),
-              if (timeStr.isNotEmpty) Text(timeStr, style: const TextStyle(color: Colors.white54, fontSize: 10)),
-            ],
-          ),
-          const SizedBox(height: 8),
-          for (final url in imageUrls) ...[
-            _mediaWidget(url),
-            const SizedBox(height: 10),
-          ],
-          if (text.isNotEmpty)
-            isStatic
-                ? Text(text, style: TextStyle(color: textColor, fontSize: 14, fontWeight: FontWeight.w600, height: 1.4), softWrap: true, maxLines: null, overflow: TextOverflow.visible)
-                : _MovingText(text: text, color: textColor, fast: isFast),
-          for (final url in videoUrls) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(12)),
-              child: Text('[Video]  Video attached (${videoUrls.length}) - see CEO Control', style: const TextStyle(color: Colors.white70, fontSize: 11)),
-            ),
-          ],
-        ],
-      ),
-    );
+
+  Map<String, dynamic>? get _activeBookingForMap {
+    for (final o in _offers) {
+      if (_isHistory(o)) continue;
+      final s = _normStatus(o);
+      if (['accepted', 'on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return o;
+    }
+    return null;
   }
-}
-// TRUE MOVING TEXT
-class _MovingText extends StatefulWidget {
-  final String text;
-  final Color color;
-  final bool fast;
-  const _MovingText({required this.text, required this.color, required this.fast});
-  @override
-  State<_MovingText> createState() => _MovingTextState();
-}
-class _MovingTextState extends State<_MovingText> with SingleTickerProviderStateMixin {
-  late AnimationController _ctrl;
-  @override
-  void initState() {
-    super.initState();
-    final base = widget.text.length * 150;
-    final millis = widget.fast ? base ~/ 2 : base;
-    _ctrl = AnimationController(
-      duration: Duration(milliseconds: millis.clamp(8000, 30000)),
-      vsync: this,
-    )..repeat();
+
+  bool get _cardsHidden {
+    if (_hideCardsManual) return true;
+    return _activeBookingForMap != null;
   }
-  @override
-  void didUpdateWidget(covariant _MovingText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text || oldWidget.fast != widget.fast) {
-      final base = widget.text.length * 150;
-      final millis = widget.fast ? base ~/ 2 : base;
-      _ctrl.duration = Duration(milliseconds: millis.clamp(8000, 30000));
-      _ctrl.reset();
-      _ctrl.repeat();
+
+  void _checkAutoArrival() {
+    final active = _activeBookingForMap;
+    if (active == null) {
+      _arrivalAlreadyMarked = false;
+      _startWorkAlreadyMarked = false;
+      _arrivedAtTime = null;
+      return;
+    }
+    if (_nurseLat == null || _nurseLng == null) return;
+    final plat = _toDouble(active['patientLat'] ?? active['lat'] ?? active['latitude'] ?? _cachedPatientLat ?? 0);
+    final plng = _toDouble(active['patientLng'] ?? active['lng'] ?? active['longitude'] ?? _cachedPatientLng ?? 0);
+    if (plat == 0 && plng == 0) return;
+    _cachedPatientLat = plat;
+    _cachedPatientLng = plng;
+    final dist = Geolocator.distanceBetween(_nurseLat!, _nurseLng!, plat, plng);
+    String stage = '';
+    if (dist <= 100) stage = 'Arrived';
+    else if (dist <= 200) stage = '200m';
+    else if (dist <= 500) stage = '500m';
+    else if (dist <= 1000) stage = '1km';
+    else if (dist <= 2000) stage = '2km';
+    else if (dist <= 5000) stage = '5km';
+    else stage = 'Far';
+    _lastProximityStage = stage;
+    final s = _normStatus(active);
+    if (dist <= _arrivalRadiusMeters && !_arrivalAlreadyMarked && (s == 'accepted' || s == 'on_the_way')) {
+      _arrivalAlreadyMarked = true;
+      _arrivedAtTime = DateTime.now();
+      _updateStatus(active, 'arrived');
+      _syncCeoCentral(active, 'arrived');
+    }
+    if (_arrivedAtTime != null && !_startWorkAlreadyMarked && (s == 'arrived')) {
+      if (DateTime.now().difference(_arrivedAtTime!).inMinutes >= 2) {
+        _startWorkAlreadyMarked = true;
+        _updateStatus(active, 'in_progress');
+        _syncCeoCentral(active, 'in_progress');
+      }
     }
   }
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
+
+  Future<void> _syncCeoCentral(Map o, String status) async {
+    try {
+      final id = _id(o);
+      await FirebaseDatabase.instance.ref('ceo_central/bookings/$id').update({
+        'status': status,
+        'nurseId': ownerUid,
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      await _logCeoEvidence(id, status);
+    } catch (_) {}
   }
-  double _measure(String text) {
-    final p = TextPainter(
-      text: TextSpan(text: text, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-      maxLines: 1,
-      textDirection: TextDirection.ltr,
-    )..layout();
-    return p.width;
+
+  Future<void> _logCeoEvidence(String bookingId, String status) async {
+    try {
+      await FirebaseDatabase.instance.ref('ceo_evidence/$bookingId').push().set({
+        'status': status,
+        'nurseId': ownerUid,
+        'lat': _nurseLat,
+        'lng': _nurseLng,
+        'at': DateTime.now().millisecondsSinceEpoch,
+      });
+    } catch (_) {}
   }
+
+  Future<void> _updateStatus(Map o, String status) async {
+    // HARD BLOCK 10/12: if period not reached, Work Done -> Client OK -> Cash
+    // cannot complete - from ANY button, auto-call, or old cached tap.
+    // This is checked here, not only on the button, so the step cannot be
+    // skipped by tapping fast, by a second device, or by an old app version
+    // writing straight to Firebase.
+    if (['work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(status) && !_canFinishSteps(o)) {
+      _toastPeriodLocked(o);
+      return;
+    }
+    final id = _id(o);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final Map<String, dynamic> update = {'status': status};
+    if (status == 'accepted') update['acceptedAt'] = now;
+    if (status == 'on_the_way') update['onTheWayAt'] = now;
+    if (status == 'arrived') {
+      update['arrivedAt'] = now;
+      _arrivedAtTime = DateTime.now();
+    }
+    if (status == 'in_progress') update['workStartedAt'] = now;
+    if (status == 'work_done_by_nurse') update['workDoneAt'] = now;
+    if (status == 'client_confirmed_finished') update['clientConfirmedAt'] = now;
+    if (status == 'cash_confirmed') update['cashConfirmedAt'] = now;
+    final clientUid = (o['clientId'] ?? o['clientUid'] ?? o['userId'] ?? '').toString();
+    final clientEmail = (o['clientEmail'] ?? o['client_email'] ?? '').toString();
+    final clientEmailKey = clientEmail.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+    final full = Map<String, dynamic>.from(update)..['lastChangedAt'] = now..['updatedAt'] = now..['lastChangedBy'] = 'nurse';
+    final rtdb = FirebaseDatabase.instance;
+    final fs = FirebaseFirestore.instance;
+    try { await rtdb.ref('bookings/$id').update(full); } catch (_) {}
+    try { await rtdb.ref('bookingsByNurse/$ownerUid/$id').update(full); } catch (_) {}
+    try { await rtdb.ref('nurseBookings/$ownerUid/$id').update(full); } catch (_) {}
+    if (clientUid.isNotEmpty) {
+      try { await rtdb.ref('bookingsByClient/$clientUid/$id').update(full); } catch (_) {}
+      try { await rtdb.ref('clientBookings/$clientUid/$id').update(full); } catch (_) {}
+    }
+    if (clientEmailKey.isNotEmpty) {
+      try { await rtdb.ref('bookingsByClient/$clientEmailKey/$id').update(full); } catch (_) {}
+    }
+    try { await fs.collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    try { await fs.collection('bookingsByNurse').doc(ownerUid).collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    try { await fs.collection('job_offers').doc(ownerUid).collection('offers').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    if (clientUid.isNotEmpty) {
+      try { await fs.collection('bookingsByClient').doc(clientUid).collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    }
+    if (clientEmail.isNotEmpty) {
+      try { await fs.collection('bookingsByClient').doc(clientEmail).collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+      try { await fs.collection('bookingsByClient').doc(clientEmailKey).collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    }
+    try { await fs.collection('ceoBookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    _syncCeoCentral(o, status);
+    _loadAll();
+  }
+
+  Future<void> _openMaps(Map o) async {
+    final lat = _toDouble(o['patientLat'] ?? o['lat'] ?? 0);
+    final lng = _toDouble(o['patientLng'] ?? o['lng'] ?? 0);
+    if (lat == 0 && lng == 0) return;
+    final url = Uri.parse('https://www.google.com/maps/dir/?api=1&destination=$lat,$lng');
+    if (await canLaunchUrl(url)) await launchUrl(url, mode: LaunchMode.externalApplication);
+  }
+
+  String _money(dynamic v) {
+    if (v == null) return 'GHS 0';
+    final n = v is num ? v : num.tryParse(v.toString()) ?? 0;
+    return 'GHS ${n.toStringAsFixed(0)}';
+  }
+
+  String _date(dynamic ms) {
+    if (ms == null) return '';
+    final n = ms is num ? ms.toInt() : int.tryParse(ms.toString()) ?? 0;
+    if (n <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(n);
+    return '${d.day}/${d.month}/${d.year} ${d.hour}:${d.minute.toString().padLeft(2, '0')}';
+  }
+
+  String _fmtTimer(Map o) {
+    final start = _num(o['workStartedAt'] ?? o['arrivedAt'] ?? 0).toInt();
+    if (start == 0) return '00:00:00';
+    final secs = ((DateTime.now().millisecondsSinceEpoch - start) / 1000).toInt();
+    final h = secs ~/ 3600;
+    final m = (secs % 3600) ~/ 60;
+    final s = secs % 60;
+    return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  Widget _timelineDot(bool done) {
+    return Container(width: 26, height: 26, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : Colors.transparent, border: Border.all(color: Colors.white, width: 2)), child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : null);
+  }
+
+  void _toast(String m) { if (!mounted) return; ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m))); }
+  bool _isHistory(Map o) {
+    final s = _normStatus(o);
+    if (['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'rejected', 'refund_paid'].contains(s)) return true;
+    // CASH CONFIRMED = done. This was the screenshot bug: cash_confirmed
+    // was missing from this list, so BK_... stayed on the map with
+    // Active: 1 even with all 6 balls green. It must live in History only.
+    if (s == 'cash_confirmed') return true;
+    // Rated = cash already happened (rating only opens after cash).
+    if (o['rated'] == true) return true;
+    // Period finished + Work Done / Client OK -> History. Same rule as
+    // My Bookings (client side). Confirm / Cash buttons still show on
+    // the History card, so nothing is lost by the move.
+    if (_periodDone(o) && ['work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return true;
+    return false;
+  }
+  Future<void> _deleteHistoryBooking(Map o) async {
+    final id = _id(o);
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Delete history?'), content: Text('Delete $id from History? This cannot be undone.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Delete', style: TextStyle(color: Colors.white)))]));
+    if (ok != true) return;
+    try { await FirebaseDatabase.instance.ref('bookings/$id').remove(); } catch (_) {}
+    try { await FirebaseDatabase.instance.ref('bookingsByNurse/$ownerUid/$id').remove(); } catch (_) {}
+    try { await FirebaseFirestore.instance.collection('bookings').doc(id).delete(); } catch (_) {}
+    try { await FirebaseFirestore.instance.collection('bookingsByNurse').doc(ownerUid).collection('bookings').doc(id).delete(); } catch (_) {}
+    try { await FirebaseFirestore.instance.collection('job_offers').doc(ownerUid).collection('offers').doc(id).delete(); } catch (_) {}
+    if (mounted) setState(() => _offers.removeWhere((e) => _id(e) == id));
+    _toast('History deleted');
+  }
+  void _openHistory() { Navigator.pop(context); setState(() => _tab = 'History'); }
+
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, c) {
-        final screenW = c.maxWidth;
-        final textW = _measure(widget.text);
-        final total = screenW + textW;
-        return SizedBox(
-          width: screenW,
-          height: 22,
-          child: ClipRect(
-            child: AnimatedBuilder(
-              animation: _ctrl,
-              builder: (_, __) {
-                final dx = screenW - (_ctrl.value * total);
-                return Transform.translate(
-                  offset: Offset(dx, 0),
-                  child: Text(
-                    widget.text,
-                    style: TextStyle(color: widget.color, fontSize: 14, fontWeight: FontWeight.w600),
-                    softWrap: false,
-                    maxLines: 1,
-                    overflow: TextOverflow.visible,
-                  ),
-                );
-              },
+    final pending = _offers.where((e) => _normStatus(e) == 'pending').length;
+    // Active = NOT History. cash_confirmed must NOT count as active -
+    // that was why the top still said Active: 1 for a finished booking.
+    final active = _offers.where((e) => !_isHistory(e) && ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cancel_requested'].contains(_normStatus(e))).length;
+    final labels = ['Pending', 'Accepted', 'Arrived', 'Work Done', 'Client OK', 'Cash + Rated'];
+
+    return Scaffold(
+      key: _scaffoldKey,
+      backgroundColor: darkBg,
+      drawer: Drawer(
+        backgroundColor: Colors.white,
+        child: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            DrawerHeader(
+              decoration: const BoxDecoration(color: Color(0xFF880E4F)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CircleAvatar(radius: 26, backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null, child: ownerPhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null),
+                  const SizedBox(height: 6),
+                  Text(ownerName.isEmpty ? 'Nurse' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 17)),
+                  Text('$_ownerSpecialty • ⭐ ${_ownerRating.toStringAsFixed(1)} (${_ownerRatingCount.toInt()})', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                ],
+              ),
             ),
-          ),
-        );
-      },
+            ListTile(leading: const Icon(Icons.work, color: Color(0xFF880E4F)), title: const Text('My Job Offers'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/my-job-offers'); }),
+            ListTile(leading: const Icon(Icons.history, color: Color(0xFF880E4F)), title: const Text('History'), onTap: _openHistory),
+            ListTile(leading: const Icon(Icons.settings, color: Color(0xFF880E4F)), title: const Text('Nurse Settings'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-settings'); }),
+            ListTile(leading: const Icon(Icons.volume_up, color: Color(0xFF880E4F)), title: const Text('Sound Settings'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sound-settings'); }),
+            ListTile(leading: const Icon(Icons.sos, color: Color(0xFF880E4F)), title: const Text('SOS'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sos'); }),
+            ListTile(leading: const Icon(Icons.chat, color: Color(0xFF880E4F)), title: const Text('Group Chat'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-group-chat'); }),
+            ListTile(leading: const Icon(Icons.report, color: Color(0xFF880E4F)), title: const Text('Complaint'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-complaint'); }),
+          ],
+        ),
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator(color: Colors.white))
+          : Column(
+              children: [
+                Container(
+                  color: darkPink,
+                  padding: const EdgeInsets.fromLTRB(12, 40, 12, 12),
+                  child: Row(
+                    children: [
+                      IconButton(icon: const Icon(Icons.menu, color: Colors.white), onPressed: () => _scaffoldKey.currentState?.openDrawer()),
+                      CircleAvatar(radius: 24, backgroundImage: ownerPhoto.isNotEmpty ? NetworkImage(ownerPhoto) : null, child: ownerPhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(ownerName.isEmpty ? 'Nurse Dashboard' : ownerName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                            Text('$_ownerSpecialty • ⭐ ${_ownerRating.toStringAsFixed(1)} (${_ownerRatingCount.toInt()}) • Pending: $pending • Active: $active', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                          ],
+                        ),
+                      ),
+                      Switch(value: _isOnline, onChanged: _toggleOnline, activeColor: Colors.green),
+                      Text(_isOnline ? 'ONLINE' : 'OFFLINE', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11)),
+                    ],
+                  ),
+                ),
+                if (_monitoringBooking != null)
+                  Container(
+                    width: double.infinity,
+                    color: const Color(0xFFFFF3F6),
+                    padding: const EdgeInsets.all(10),
+                    child: Text('Monitoring: ${_monitoringBooking!['service'] ?? 'Booking'} • ${_monitoringBooking!['__id'] ?? ''} • ${_lastProximityStage}', style: const TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold, fontSize: 13)),
+                  ),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      GoogleMap(
+                        initialCameraPosition: CameraPosition(target: LatLng(_nurseLat ?? 5.6037, _nurseLng ?? -0.1870), zoom: 14),
+                        markers: _mapMarkers,
+                        myLocationEnabled: true,
+                        onMapCreated: (c) => _mapController = c,
+                      ),
+                      Positioned(
+                        left: 12, right: 12, top: 8,
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(color: Colors.black.withOpacity(0.7), borderRadius: BorderRadius.circular(10)),
+                          child: Row(children: [
+                            Expanded(child: GestureDetector(onTap: () => setState(() => _tab = 'My Bookings'), child: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: _tab == 'My Bookings' ? Colors.white.withOpacity(0.25) : Colors.transparent, borderRadius: BorderRadius.circular(8)), child: Text('My Bookings (${_offers.where((e) => !_isHistory(e)).length})', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontWeight: _tab == 'My Bookings' ? FontWeight.bold : FontWeight.normal))))),
+                            Expanded(child: GestureDetector(onTap: () => setState(() => _tab = 'History'), child: Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: _tab == 'History' ? Colors.white.withOpacity(0.25) : Colors.transparent, borderRadius: BorderRadius.circular(8)), child: Text('History (${_offers.where((e) => _isHistory(e)).length})', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontWeight: _tab == 'History' ? FontWeight.bold : FontWeight.normal))))),
+                          ]),
+                        ),
+                      ),
+                      if (!_cardsHidden)
+                        Positioned(
+                          left: 0, right: 0, bottom: 0, top: 120,
+                          child: (_tab == 'History' ? _offers.where((e) => _isHistory(e)).toList() : _offers.where((e) => !_isHistory(e)).toList()).isEmpty
+                              ? const Center(child: Text('No bookings yet', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))
+                              : ListView.builder(
+                                  padding: const EdgeInsets.all(12),
+                                  itemCount: (_tab == 'History' ? _offers.where((e) => _isHistory(e)).toList() : _offers.where((e) => !_isHistory(e)).toList()).length,
+                                  itemBuilder: (context, i) {
+                                    final o = (_tab == 'History' ? _offers.where((e) => _isHistory(e)).toList() : _offers.where((e) => !_isHistory(e)).toList())[i];
+                                    final s = _normStatus(o);
+                                    final step = _step(o);
+                                    final service = (o['service'] ?? o['serviceType'] ?? 'Service').toString();
+                                    final client = (o['clientName'] ?? o['client_name'] ?? 'Client').toString();
+                                    return Card(
+                                      color: cardBg,
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(14),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                              children: [
+                                                Expanded(child: Text('$service • ${_id(o)}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14))),
+                                                Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)), child: Text(s.replaceAll('_', ' ').toUpperCase(), style: const TextStyle(color: Color(0xFF880E4F), fontSize: 10, fontWeight: FontWeight.bold))),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Text('Client: $client • ${_money(o['amount'] ?? o['price'])}', style: const TextStyle(color: Colors.white)),
+                                            Text('Date: ${_date(o['createdAt'])}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                                            if (o['address'] != null) Text('Address: ${o['address']}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                                            const SizedBox(height: 10),
+                                            Row(children: List.generate(6, (idx) {
+                                              final done = idx <= step;
+                                              return Expanded(child: Column(children: [ _timelineDot(done), const SizedBox(height: 4), Text(labels[idx], textAlign: TextAlign.center, style: TextStyle(color: done ? Colors.greenAccent : Colors.white70, fontSize: 9, fontWeight: done ? FontWeight.bold : FontWeight.normal)) ]));
+                                            })),
+                                            const SizedBox(height: 10),
+                                            Container(
+                                              width: double.infinity,
+                                              padding: const EdgeInsets.all(10),
+                                              decoration: BoxDecoration(color: Colors.white.withOpacity(0.12), borderRadius: BorderRadius.circular(12)),
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  const Text('System monitoring ON - Arrived go mark green', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                                                  Text('Proximity: $_lastProximityStage • System marked Arrived automatically if you dey patient location', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                                                  if (s == 'in_progress' || s == 'arrived' || s == 'close') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Work Done now open • Nurse still LOCKED until cash' : 'WORKING - ${_periodRemainingText(o)} • Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                  if (s == 'work_done_by_nurse' || s == 'client_confirmed_finished') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Next step now open' : 'Period not reached - ${_periodRemainingText(o)} • Next step LOCKED', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(height: 10),
+                                            Wrap(
+                                              spacing: 8, runSpacing: 8,
+                                              children: [
+                                                if (s == 'pending') ElevatedButton(onPressed: () => _updateStatus(o, 'accepted'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept', style: TextStyle(color: Colors.white))),
+                                                if (s == 'pending') ElevatedButton(onPressed: () => _updateStatus(o, 'rejected'), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white))),
+                                                if (s == 'accepted') ElevatedButton(onPressed: () => _updateStatus(o, 'on_the_way'), child: const Text('On The Way')),
+                                                if (s == 'on_the_way') ElevatedButton(onPressed: () => _updateStatus(o, 'arrived'), child: const Text('Arrived')),
+                                                if (s == 'arrived') ElevatedButton(onPressed: () => _updateStatus(o, 'in_progress'), child: const Text('Start Work')),
+                                                if (s == 'in_progress' || s == 'close') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'work_done_by_nurse') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Work Done' : 'Work Done LOCKED - ${_periodRemainingText(o)}', style: const TextStyle(color: Colors.white))),
+                                                if (s == 'work_done_by_nurse') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'client_confirmed_finished') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.blue : Colors.grey), child: Text(_canFinishSteps(o) ? 'Client OK' : 'Client OK LOCKED - ${_periodRemainingText(o)}', style: const TextStyle(color: Colors.white))),
+                                                if (s == 'client_confirmed_finished') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'cash_confirmed') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Cash + Rated' : 'Cash LOCKED - ${_periodRemainingText(o)}', style: const TextStyle(color: Colors.white))),
+                                                ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
+                                                OutlinedButton(onPressed: () async { await SoundService.playCustomSound('test'); }, style: OutlinedButton.styleFrom(foregroundColor: Colors.white), child: const Text('Test Sound')),
+                                                if (_isHistory(o)) OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(o), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                      if (_cardsHidden)
+                        Positioned(
+                          left: 12, right: 12, bottom: 12,
+                          child: Row(
+                            children: [
+                              Expanded(child: ElevatedButton(onPressed: () => setState(() => _hideCardsManual = !_hideCardsManual), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: Text(_hideCardsManual ? 'Show Cards' : 'Hide - Clear Map', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)))),
+                            ],
+                          ),
+                        ),
+                      Positioned(
+                        top: 10, right: 10,
+                        child: ElevatedButton(onPressed: () => setState(() => _hideCardsManual = !_hideCardsManual), style: ElevatedButton.styleFrom(backgroundColor: Colors.white), child: Text(_hideCardsManual ? 'Show Cards' : 'Hide - Clear Map', style: const TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold))),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
     );
   }
 }
