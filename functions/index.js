@@ -674,6 +674,11 @@ async function sendOtpCore(request) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'api-key': S.arkeselKey },
         body: JSON.stringify({
+          // FIX 2026-12-11: Arkesel live API validates `number` field, not `phone_number` alone.
+          // Error was: "The number field is required."
+          // Docs contradict each other (one says `number` with +, one says `phone_number` without +).
+          // Send BOTH so either validator passes: number = +233..., phone_number = 233... digits.
+          number: phone,
           phone_number: digits,
           sender_id: S.arkeselSender,
           message: 'Love Care Global: Your code is %otp_code%. Do not share. Valid for 5 minutes.',
@@ -723,7 +728,7 @@ async function verifyOtpCore(request) {
       const res = await fetch('https://sms.arkesel.com/api/otp/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'api-key': S.arkeselKey },
-        body: JSON.stringify({ phone_number: digits, code }),
+        body: JSON.stringify({ number: phone, phone_number: digits, code }),
       });
       const j = await res.json().catch(() => ({}));
       console.log('Arkesel OTP verify for', digits, 'http', res.status, JSON.stringify(j).slice(0, 300));
