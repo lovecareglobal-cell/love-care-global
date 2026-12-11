@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -37,8 +38,6 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
   int _resendSeconds = 0;
   Timer? _resendTimer;
   String _otpStatus = '';
-  String _verificationId = '';
-  int? _resendToken;
   final _picker = ImagePicker();
 
   static const List<Map<String, String>> _countries = [
@@ -181,7 +180,6 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
       await prefs.setString('client_pending_countryCode', _selectedDialCode);
       await prefs.setString('client_pending_country', _selectedCountryName);
       await prefs.setString('client_pending_password', _pass.text);
-      await prefs.setString('client_pending_verificationId', _verificationId);
       if (_photo != null) await prefs.setString('client_pending_photo_path', _photo!.path);
     } catch (_) {}
   }
@@ -220,7 +218,6 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
         }
       }
       if (_pass.text.isEmpty) _pass.text = prefs.getString('client_pending_password') ?? '';
-      _verificationId = prefs.getString('client_pending_verificationId') ?? '';
       final photoPath = prefs.getString('client_pending_photo_path');
       if (_photo == null && photoPath != null && photoPath.isNotEmpty) {
         try { _photo = XFile(photoPath); } catch (_) {}
@@ -250,30 +247,25 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
     }
     setState(() { _otpSending = true; _otpStatus = 'Sending SMS OTP to $_fullPhone...'; });
     try {
-      await FirebaseAuth.instance.verifyPhoneNumber(
-        phoneNumber: _fullPhone,
-        timeout: const Duration(seconds: 60),
-        forceResendingToken: _resendToken,
-        verificationCompleted: (PhoneAuthCredential cred) async {
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('SMS auto-detected! Verifying...')));
-          await _finishWithPhoneCredential(cred);
-        },
-        verificationFailed: (FirebaseAuthException e) {
-          if (!mounted) return;
-          setState(() { _otpSending = false; _otpStatus = 'Failed to send SMS: ${e.message}'; });
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('SMS failed: ${e.message}'), backgroundColor: Colors.red));
-        },
-        codeSent: (String verId, int? token) async {
-          _verificationId = verId;
-          _resendToken = token;
-          await _savePendingOtp();
-          if (!mounted) return;
-          setState(() { _otpSending = false; _waitingOtp = true; _otpStatus = 'SMS OTP sent to $_fullPhone. Enter 6-digit code.'; });
-          _startResendCountdown();
-        },
-        codeAutoRetrievalTimeout: (String verId) { _verificationId = verId; },
-      );
+      final res = await FirebaseFunctions.instance.httpsCallable('sendOtp').call({'phone': _fullPhone});
+      final d = (res.data is Map) ? Map<String, dynamic>.from(res.data as Map) : <String, dynamic>{};
+      if (d['ok'] == true) {
+        await _savePendingOtp();
+        if (!mounted) return;
+        setState(() { _otpSending = false; _waitingOtp = true; _otpStatus = 'SMS OTP sent to $_fullPhone. Enter 6-digit code.'; });
+        _startResendCountdown();
+      } else if (d['reason'] == 'wait') {
+        if (mounted) setState(() { _otpSending = false; _otpStatus = 'Wait ${d['retryIn'] ?? 30}s before resending.'; });
+      } else {
+        if (mounted) setState(() { _otpSending = false; _otpStatus = (d['message'] ?? 'SMS failed. Check Arkesel balance, then tap Resend.').toString(); });
+      }
+    } on FirebaseFunctionsException catch (e) {
+      if (!mounted) return;
+      if (e.code == 'not-found') {
+        setState(() { _otpSending = false; _otpStatus = 'sendOtp not found. Deploy functions/index.js first, then Resend.'; });
+      } else {
+        setState(() { _otpSending = false; _otpStatus = 'Failed to send SMS: ${e.message ?? e.code}'; });
+      }
     } catch (e) {
       if (mounted) setState(() { _otpSending = false; _otpStatus = 'Failed: $e'; });
     }
@@ -284,23 +276,27 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Enter complete 6-digit SMS code')));
       return;
     }
-    if (_verificationId.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No OTP sent yet. Tap Resend OTP first.'), backgroundColor: Colors.red));
-      return;
-    }
     setState(() => _loading = true);
     try {
-      final cred = PhoneAuthProvider.credential(verificationId: _verificationId, smsCode: _otpCode);
-      await _finishWithPhoneCredential(cred);
+      final res = await FirebaseFunctions.instance.httpsCallable('verifyOtp').call({'phone': _fullPhone, 'code': _otpCode});
+      final d = (res.data is Map) ? Map<String, dynamic>.from(res.data as Map) : <String, dynamic>{};
+      if (d['ok'] == true) {
+        await _finishAfterCustomOtp();
+      } else {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text((d['message'] ?? 'Wrong code. Try again.').toString()), backgroundColor: Colors.red));
+        if (mounted) setState(() => _loading = false);
+      }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Wrong OTP: $e'), backgroundColor: Colors.red));
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  // After SMS OTP verified -> Auth user MUST have phoneNumber saved
-  // We link Phone + Email/Password to SAME Auth user, so Firebase Console shows phone + email
-  Future<void> _finishWithPhoneCredential(PhoneAuthCredential phoneCred) async {
+  // After SMS OTP verified via index.js verifyOtp (Arkesel / Twilio) -> NO reCAPTCHA, NO Firebase phone auth.
+  // Firebase Auth cannot store phoneNumber without a PhoneAuthCredential, so phone is saved
+  // in Firestore + RTDB profile (where the app actually reads it). Login stays Phone + Password
+  // via phones/{digits} -> hidden email lookup in client_login.dart.
+  Future<void> _finishAfterCustomOtp() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final name = _name.text.trim().isNotEmpty ? _name.text.trim() : (prefs.getString('client_pending_name') ?? '');
@@ -313,60 +309,22 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
 
       if (password.isEmpty) throw Exception('Password missing. Go back and enter password again.');
 
-      // 1. Sign in with Phone OTP first - this user ALREADY has phoneNumber in Auth
+      // Create Email/Password user. If it already exists, sign in with it.
       try {
-        await FirebaseAuth.instance.signInWithCredential(phoneCred);
-      } catch (e) {
-        final cur = FirebaseAuth.instance.currentUser;
-        if (cur == null) rethrow;
-      }
-
-      // 2. Try link Email/Password to this Phone user - BEST CASE: Same user gets phone + email
-      bool linked = false;
-      try {
-        final emailCred = EmailAuthProvider.credential(email: emailForAuth, password: password);
-        await FirebaseAuth.instance.currentUser!.linkWithCredential(emailCred);
-        linked = true;
-      } catch (linkErr) {
-        // Email already exists - sign in with Email, then LINK PHONE to Email user
+        await FirebaseAuth.instance.createUserWithEmailAndPassword(email: emailForAuth, password: password);
+      } catch (createErr) {
         try {
-          await FirebaseAuth.instance.signOut();
           await FirebaseAuth.instance.signInWithEmailAndPassword(email: emailForAuth, password: password);
-          try {
-            await FirebaseAuth.instance.currentUser!.linkWithCredential(phoneCred);
-            linked = true;
-          } catch (phoneLinkErr) {
-            print('Phone link failed (already linked elsewhere): $phoneLinkErr');
-            linked = false;
-          }
         } catch (_) {
-          try {
-            await FirebaseAuth.instance.signOut();
-            await FirebaseAuth.instance.createUserWithEmailAndPassword(email: emailForAuth, password: password);
-            try {
-              await FirebaseAuth.instance.currentUser!.linkWithCredential(phoneCred);
-              linked = true;
-            } catch (_) {}
-          } catch (createErr) {
-            await FirebaseAuth.instance.signInWithCredential(phoneCred);
-          }
+          try { await FirebaseAuth.instance.signOut(); } catch (_) {}
+          await FirebaseAuth.instance.createUserWithEmailAndPassword(email: emailForAuth, password: password);
         }
       }
 
       final user = FirebaseAuth.instance.currentUser!;
       final uid = user.uid;
 
-      // 3. FORCE Auth to save phone + name + photo - this is what shows for Firebase Console
-      try {
-        if ((user.phoneNumber == null || user.phoneNumber!.isEmpty) && linked == false) {
-          try {
-            await user.updatePhoneNumber(phoneCred);
-          } catch (_) {}
-        }
-      } catch (_) {}
-      try {
-        await user.updateDisplayName(name);
-      } catch (_) {}
+      try { await user.updateDisplayName(name); } catch (_) {}
 
       String? photoUrl;
       if (_photo != null) {
@@ -378,14 +336,14 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
       try { await user.reload(); } catch (_) {}
 
       final finalUser = FirebaseAuth.instance.currentUser!;
-      print('AUTH SAVED: uid=$uid email=${finalUser.email} phone=${finalUser.phoneNumber} name=${finalUser.displayName}');
+      print('AUTH SAVED: uid=$uid email=${finalUser.email} phone=$phone name=${finalUser.displayName}');
 
       final nowMs = DateTime.now().millisecondsSinceEpoch;
 
       final firestoreData = <String, Object?>{
         'uid': uid, 'id': uid, 'name': name, 'fullName': name, 'username': username,
         'email': emailForAuth, 'realEmail': realEmail, 'phone': phone, 'phoneNumber': phone,
-        'authPhone': finalUser.phoneNumber ?? phone,
+        'authPhone': phone,
         'countryCode': _selectedDialCode, 'country': _selectedCountryName,
         'role': 'client', 'type': 'client', 'status': 'approved', 'isApproved': true, 'approved': true,
         'approvalStatus': 'approved', 'canLogin': true, 'phoneVerified': true, 'otpVerified': true,
@@ -398,7 +356,7 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
       final rtdbData = <String, Object?>{
         'uid': uid, 'id': uid, 'name': name, 'fullName': name, 'username': username,
         'email': emailForAuth, 'realEmail': realEmail, 'phone': phone, 'phoneNumber': phone,
-        'authPhone': finalUser.phoneNumber ?? phone,
+        'authPhone': phone,
         'countryCode': _selectedDialCode, 'country': _selectedCountryName,
         'role': 'client', 'type': 'client', 'status': 'approved', 'isApproved': true, 'approved': true,
         'approvalStatus': 'approved', 'canLogin': true, 'phoneVerified': true, 'otpVerified': true,
@@ -423,7 +381,7 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
       await _clearPending();
       if (!mounted) return;
       setState(() { _waitingOtp = false; _loading = false; });
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Phone OTP verified! Auth saved phone ${finalUser.phoneNumber ?? phone}. Login with Phone + Password now.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Phone OTP verified! Login with Phone + Password now.')));
       await FirebaseAuth.instance.signOut();
       if (!mounted) return;
       Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const ClientLoginPage()));
@@ -530,11 +488,11 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
   Widget build(BuildContext context) {
     if (_waitingOtp) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Enter SMS OTP'), backgroundColor: Colors.purple, foregroundColor: Colors.white),
+        appBar: AppBar(title: const Text('Enter SMS OTP'), backgroundColor: const Color(0xFFC2185B), foregroundColor: Colors.white),
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Icon(Icons.sms_outlined, size: 70, color: Colors.purple),
+            const Icon(Icons.sms_outlined, size: 70, color: const Color(0xFFC2185B)),
             const SizedBox(height: 16),
             Text('We sent 6-digit SMS code to\n$_fullPhone', textAlign: TextAlign.center, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
@@ -542,11 +500,11 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
             const SizedBox(height: 24),
             Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: List.generate(6, (i) => _otpBox(i))),
             const SizedBox(height: 16),
-            if (_otpStatus.isNotEmpty) Text(_otpStatus, textAlign: TextAlign.center, style: const TextStyle(color: Colors.purple)),
+            if (_otpStatus.isNotEmpty) Text(_otpStatus, textAlign: TextAlign.center, style: const TextStyle(color: const Color(0xFFC2185B))),
             const SizedBox(height: 20),
             _loading ? const Center(child: CircularProgressIndicator()) : ElevatedButton(
               onPressed: _verifyOtp,
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.purple, padding: const EdgeInsets.symmetric(vertical: 14)),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 14)),
               child: const Text('VERIFY SMS OTP', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
             ),
             const SizedBox(height: 12),
@@ -560,7 +518,7 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
       );
     }
     return Scaffold(
-      appBar: AppBar(title: const Text('Client Registration'), backgroundColor: Colors.purple, foregroundColor: Colors.white),
+      appBar: AppBar(title: const Text('Client Registration'), backgroundColor: const Color(0xFFC2185B), foregroundColor: Colors.white),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(children: [
