@@ -1,15 +1,12 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
-import 'sound_settings.dart';
-import 'book_nurse.dart';
 
 /// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT
 /// SAVE: Privately at RTDB
@@ -22,15 +19,6 @@ import 'book_nurse.dart';
 ///   Firestore bookingsByClient/<myEmail>/bookings/<BK> (fallback to find nurseId)
 /// UBER JOURNEY: Reads proximityMessage / proximityEta / journeyUpdate / nurseDistanceMeters from Firestore nurse
 /// ALL LOGICS: _normStatus, Timer, Confirm Finished, Confirm Cash, 3-way Cancel, Track, Rate, Unlock
-/// HARD RULE 10/12: If period not reached, Work Done -> Client OK -> Cash -> Rate CANNOT complete.
-/// _confirmFinished / _confirmCashPaid / _rateNurse already return early when !_timerDone.
-/// Buttons below now show grey LOCKED + remaining time instead of looking clickable.
-/// COUNTDOWN + AUTO-HISTORY: every booking card shows a live per-booking
-/// countdown (days / hrs / mins / secs, ticks every 1 sec). The second the
-/// period finishes, the booking leaves My Bookings and appears in History.
-/// Confirm / Cash / Rate buttons still show on the History card, so nothing is lost.
-/// EXTENSION: after rating, client can book SAME nurse again for a continual
-/// extended booking by paying another 20% - Extend button on rated bookings.
 
 class MyBookingsScreen extends StatefulWidget {
   const MyBookingsScreen({super.key});
@@ -51,12 +39,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   String myPhoto = '';
   String? mySelectedNurseId;
   StreamSubscription? _fsSub;
-  final List<StreamSubscription> _liveSubs = [];
   Timer? _refreshTimer;
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final Map<String, int> _lastStep = {};
-  final Set<String> _notifiedFinished = {};
   bool _firstLoadDone = false;
   bool _soundOn = true;
   bool _journeyChecking = false;
@@ -70,25 +56,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void initState() {
     super.initState();
     _collectIdentities().then((_) => _loadAllFromFirestoreNurse());
-    _collectIdentities().then((_) => _startLiveListeners());
     SharedPreferences.getInstance().then((p) { _soundOn = p.getBool('soundEnabled') ?? p.getBool('soundOn') ?? true; });
-    // COUNTDOWN: tick every 1 sec so every booking card counts down live.
-    // Reload from Firestore every 10th tick so journey updates still show live.
-    int tick = 0;
-    _refreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      tick++;
-      // Toast once when a period finishes - card is about to move to History.
-      for (final b in bookings) {
-        final id = _key(b);
-        if (id.isEmpty || _notifiedFinished.contains(id)) continue;
-        if (_timerDone(b) && ['in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(_status(b))) {
-          _notifiedFinished.add(id);
-          _toast('$id period finished - Moved to History - Confirm / Cash / Rate in History');
-        }
-      }
-      if (mounted) setState(() {});
-      if (tick % 10 == 0) _loadAllFromFirestoreNurse(silent: true);
+    // Re-read every 10 sec like Uber - so journey updates show live
+    _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted) _loadAllFromFirestoreNurse(silent: true);
     });
     Future.delayed(const Duration(seconds: 8), () {
       if (mounted && isLoading) setState(() => isLoading = false);
@@ -99,7 +70,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void dispose() {
     _fsSub?.cancel();
     _refreshTimer?.cancel();
-    for (final s in _liveSubs) { s.cancel(); }
     super.dispose();
   }
 
@@ -130,68 +100,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       myEmails.add(email.trim().toLowerCase());
       myEmails.add(email.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_'));
     }
-    if (uid.isNotEmpty) {
-      myUids.add(uid);
-      // CLOSED-APP: index.js sends booking pushes to topic 'user_<uid>'.
-      // Join it here (main.dart also does it) so a closed client app still gets nurse Accept / Arrived pushes.
-      try { await FirebaseMessaging.instance.subscribeToTopic('user_' + uid); } catch (_) {}
-      try {
-        final token = await FirebaseMessaging.instance.getToken();
-        if (token != null && token.isNotEmpty) {
-          try { await FirebaseDatabase.instance.ref('users/$uid/fcmToken').set(token); } catch (_) {}
-          try { await FirebaseDatabase.instance.ref('clients/$uid/fcmToken').set(token); } catch (_) {}
-        }
-      } catch (_) {}
-    }
+    if (uid.isNotEmpty) myUids.add(uid);
     if (mounted) setState(() {});
-  }
-
-
-  Map _mergeBooking(Map existing, Map incoming) {
-    // Never let a stale copy downgrade a newer confirm/cash step.
-    final oldStep = _step(existing);
-    final newStep = _step(incoming);
-    final out = Map<String, dynamic>.from(existing);
-    incoming.forEach((k, v) {
-      if (v == null) return;
-      if (v is String && v.isEmpty) return;
-      if (k == 'status') return; // handled below by highest step
-      // Flags once true stay true.
-      if ((k == 'clientConfirmedFinished' || k == 'clientOK' || k == 'cashReceivedByNurse' || k == 'nurseConfirmedCash' || k == 'cashPaidToNurse' || k == 'cashConfirmedByClient' || k == 'rated') && v == true) { out[k] = true; return; }
-      if (out[k] == null || (out[k] is String && out[k].toString().isEmpty)) out[k] = v;
-      else if (newStep >= oldStep) out[k] = v;
-    });
-    if (newStep > oldStep) {
-      out['status'] = incoming['status'];
-    } else if (newStep == oldStep && incoming['status'] != null) {
-      // Same step: keep the fresher copy.
-      final inT = int.tryParse('${incoming['lastChangedAt'] ?? incoming['updatedAt'] ?? 0}') ?? 0;
-      final outT = int.tryParse('${out['lastChangedAt'] ?? out['updatedAt'] ?? 0}') ?? 0;
-      if (inT >= outT) out['status'] = incoming['status'];
-    }
-    // Re-derive: flags alone must keep the step even if status came from a stale copy.
-    if ((out['cashReceivedByNurse'] == true || out['nurseConfirmedCash'] == true) && _step(out) < 5) out['status'] = 'cash_received_by_nurse';
-    else if ((out['clientConfirmedFinished'] == true || out['clientOK'] == true) && _step(out) < 4 && _step(out) < 5) out['status'] = 'client_confirmed_finished';
-    return out;
-  }
-
-  void _startLiveListeners() {
-    for (final s in _liveSubs) { s.cancel(); }
-    _liveSubs.clear();
-    final fs = FirebaseFirestore.instance;
-    void reload(_) { if (mounted) _loadAllFromFirestoreNurse(silent: true); }
-    for (final uid in {...myUids, ...myEmails}) {
-      try { _liveSubs.add(fs.collection('bookingsByClient').doc(uid).collection('bookings').snapshots().listen(reload)); } catch (_) {}
-    }
-    final nurseIds = <String>{};
-    if (mySelectedNurseId != null && mySelectedNurseId!.isNotEmpty) nurseIds.add(mySelectedNurseId!);
-    for (final b in bookings) { final nid = (b['nurseId'] ?? b['nurseUid'] ?? '').toString(); if (nid.isNotEmpty) nurseIds.add(nid); }
-    for (final nid in nurseIds) {
-      try { _liveSubs.add(fs.collection('bookingsByNurse').doc(nid).collection('bookings').snapshots().listen(reload)); } catch (_) {}
-      try { _liveSubs.add(fs.collection('job_offers').doc(nid).collection('offers').snapshots().listen(reload)); } catch (_) {}
-      try { _liveSubs.add(FirebaseDatabase.instance.ref('bookingsByNurse/$nid').onValue.listen((_) { if (mounted) _loadAllFromFirestoreNurse(silent: true); })); } catch (_) {}
-    }
-    try { _liveSubs.add(fs.collection('bookings').snapshots().listen((_) { if (mounted) _loadAllFromFirestoreNurse(silent: true); })); } catch (_) {}
   }
 
   // ===== READ PRIVATELY FROM SELECTED NURSE AT FIRESTORE =====
@@ -225,7 +135,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           final m = Map<String, dynamic>.from(d.data());
           m['key'] = d.id;
           m['bookingId'] = d.id;
-          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id] = _mergeBooking(merged[d.id]!, m);
+          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id]!.addAll(m);
           final nid = (m['nurseId'] ?? '').toString();
           if (nid.isNotEmpty) nurseIds.add(nid);
         }
@@ -245,7 +155,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           final cu = (m['clientId'] ?? m['clientUid'] ?? m['userId'] ?? '').toString();
           final isMine = myEmails.contains(ce) || myEmails.contains(ceKey) || myUids.contains(cu) || merged.containsKey(d.id);
           if (!isMine) continue;
-          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id] = _mergeBooking(merged[d.id]!, m);
+          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id]!.addAll(m);
         }
       } catch (_) {}
       try {
@@ -259,13 +169,12 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           final cu = (m['clientId'] ?? m['clientUid'] ?? m['userId'] ?? '').toString();
           final isMine = myEmails.contains(ce) || myEmails.contains(ceKey) || myUids.contains(cu) || merged.containsKey(d.id);
           if (!isMine) continue;
-          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id] = _mergeBooking(merged[d.id]!, m);
+          if (!merged.containsKey(d.id)) merged[d.id] = m; else merged[d.id]!.addAll(m);
         }
       } catch (_) {}
     }
 
     bookings = merged.values.toList();
-    _startLiveListeners();
     bookings.sort((a, b) => _time(b).compareTo(_time(a)));
     if (mounted) setState(() => isLoading = false);
     _checkJourneyAndSound();
@@ -273,8 +182,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
 
   // ===== ALL LOGICS - KEPT =====
   String _status(Map b) {
-    if (b['cashReceivedByNurse'] == true || b['nurseConfirmedCash'] == true) return 'cash_received_by_nurse';
-    if ((b['clientConfirmedFinished'] == true || b['clientOK'] == true) && ['work_done_by_nurse','client_confirmed_finished','cash_confirmed','cash_received_by_nurse','completed'].contains((b['status'] ?? '').toString().toLowerCase().trim())) return (b['status'] ?? '').toString().toLowerCase().trim() == 'work_done_by_nurse' ? 'client_confirmed_finished' : (b['status'] ?? '').toString().toLowerCase().trim();
     var s = (b['status'] ?? 'pending').toString().toLowerCase().trim();
     if (['pending', 'new', 'waiting'].contains(s)) return 'pending';
     if (['accepted', 'accept', 'approved'].contains(s)) return 'accepted';
@@ -318,36 +225,42 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     final d = _num(m['days'] ?? m['durationDays'] ?? 1);
     return d <= 0 ? 1 : d.toInt();
   }
-  int _startAt(Map m) {
-    final v = m['startWorkAt'] ?? m['workStartedAt'] ?? 0;
+  int _nurseStartedAt(Map m) {
+    final v = m['nurseStartedWorkAt'] ?? m['workStartedAt'] ?? m['startWorkAt'] ?? 0;
     if (v is int) return v;
     return int.tryParse(v.toString()) ?? 0;
   }
-  int _asMs(dynamic v) {
+  int _clientStartedAt(Map m) {
+    final v = m['clientConfirmedWorkStartAt'] ?? m['clientConfirmedStartAt'] ?? m['clientStartedWorkAt'] ?? 0;
     if (v is int) return v;
-    if (v is double) return v.toInt();
-    return int.tryParse((v ?? '').toString()) ?? 0;
+    return int.tryParse(v.toString()) ?? 0;
   }
+  // COUNTDOWN STARTS ONLY WHEN BOTH CONFIRM WORK STARTED.
+  // Nurse taps Start Work -> nurse side only. Client taps Confirm Work
+  // Started -> workStartConfirmedAt set, timer starts from that moment.
+  int _workStartConfirmedAt(Map m) {
+    final v = m['workStartConfirmedAt'] ?? 0;
+    final explicit = v is int ? v : int.tryParse(v.toString()) ?? 0;
+    if (explicit > 0) return explicit;
+    final n = _nurseStartedAt(m);
+    final c = _clientStartedAt(m);
+    if (n > 0 && c > 0) return n > c ? n : c;
+    if (['work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_status(m))) return n;
+    return 0;
+  }
+  bool _isWorkStartConfirmed(Map m) => _workStartConfirmedAt(m) > 0;
+  String _workStartWaitingText(Map m) {
+    if (_nurseStartedAt(m) <= 0) return 'Work not started yet - period not reached';
+    return 'Nurse says work started - Waiting for you to confirm - Timer not started yet';
+  }
+  int _startAt(Map m) => _workStartConfirmedAt(m);
   int _endAt(Map m) {
-    for (final k in ['expectedEndAt', 'endAt', 'endTimeMs', 'timerEndAt', 'expectedEnd', 'periodEndAt']) {
-      final v = _asMs(m[k]);
-      if (v > 0) return v;
-    }
     final s = _startAt(m);
     if (s <= 0) return 0;
-    // totalHours is the exact period (e.g. 9 hrs) - prefer it over days.
-    final hrs = _num(m['totalHours'] ?? m['durationHours'] ?? 0);
-    if (hrs > 0) return s + (hrs * 60 * 60 * 1000).toInt();
+    final v = m['expectedEndAt'] ?? 0;
+    final ev = v is int ? v : int.tryParse(v.toString()) ?? 0;
+    if (ev > s) return ev;
     return s + (_days(m) * 24 * 60 * 60 * 1000);
-  }
-  String _periodLabel(Map m) {
-    final hrs = _num(m['totalHours'] ?? m['durationHours'] ?? 0);
-    if (hrs > 0) {
-      if (hrs >= 24) return '${(hrs / 24).toStringAsFixed(hrs % 24 == 0 ? 0 : 1)} days (${hrs.toStringAsFixed(0)} hrs)';
-      return '${hrs.toStringAsFixed(0)} hrs';
-    }
-    final d = _days(m);
-    return d == 1 ? '1 day' : '$d days';
   }
   bool _timerStarted(Map m) => _startAt(m) > 0;
   bool _timerRunning(Map m) => _timerStarted(m) && !_timerDone(m);
@@ -356,21 +269,17 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (e <= 0) return false;
     return DateTime.now().millisecondsSinceEpoch >= e;
   }
-  String _remainingText(Map m) => _countdownText(m);
-  String _countdownText(Map m) {
+  String _remainingText(Map m) {
     final e = _endAt(m);
-    if (e <= 0) return '';
+    if (e <= 0) return _workStartWaitingText(m);
     final diff = e - DateTime.now().millisecondsSinceEpoch;
-    if (diff <= 0) return 'Time finished';
+    if (diff <= 0) return 'Time reached - Work Done now open';
     final days = diff ~/ (24 * 60 * 60 * 1000);
     final hours = (diff % (24 * 60 * 60 * 1000)) ~/ (60 * 60 * 1000);
     final mins = (diff % (60 * 60 * 1000)) ~/ (60 * 1000);
-    final secs = (diff % (60 * 1000)) ~/ 1000;
-    final hh = hours.toString().padLeft(2, '0');
-    final mm = mins.toString().padLeft(2, '0');
-    final ss = secs.toString().padLeft(2, '0');
-    if (days > 0) return '$days days $hh:$mm:$ss left';
-    return '$hh:$mm:$ss left';
+    if (days > 0) return '$days days $hours hrs left';
+    if (hours > 0) return '$hours hrs $mins mins left';
+    return '$mins mins left';
   }
   bool _isRated(Map b) => b['rated'] == true || b['rating'] != null;
   bool _canRate(Map b) =>
@@ -382,10 +291,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       (b['trackingAllowed'] == true || b['canClientTrack'] == true);
   double _myRating(Map b) => _num(b['rating'] ?? 0);
 
-  void _playStageSound([int? step]) async {
+  void _playStageSound() {
     if (!_soundOn) return;
     try { SystemSound.play(SystemSoundType.alert); } catch (_) {}
-    await SoundService.playStep(step ?? 0);
   }
 
   double _haversine(double lat1, double lon1, double lat2, double lon2) {
@@ -409,12 +317,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     for (final b in bookings) {
       final step = _step(b);
       final id = _key(b);
-      final changedBy = (b['lastChangedBy'] ?? '').toString();
-      // SOUND DIRECTION: ring ONLY when the OTHER side changed the step.
-      // Client's own confirm stamps lastChangedBy == 'client' in _updateAll, so it must NOT ring here -
-      // it rings on the nurse side, which sees lastChangedBy == 'client'.
-      // Nurse's Accept / On The Way / Arrived / Work Done stamps 'nurse', so it rings HERE.
-      if (changedBy != 'client' && _firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) _playStageSound(step);
+      if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) _playStageSound();
       _lastStep[id] = step;
     }
     _firstLoadDone = true;
@@ -438,7 +341,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         final etaMin = (dist / 1000 / 30 * 60).ceil();
         if (dist <= 100) {
           await _updateAll(b, {'status': 'arrived', 'arrivedBy': 'system_auto', 'arrivedAt': DateTime.now().millisecondsSinceEpoch, 'proximityMessage': 'Nurse has arrived', 'proximityEta': 'Your nurse is at your home now', 'nurseDistanceMeters': dist, 'journeyUpdate': 'Arrived'});
-          _playStageSound(2);
+          _playStageSound();
           _toast('Nurse has arrived at your home');
           continue;
         }
@@ -492,26 +395,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       }
     } catch (_) {}
 
-    // 2b. SAVE FIRESTORE TOO - My Bookings READS from Firestore, so RTDB-only writes were instantly overwritten by the stale Firestore copy (the 1-sec unmark bug).
-    try {
-      final fs = FirebaseFirestore.instance;
-      for (final k in [...myEmails, ...myUids]) {
-        if (k.isEmpty) continue;
-        await fs.collection('bookingsByClient').doc(k).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
-      }
-      if (nurseId.isNotEmpty) {
-        await fs.collection('bookingsByNurse').doc(nurseId).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
-        await fs.collection('job_offers').doc(nurseId).collection('offers').doc(id).set(payload, SetOptions(merge: true));
-      }
-      await fs.collection('ceoBookings').doc(id).set(payload, SetOptions(merge: true));
-    } catch (_) {}
-
-    // 2c. SAVE TOP-LEVEL bookings/{id} - THIS IS THE NODE index.js (onBookingChanged) WATCHES.
-    // Without this, client confirms/cash/cancel never trigger a Cloud Function push,
-    // so the nurse hears NOTHING when the app is closed. _updateAll already stamps
-    // lastChangedBy='client', so the Function correctly pushes to the NURSE only.
-    try { await db.ref('bookings/$id').update(payload); } catch (_) {}
-
     // 3. SAVE RTDB CEO - PROGRESS + NOTIFICATION
     try {
       await db.ref('ceoBookings/$id').update(payload);
@@ -542,13 +425,41 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   }
 
   // ===== CLIENT ACTIONS - ALL KEPT =====
+  // CLIENT CONFIRMS WORK STARTED - this second confirmation starts the timer.
+  Future<void> _confirmWorkStarted(Map b) async {
+    if (_nurseStartedAt(b) <= 0) {
+      _toast('Wait - nurse must tap Start Work first');
+      return;
+    }
+    if (_isWorkStartConfirmed(b)) {
+      _toast('Work already started - timer is running');
+      return;
+    }
+    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
+      title: const Text('Confirm Work Started?'),
+      content: const Text('Confirm nurse has started work? Timer starts now.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not Yet')),
+        ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Work Started')),
+      ],
+    ));
+    if (ok != true) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await _updateAll(b, {'status': 'in_progress', 'clientConfirmedWorkStart': true, 'clientConfirmedWorkStartAt': now, 'workStartConfirmedByBoth': true, 'workStartConfirmedAt': now});
+    _toast('Confirmed - Timer started now');
+  }
+
   Future<void> _confirmFinished(Map b) async {
     if (_status(b) == 'pending') {
       _toast('Wait - nurse must accept and do work first');
       return;
     }
+    if (!_timerStarted(b)) {
+      _toast(_workStartWaitingText(b));
+      return;
+    }
     if (!_timerDone(b)) {
-      _toast('Period not reached - ${_remainingText(b)} - Cannot confirm yet');
+      _toast('Timer never finish yet - ${_remainingText(b)}');
       return;
     }
     final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
@@ -560,12 +471,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       ],
     ));
     if (ok != true) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    b['status'] = 'client_confirmed_finished'; b['clientConfirmedFinished'] = true; b['clientOK'] = true; b['clientConfirmedAt'] = now; b['clientConfirmedFinishedAt'] = now;
-    if (mounted) setState(() {});
-    await _updateAll(b, {'status': 'client_confirmed_finished', 'clientConfirmedFinished': true, 'clientOK': true, 'clientConfirmedAt': now, 'clientConfirmedFinishedAt': now});
-    if (mounted) setState(() {});
-    _toast('Confirmed - Client OK marked - Please pay cash to nurse');
+    await _updateAll(b, {'status': 'client_confirmed_finished', 'clientConfirmedFinished': true});
+    _toast('Confirmed - Please pay cash to nurse');
   }
 
   Future<void> _confirmCashPaid(Map b) async {
@@ -573,8 +480,12 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       _toast('Wait - nurse must accept and do work first');
       return;
     }
+    if (!_timerStarted(b)) {
+      _toast(_workStartWaitingText(b));
+      return;
+    }
     if (!_timerDone(b)) {
-      _toast('Period not reached - ${_remainingText(b)} - Cannot confirm cash yet');
+      _toast('Timer never finish yet - ${_remainingText(b)}');
       return;
     }
     final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
@@ -586,13 +497,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       ],
     ));
     if (confirm != true) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    b['status'] = 'cash_received_by_nurse'; b['cashPaidToNurse'] = true; b['cashConfirmedByClient'] = true; b['cashReceivedByNurse'] = true; b['nurseConfirmedCash'] = true; b['cashReceivedAt'] = now; b['cashConfirmedAt'] = now;
-    if (mounted) setState(() {});
-    await _updateAll(b, {'status': 'cash_received_by_nurse', 'cashPaidToNurse': true, 'cashConfirmedByClient': true, 'cashConfirmed': true, 'cashReceivedByNurse': true, 'nurseConfirmedCash': true, 'cashReceivedAt': now, 'cashConfirmedAt': now});
-    if (mounted) setState(() {});
-    _toast('Cash paid - Nurse confirmed automatically - Please rate nurse');
-    await _rateNurse(b);
+    await _updateAll(b, {'status': 'cash_confirmed', 'cashPaidToNurse': true, 'cashConfirmedByClient': true});
+    _toast('Cash confirmed - Nurse go confirm e receive am');
   }
 
   Future<void> _requestCancel(Map b) async {
@@ -653,29 +559,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       return;
     }
     Navigator.push(context, MaterialPageRoute(builder: (_) => _TrackNurseScreen(booking: Map<String, dynamic>.from(b as Map))));
-  }
-
-  // ===== EXTENSION: book SAME nurse again after rating =====
-  void _extendSameNurse(Map b) {
-    final nurseId = (b['nurseId'] ?? b['nurseUid'] ?? '').toString();
-    if (nurseId.isEmpty) { _toast('Nurse not found for this booking'); return; }
-    Navigator.push(context, MaterialPageRoute(builder: (_) => BookNurseScreen(
-      extendNurseId: nurseId,
-      extendNurseName: (b['nurseName'] ?? '').toString(),
-      extendFromBookingId: (b['bookingId'] ?? b['id'] ?? '').toString(),
-      extendPrefill: {
-        'clientName': b['clientName'], 'clientPhone': b['clientPhone'], 'clientEmail': b['clientEmail'],
-        'clientLocationText': b['clientLocationText'] ?? b['clientLocation'],
-        'patientName': b['patientName'], 'patientPhone': b['patientPhone'],
-        'patientLocationText': b['patientLocationText'] ?? b['patientLocation'],
-        'patientRelationship': b['patientRelationship'],
-        'currency': b['currency'], 'careMode': b['careMode'] ?? b['service'],
-        'startTime': b['startTime'], 'endTime': b['endTime'],
-        'quantity': b['quantity'], 'transport': b['transport'],
-        'sameLocation': b['sameLocation'],
-        'patientLat': b['patientLat'], 'patientLng': b['patientLng'],
-      },
-    )));
   }
 
   Future<void> _rateNurse(Map b) async {
@@ -739,8 +622,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
 
   // ===== UI - SAME DESIGN AS NURSE DASHBOARD =====
   int _step(Map b) {
-    if (b['cashReceivedByNurse'] == true || b['nurseConfirmedCash'] == true) return 5;
-    if (b['clientConfirmedFinished'] == true || b['clientOK'] == true) return 4;
     final s = _status(b);
     if (s == 'pending') return 0;
     if (s == 'accepted') return 1;
@@ -882,9 +763,14 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       if (['cash_received_by_nurse', 'completed'].contains(s)) paidCash += _nurseCash(b);
     }
 
-    // Use _isHistory so period-finished bookings move here at once.
-    final myList = bookings.where((b) => !_isHistory(b)).toList();
-    final history = bookings.where((b) => _isHistory(b)).toList();
+    final myList = bookings.where((b) {
+      final s = _status(b);
+      return !['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s);
+    }).toList();
+    final history = bookings.where((b) {
+      final s = _status(b);
+      return ['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s);
+    }).toList();
     final showList = _tab == 'My Bookings' ? myList : history;
 
     return Scaffold(
@@ -994,38 +880,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     );
   }
 
-  bool _isHistory(Map b) {
-    final s = _status(b);
-    // Already finished / cancelled - always History.
-    if (['completed', 'cash_received_by_nurse', 'cash_confirmed', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid'].contains(s)) return true;
-    // PERIOD FINISHED -> History immediately. Covers in_progress / close /
-    // Work Done / Client OK. Confirm / Cash / Rate buttons still show on
-    // the History card, so the client finishes payment there.
-    // Pending / accepted / on_the_way / arrived have no work start yet,
-    // so _timerDone is false and they stay in My Bookings.
-    if (_timerDone(b) && ['in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return true;
-    return false;
-  }
-
-  Future<void> _deleteHistoryBooking(Map b) async {
-    final id = _key(b);
-    final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Delete history?'), content: Text('Delete $id from History? This cannot be undone.'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Delete', style: TextStyle(color: Colors.white)))]));
-    if (ok != true) return;
-    final nurseId = (b['nurseId'] ?? b['nurseUid'] ?? '').toString();
-    try { await FirebaseFirestore.instance.collection('bookings').doc(id).delete(); } catch (_) {}
-    try { await FirebaseDatabase.instance.ref('bookings/$id').remove(); } catch (_) {}
-    for (final uid in myUids) {
-      try { await FirebaseFirestore.instance.collection('bookingsByClient').doc(uid).collection('bookings').doc(id).delete(); } catch (_) {}
-      try { await FirebaseDatabase.instance.ref('bookingsByClient/$uid/$id').remove(); } catch (_) {}
-    }
-    if (nurseId.isNotEmpty) {
-      try { await FirebaseFirestore.instance.collection('bookingsByNurse').doc(nurseId).collection('bookings').doc(id).delete(); } catch (_) {}
-      try { await FirebaseDatabase.instance.ref('bookingsByNurse/$nurseId/$id').remove(); } catch (_) {}
-    }
-    if (mounted) setState(() => bookings.removeWhere((e) => _key(e) == id));
-    _toast('History deleted');
-  }
-
   Widget _card(Map b) {
     final s = _status(b);
     final id = _key(b);
@@ -1070,22 +924,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
             Expanded(child: Text('To Pay CASH to nurse: GHS ${cash.toStringAsFixed(2)}', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
           ]),
         ),
-        // COUNTDOWN BOX - on every booking card, ticks every second.
-        Container(
-          width: double.infinity,
-          margin: const EdgeInsets.only(top: 8),
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(color: _timerDone(b) ? Colors.green.withOpacity(0.25) : Colors.black.withOpacity(0.35), borderRadius: BorderRadius.circular(8)),
-          child: Row(children: [
-            Icon(_timerDone(b) ? Icons.check_circle : Icons.timer, color: _timerDone(b) ? Colors.greenAccent : Colors.amber, size: 20),
-            const SizedBox(width: 8),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(_timerDone(b) ? 'TIME FINISHED - In History' : _timerStarted(b) ? 'TIME LEFT: ${_countdownText(b)}' : 'PERIOD: ${_periodLabel(b)} - Countdown starts when nurse starts work', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-              const SizedBox(height: 2),
-              Text(_timerDone(b) ? 'Period finished - Find this booking in History to Confirm / Cash / Rate' : _timerStarted(b) ? 'Period: ${_periodLabel(b)} - Nurse LOCKED until period finishes' : 'Waiting for nurse to start work', style: const TextStyle(color: Colors.white70, fontSize: 11)),
-            ])),
-          ]),
-        ),
+        if (_timerStarted(b))
+          Padding(padding: const EdgeInsets.only(top: 8), child: Text(timerRunning ? 'WORKING - ${_remainingText(b)} - Nurse LOCKED' : 'TIME REACHED - Work Done now open', style: const TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold))),
+        if (!_timerStarted(b) && _nurseStartedAt(b) > 0)
+          Padding(padding: const EdgeInsets.only(top: 8), child: Text(_workStartWaitingText(b), style: const TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold))),
         if (b['arrivedBy'] == 'system_auto')
           const Padding(padding: EdgeInsets.only(top: 8), child: Text('System marked Arrived automatically - Nurse reached your home', style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold))),
         if (b['startWorkBy'] == 'system_auto')
@@ -1105,34 +947,36 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           const SizedBox(width: 8),
           Expanded(child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Request Cancel'))),
         ]),
-        if (s == 'in_progress') Column(children: [
+        if (s == 'in_progress' && _nurseStartedAt(b) > 0 && !_isWorkStartConfirmed(b)) Column(children: [
+          SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmWorkStarted(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Work Started - Start Timer', style: TextStyle(color: Colors.white)))),
+          const SizedBox(height: 8),
           SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _trackNurse(b), child: const Text('Track Nurse'))),
           const SizedBox(height: 8),
           SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Request Cancel (Need Nurse + CEO)'))),
         ]),
-        if (s == 'work_done_by_nurse') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmFinished(b), style: ElevatedButton.styleFrom(backgroundColor: _timerDone(b) ? Colors.green : Colors.grey), child: Text(_timerDone(b) ? 'Confirm Work Finished' : 'Confirm Finished LOCKED - ${_remainingText(b)}', style: const TextStyle(color: Colors.white)))),
-        if (s == 'client_confirmed_finished') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmCashPaid(b), style: ElevatedButton.styleFrom(backgroundColor: _timerDone(b) ? Colors.green : Colors.grey), child: Text(_timerDone(b) ? 'Confirm Cash Paid to Nurse' : 'Cash LOCKED - ${_remainingText(b)}', style: const TextStyle(color: Colors.white)))),
+        if (s == 'in_progress' && !(_nurseStartedAt(b) > 0 && !_isWorkStartConfirmed(b))) Column(children: [
+          SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _trackNurse(b), child: const Text('Track Nurse'))),
+          const SizedBox(height: 8),
+          SizedBox(width: double.infinity, child: OutlinedButton(onPressed: () => _requestCancel(b), style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: const Text('Request Cancel (Need Nurse + CEO)'))),
+        ]),
+        if (s == 'work_done_by_nurse') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmFinished(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Work Finished', style: TextStyle(color: Colors.white)))),
+        if (s == 'client_confirmed_finished') SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _confirmCashPaid(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Cash Paid to Nurse', style: TextStyle(color: Colors.white)))),
         if (s == 'cancel_requested' && cancelByNurse) Row(children: [
           Expanded(child: ElevatedButton(onPressed: () => _agreeNurseCancel(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.purple), child: const Text('Agree Cancel', style: TextStyle(color: Colors.white)))),
           const SizedBox(width: 8),
           Expanded(child: ElevatedButton(onPressed: () => _rejectCancelRequest(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Reject - Continue', style: TextStyle(color: Colors.white)))),
         ]),
-        if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: _timerDone(b) ? Colors.amber : Colors.grey), child: Text(_timerDone(b) ? 'Rate Nurse' : 'Rate LOCKED - ${_remainingText(b)}', style: const TextStyle(color: Colors.black)))),
+        if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black)))),
         if (_isRated(b)) Row(children: [
           const Icon(Icons.star, color: Colors.amber, size: 16),
           const SizedBox(width: 4),
           Text('You rated ${_myRating(b).toStringAsFixed(0)} / 5', style: const TextStyle(color: Colors.white70, fontSize: 12)),
         ]),
-        if (_isRated(b) && ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: SizedBox(width: double.infinity, child: ElevatedButton.icon(onPressed: () => _extendSameNurse(b), icon: const Icon(Icons.repeat, color: Colors.black), label: const Text('Extend - Book Same Nurse Again - Pay Another 20%', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn))),
-        ),
         if (s == 'rejected_by_nurse') Row(children: [
           Expanded(child: ElevatedButton(onPressed: () => _requestCancel(b), child: const Text('Request Refund', style: TextStyle(fontSize: 12)))),
           const SizedBox(width: 8),
           Expanded(child: ElevatedButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Book Another', style: TextStyle(fontSize: 12)))),
         ]),
-        if (_isHistory(b)) Padding(padding: const EdgeInsets.only(top: 10), child: SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(b), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))))),
       ]),
     );
   }
