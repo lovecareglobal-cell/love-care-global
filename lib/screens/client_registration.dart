@@ -255,16 +255,16 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
         setState(() { _otpSending = false; _waitingOtp = true; _otpStatus = 'SMS OTP sent to $_fullPhone. Enter 6-digit code.'; });
         _startResendCountdown();
       } else if (d['reason'] == 'wait') {
-        if (mounted) setState(() { _otpSending = false; _otpStatus = 'Wait ${d['retryIn'] ?? 30}s before resending.'; });
+        if (mounted) { setState(() { _otpSending = false; _otpStatus = 'Wait ${d['retryIn'] ?? 30}s before resending.'; }); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Wait ${d['retryIn'] ?? 30}s before resending.'))); }
       } else {
-        if (mounted) setState(() { _otpSending = false; _otpStatus = (d['message'] ?? 'SMS failed. Check Arkesel balance, then tap Resend.').toString(); });
+        if (mounted) { setState(() { _otpSending = false; _otpStatus = (d['message'] ?? 'SMS failed. Check Arkesel balance, then tap Resend.').toString(); }); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_otpStatus), backgroundColor: Colors.red)); }
       }
     } on FirebaseFunctionsException catch (e) {
       if (!mounted) return;
       if (e.code == 'not-found') {
-        setState(() { _otpSending = false; _otpStatus = 'sendOtp not found. Deploy functions/index.js first, then Resend.'; });
+        setState(() { _otpSending = false; _otpStatus = 'sendOtp not found. Deploy functions/index.js first, then Resend.'; }); ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('sendOtp not found. Deploy functions/index.js first.'), backgroundColor: Colors.red));
       } else {
-        setState(() { _otpSending = false; _otpStatus = 'Failed to send SMS: ${e.message ?? e.code}'; });
+        setState(() { _otpSending = false; _otpStatus = 'Failed to send SMS: ${e.message ?? e.code}'; }); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to send SMS: ${e.message ?? e.code}'), backgroundColor: Colors.red));
       }
     } catch (e) {
       if (mounted) setState(() { _otpSending = false; _otpStatus = 'Failed: $e'; });
@@ -429,6 +429,9 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
     await _savePendingOtp();
     await _sendOtp();
     if (mounted) setState(() => _loading = false);
+    if (mounted && !_waitingOtp && _otpStatus.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_otpStatus), backgroundColor: Colors.red));
+    }
   }
 
   int get _passwordScore {
@@ -544,6 +547,7 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
           const SizedBox(height: 16),
           ListTile(leading: const Icon(Icons.photo), title: Text(_photo == null ? 'Upload Photo (optional)' : 'Photo Selected: ${_photo!.name}'), trailing: ElevatedButton(onPressed: _pickPhoto, child: const Text('Pick Photo'))),
           const SizedBox(height: 20),
+          if (_otpStatus.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_otpStatus, textAlign: TextAlign.center, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold))),
           _loading ? const CircularProgressIndicator() : ElevatedButton(onPressed: _register, child: const Text('REGISTER - SEND SMS OTP')),
           const SizedBox(height: 8),
           const Text('After SMS OTP, login with Phone Number + Password. No CEO approval needed.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 12)),
