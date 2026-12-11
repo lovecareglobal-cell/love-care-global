@@ -32,9 +32,6 @@ admin.initializeApp();
 const { defineSecret } = require('firebase-functions/params');
 const arkeselKeySecret = defineSecret('ARKESEL_API_KEY');
 const arkeselSenderSecret = defineSecret('ARKESEL_SENDER_ID');
-const twilioSidSecret = defineSecret('TWILIO_SID');
-const twilioTokenSecret = defineSecret('TWILIO_TOKEN');
-const twilioNumberSecret = defineSecret('TWILIO_NUMBER');
 // FIX 2026-12-11: Only Arkesel secrets are REQUIRED at deploy time.
 // Twilio secrets do NOT exist yet (you have not bought a Twilio number / bundle approved).
 // If Twilio secrets are in this list, `firebase deploy` FAILS in ~30s with
@@ -42,6 +39,12 @@ const twilioNumberSecret = defineSecret('TWILIO_NUMBER');
 // Twilio is still read via process.env fallback below, so when you later create
 // TWILIO_SID / TWILIO_TOKEN / TWILIO_NUMBER in Secret Manager it will work
 // without another index.js change. Do NOT add them back to this list until they exist.
+// TWILIO secrets are NOT defined with defineSecret() on purpose.
+// If they are defined at all, `firebase deploy` STOPS with:
+// "In non-interactive mode but have no value for the secret TWILIO_SID"
+// and sendOtp never deploys. Twilio is read only from process.env below.
+// Add Twilio secret definitions back ONLY after you have created those secrets
+// in Secret Manager AND bought a Twilio number.
 const ALL_SMS_SECRETS = [arkeselKeySecret, arkeselSenderSecret];
 function secretValue(sec, ...envNames) {
   try { const v = sec && sec.value ? sec.value() : ''; if (v) return v; } catch (_) {}
