@@ -25,6 +25,9 @@ class CeoBookingProgressScreen extends StatefulWidget {
 
 class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
   final Map<String, Map<String, dynamic>> _merged = {};
+  final Map<String, String> _nurseNames = {};
+  final Set<String> _resolvingNurse = {};
+  final Set<String> _deletedIds = {};
   bool _loading = true;
   String _filter = 'all';
   String _search = '';
@@ -41,6 +44,7 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
   @override
   void initState() {
     super.initState();
+    _listenDeletedIds();
     _listenRtdbBookingsCentral();
     _listenRtdbCeo();
     _listenFirestore();
@@ -60,8 +64,122 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
   }
 
   String _displayId(Map b) => _normId((b['bookingId'] ?? b['key'] ?? b['id'] ?? '').toString());
-  String _clientName(Map b) => (b['clientName'] ?? b['patientName'] ?? b['client'] ?? '').toString();
-  String _nurseName(Map b) => (b['nurseName'] ?? b['nurse'] ?? b['assignedNurseName'] ?? '').toString();
+  String _nurseIdOf(Map b) => (b['nurseId'] ?? b['nurseUid'] ?? b['selectedNurseId'] ?? b['assignedNurseId'] ?? b['nurseID'] ?? '').toString();
+  String _clientName(Map b) {
+    for (final k in ['clientName', 'clientFullName', 'patientName', 'client', 'fullName', 'customerName']) {
+      final v = (b[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    for (final k in ['clientInfo', 'patient', 'customer']) {
+      final m = b[k];
+      if (m is Map) {
+        for (final kk in ['name', 'fullName', 'displayName']) {
+          final v = (m[kk] ?? '').toString().trim();
+          if (v.isNotEmpty) return v;
+        }
+      }
+    }
+    return '';
+  }
+  String _nameFromProfile(Map m) {
+    final first = (m['firstName'] ?? '').toString().trim();
+    final last = (m['lastName'] ?? '').toString().trim();
+    if (first.isNotEmpty && last.isNotEmpty) return '$first $last';
+    for (final k in ['name', 'fullName', 'displayName', 'nurseName', 'nurseFullName']) {
+      final v = (m[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    if (first.isNotEmpty) return first;
+    if (last.isNotEmpty) return last;
+    return '';
+  }
+  String _nurseName(Map b) {
+    // FIX 1: booking nurseName is often '' (book_nurse saved selectedNurseName
+    // from nurses.name, which can be empty). Check every key + nested map,
+    // then fall back to the resolved name looked up by nurseId.
+    for (final k in ['nurseName', 'nurseFullName', 'nurseDisplayName', 'assignedNurseName', 'selectedNurseName', 'nurse']) {
+      final v = (b[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    for (final k in ['nurseInfo', 'selectedNurse', 'assignedNurse', 'nurseProfile']) {
+      final m = b[k];
+      if (m is Map) {
+        final v = _nameFromProfile(Map<String, dynamic>.from(m));
+        if (v.isNotEmpty) return v;
+      }
+    }
+    final nid = _nurseIdOf(b);
+    if (nid.isNotEmpty && _nurseNames.containsKey(nid)) return _nurseNames[nid]!;
+    return '';
+  }
+  // Look the nurse up by nurseId in nurses / onlineNurses (RTDB + Firestore).
+  // Called from _mergeOne whenever a card has a nurseId but no nurseName.
+  Future<void> _resolveNurseName(Map b) async {
+    if (_nurseName(b).isNotEmpty) return;
+    final nid = _nurseIdOf(b);
+    if (nid.isEmpty || _resolvingNurse.contains(nid)) return;
+    _resolvingNurse.add(nid);
+    String found = '';
+    try {
+      final snap = await FirebaseDatabase.instance.ref('nurses/$nid').get();
+      if (snap.exists && snap.value is Map) found = _nameFromProfile(Map<String, dynamic>.from(snap.value as Map));
+    } catch (_) {}
+    if (found.isEmpty) {
+      try {
+        final snap = await FirebaseDatabase.instance.ref('onlineNurses/$nid').get();
+        if (snap.exists && snap.value is Map) found = _nameFromProfile(Map<String, dynamic>.from(snap.value as Map));
+      } catch (_) {}
+    }
+    if (found.isEmpty) {
+      try {
+        final doc = await FirebaseFirestore.instance.collection('nurses').doc(nid).get();
+        if (doc.exists && doc.data() != null) found = _nameFromProfile(Map<String, dynamic>.from(doc.data()!));
+      } catch (_) {}
+    }
+    if (found.isEmpty) {
+      try {
+        final doc = await FirebaseFirestore.instance.collection('users').doc(nid).get();
+        if (doc.exists && doc.data() != null) found = _nameFromProfile(Map<String, dynamic>.from(doc.data()!));
+      } catch (_) {}
+    }
+    _resolvingNurse.remove(nid);
+    if (found.isEmpty || !mounted) return;
+    _nurseNames[nid] = found;
+    setState(() {
+      for (final e in _merged.values) {
+        if (_nurseIdOf(e) == nid && _nurseName(e).isEmpty) e['nurseName'] = found;
+      }
+      final id = _displayId(b);
+      if (id.isNotEmpty && _merged.containsKey(id)) _merged[id]!['nurseName'] = found;
+    });
+  }
+  void _listenDeletedIds() {
+    try {
+      FirebaseDatabase.instance.ref('deletedBookings').onValue.listen((e) {
+        final v = e.snapshot.value;
+        if (v is! Map || !mounted) return;
+        setState(() {
+          for (final k in v.keys) {
+            final id = _normId(k.toString());
+            _deletedIds.add(id);
+            _merged.remove(id);
+          }
+        });
+      });
+    } catch (_) {}
+    try {
+      FirebaseFirestore.instance.collection('deletedBookings').snapshots().listen((snap) {
+        if (!mounted) return;
+        setState(() {
+          for (final d in snap.docs) {
+            final id = _normId(d.id);
+            _deletedIds.add(id);
+            _merged.remove(id);
+          }
+        });
+      }, onError: (_) {});
+    } catch (_) {}
+  }
 
   String _status(Map b) {
     var s = (b['status'] ?? 'pending').toString().toLowerCase().trim();
@@ -187,6 +305,12 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
   void _mergeOne(String key, Map<String, dynamic> incoming, String source) {
     final id = _normId((incoming['bookingId'] ?? incoming['key'] ?? incoming['id'] ?? key).toString());
     if (id.isEmpty) return;
+    // Tombstone: CEO already deleted this booking - never let a stale
+    // private mirror (client/nurse app still open) bring it back.
+    if (_deletedIds.contains(id)) {
+      if (_merged.containsKey(id) && mounted) setState(() => _merged.remove(id));
+      return;
+    }
     final existing = _merged[id];
     final Map<String, dynamic> norm = Map<String, dynamic>.from(incoming);
     if (source == 'rtdb-central' && norm['amount'] != null) {
@@ -239,6 +363,8 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
     }
     if (mounted) setState(() => _loading = false);
     _maybeOpenBookingId();
+    final merged = _merged[id];
+    if (merged != null && _nurseName(merged).isEmpty) _resolveNurseName(merged);
   }
 
   void _maybeOpenBookingId() {
@@ -325,12 +451,13 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
 
   Future<void> _deleteBooking(Map b) async {
     final displayId = _displayId(b);
-    final realId = (b['id'] ?? '').toString();
+    final realId = displayId.isEmpty ? (b['id'] ?? '').toString() : displayId;
+    if (realId.isEmpty) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: Text('Delete $displayId ?', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
-        content: Text('Delete PERMANENTLY:\n• RTDB bookings + ceoBookings - $displayId\n• Firestore ceoBookings - $displayId\n• ALL chats / trace / ratings\n\nNo undo. Continue?'),
+        content: Text('Delete PERMANENTLY from EVERYWHERE:\n• RTDB bookings + ceoBookings + ceo_central\n• RTDB private: bookingsByNurse + bookingsByClient + nurseBookings + clientBookings\n• Firestore ceoBookings + bookings + ALL private bookings / offers\n• ALL chats / trace / ratings\n\nNo undo. It will NOT come back. Continue?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Yes, Delete All', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
@@ -338,19 +465,80 @@ class _CeoBookingProgressScreenState extends State<CeoBookingProgressScreen> {
       ),
     );
     if (confirm != true) return;
-    await FirebaseDatabase.instance.ref('bookings/$realId').remove();
-    await FirebaseDatabase.instance.ref('ceoBookings/$realId').remove();
-    await FirebaseDatabase.instance.ref('ceoNotifications/$realId').remove();
-    await FirebaseDatabase.instance.ref('booking_messages/$realId').remove();
-    await FirebaseDatabase.instance.ref('booking_events/$realId').remove();
-    await FirebaseDatabase.instance.ref('booking_ratings/$realId').remove().catchError((_) {});
-    await FirebaseDatabase.instance.ref('nurse_locations/$realId').remove().catchError((_) {});
-    try {
-      await FirebaseFirestore.instance.collection('ceoBookings').doc(realId).delete();
-    } catch (_) {}
+    final nurseId = _nurseIdOf(b);
+    final clientUid = (b['clientId'] ?? b['clientUid'] ?? b['userId'] ?? '').toString();
+    final clientEmail = (b['clientEmail'] ?? b['clientAuthEmail'] ?? '').toString();
+    final clientEmailKey = clientEmail.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+    final clientPhone = (b['clientPhone'] ?? b['clientAuthPhone'] ?? b['patientPhone'] ?? '').toString();
+    final clientKeys = <String>{clientUid, clientEmail, clientEmailKey, clientPhone}..removeWhere((e) => e.isEmpty);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // 1. TOMBSTONE FIRST - so a stale nurse/client app still open cannot
+    // re-write the booking back while we are deleting the mirrors.
+    _deletedIds.add(realId);
+    if (mounted) setState(() => _merged.remove(realId));
+    try { await FirebaseDatabase.instance.ref('deletedBookings/$realId').set({'bookingId': realId, 'deletedAt': now, 'deletedBy': 'ceo'}); } catch (_) {}
+    try { await FirebaseFirestore.instance.collection('deletedBookings').doc(realId).set({'bookingId': realId, 'deletedAt': now, 'deletedBy': 'ceo'}); } catch (_) {}
+    Future<void> rtdbDel(String path) async { try { await FirebaseDatabase.instance.ref(path).remove(); } catch (_) {} }
+    Future<void> fsDel(String col, String docId) async { try { await FirebaseFirestore.instance.collection(col).doc(docId).delete(); } catch (_) {} }
+    // 2. RTDB central + CEO + chats / trace / ratings
+    for (final path in ['bookings/$realId', 'ceoBookings/$realId', 'ceo_central/bookings/$realId', 'ceoNotifications/$realId', 'booking_messages/$realId', 'booking_events/$realId', 'booking_ratings/$realId', 'booking_chats/$realId', 'chats/$realId', 'booking_traces/$realId', 'ceo_evidence/$realId']) {
+      await rtdbDel(path);
+    }
+    // 3. RTDB PRIVATE mirrors - known keys
+    if (nurseId.isNotEmpty) {
+      for (final parent in ['bookingsByNurse', 'nurseBookings', 'job_offers', 'nurseJobOffers']) {
+        await rtdbDel('$parent/$nurseId/$realId');
+      }
+    }
+    for (final ck in clientKeys) {
+      for (final parent in ['bookingsByClient', 'clientBookings']) {
+        await rtdbDel('$parent/$ck/$realId');
+      }
+    }
+    // 4. RTDB PRIVATE mirrors - SWEEP: catch any key variant we did not know
+    // (other email / uid / phone key, nurse changed, etc).
+    for (final parent in ['bookingsByNurse', 'nurseBookings', 'bookingsByClient', 'clientBookings', 'job_offers']) {
+      try {
+        final snap = await FirebaseDatabase.instance.ref(parent).get();
+        if (snap.exists && snap.value is Map) {
+          final m = Map<String, dynamic>.from(snap.value as Map);
+          for (final ownerKey in m.keys) {
+            final child = m[ownerKey];
+            if (child is Map && child.containsKey(realId)) await rtdbDel('$parent/$ownerKey/$realId');
+          }
+        }
+      } catch (_) {}
+    }
+    // 5. FIRESTORE central
+    await fsDel('ceoBookings', realId);
+    await fsDel('bookings', realId);
+    await fsDel('ceoNotifications', realId);
+    // 6. FIRESTORE PRIVATE mirrors - collectionGroup sweep. This is what
+    // brought the card back before: bookingsByClient/.../bookings/{id},
+    // bookingsByNurse/.../bookings/{id} and job_offers/.../offers/{id}
+    // were never deleted, so the collectionGroup listener re-added them.
+    for (final group in ['bookings', 'offers']) {
+      try {
+        final snap = await FirebaseFirestore.instance.collectionGroup(group).get();
+        for (final doc in snap.docs) {
+          final d = doc.data();
+          final did = (d['bookingId'] ?? d['key'] ?? d['id'] ?? doc.id).toString();
+          if (doc.id == realId || _normId(did) == realId) {
+            try { await doc.reference.delete(); } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+    // 7. Firestore ratings for this booking
+    for (final col in ['ratings', 'booking_ratings', 'nurseRatings']) {
+      try {
+        final snap = await FirebaseFirestore.instance.collection(col).where('bookingId', isEqualTo: realId).get();
+        for (final doc in snap.docs) { try { await doc.reference.delete(); } catch (_) {} }
+      } catch (_) {}
+    }
     if (mounted) {
       setState(() => _merged.remove(realId));
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$displayId deleted')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$displayId deleted permanently')));
     }
   }
 
@@ -522,6 +710,7 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
       _b['_centralCash'] = _b['amount'];
     }
     _lastStatus = _status(_b);
+    _resolveNurseName();
     _listenRtdbCentral();
     _listenRtdbCeo();
     _listenFirestoreCeo();
@@ -641,8 +830,67 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
     return 0;
   }
 
-  String _clientName(Map b) => (b['clientName'] ?? b['patientName'] ?? b['client'] ?? '').toString();
-  String _nurseName(Map b) => (b['nurseName'] ?? b['nurse'] ?? b['assignedNurseName'] ?? '').toString();
+  String _nurseIdOf(Map b) => (b['nurseId'] ?? b['nurseUid'] ?? b['selectedNurseId'] ?? b['assignedNurseId'] ?? '').toString();
+  String _clientName(Map b) {
+    for (final k in ['clientName', 'clientFullName', 'patientName', 'client', 'fullName', 'customerName']) {
+      final v = (b[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+  String _nameFromProfile(Map m) {
+    final first = (m['firstName'] ?? '').toString().trim();
+    final last = (m['lastName'] ?? '').toString().trim();
+    if (first.isNotEmpty && last.isNotEmpty) return '$first $last';
+    for (final k in ['name', 'fullName', 'displayName', 'nurseName', 'nurseFullName']) {
+      final v = (m[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    if (first.isNotEmpty) return first;
+    if (last.isNotEmpty) return last;
+    return '';
+  }
+  String _nurseName(Map b) {
+    for (final k in ['nurseName', 'nurseFullName', 'nurseDisplayName', 'assignedNurseName', 'selectedNurseName', 'nurse']) {
+      final v = (b[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    for (final k in ['nurseInfo', 'selectedNurse', 'assignedNurse', 'nurseProfile']) {
+      final m = b[k];
+      if (m is Map) {
+        final v = _nameFromProfile(Map<String, dynamic>.from(m));
+        if (v.isNotEmpty) return v;
+      }
+    }
+    return '';
+  }
+  bool _resolvingNurse = false;
+  Future<void> _resolveNurseName() async {
+    if (_nurseName(_b).isNotEmpty || _resolvingNurse) return;
+    final nid = _nurseIdOf(_b);
+    if (nid.isEmpty) return;
+    _resolvingNurse = true;
+    String found = '';
+    try {
+      final snap = await FirebaseDatabase.instance.ref('nurses/$nid').get();
+      if (snap.exists && snap.value is Map) found = _nameFromProfile(Map<String, dynamic>.from(snap.value as Map));
+    } catch (_) {}
+    if (found.isEmpty) {
+      try {
+        final snap = await FirebaseDatabase.instance.ref('onlineNurses/$nid').get();
+        if (snap.exists && snap.value is Map) found = _nameFromProfile(Map<String, dynamic>.from(snap.value as Map));
+      } catch (_) {}
+    }
+    if (found.isEmpty) {
+      try {
+        final doc = await FirebaseFirestore.instance.collection('nurses').doc(nid).get();
+        if (doc.exists && doc.data() != null) found = _nameFromProfile(Map<String, dynamic>.from(doc.data()!));
+      } catch (_) {}
+    }
+    _resolvingNurse = false;
+    if (found.isEmpty || !mounted) return;
+    setState(() => _b['nurseName'] = found);
+  }
 
   double _distanceKm(double lat1, double lon1, double lat2, double lon2) {
     const r = 6371;
@@ -690,6 +938,7 @@ class _BookingTraceDetailState extends State<_BookingTraceDetail> {
       _lastStatus = s;
     }
     _checkGpsAutoMark();
+    if (_nurseName(_b).isEmpty) _resolveNurseName();
   }
 
   void _listenRtdbCentral() {
