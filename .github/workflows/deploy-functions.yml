@@ -1,7 +1,6 @@
 name: Deploy Firebase Functions
 # Auto-deploys functions/index.js to Firebase when you change it on GitHub.
 # Put this file at: .github/workflows/deploy-functions.yml in your repo.
-# You do NOT need VS Code. Push this file once, then every push to functions/ deploys.
 
 on:
   push:
@@ -28,9 +27,19 @@ jobs:
       - name: Install function dependencies
         run: cd functions && npm install
 
+      - name: Create firebase.json if missing
+        run: |
+          if [ ! -f firebase.json ]; then
+            echo '{"functions":{"source":"functions"}}' > firebase.json
+            echo "Created firebase.json"
+          else
+            echo "firebase.json already exists"
+            cat firebase.json
+          fi
+
       - name: Deploy Functions
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/gcp-key.json
         run: |
-          echo '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}' > $GOOGLE_APPLICATION_CREDENTIALS
+          printf '%s' '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}' > "$GOOGLE_APPLICATION_CREDENTIALS"
           firebase deploy --only functions --project ${{ secrets.FIREBASE_PROJECT_ID }} --non-interactive
