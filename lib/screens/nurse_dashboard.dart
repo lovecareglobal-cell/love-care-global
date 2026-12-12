@@ -279,7 +279,10 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       'updatedAt': now,
     };
     try { await FirebaseDatabase.instance.ref('nurses/$ownerUid').update(data); } catch (_) {}
-    try { await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').update(data); } catch (_) {}
+    // Toggle is the gate: never recreate onlineNurses for an OFF nurse.
+    if (_isOnline) {
+      try { await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').update(data); } catch (_) {}
+    }
     try { await FirebaseFirestore.instance.collection('nurses').doc(ownerUid).set(data, SetOptions(merge: true)); } catch (_) {}
   }
   Future<void> _loadPersistedSteps() async {
@@ -436,13 +439,14 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
 
   Future<void> _syncNurseLocationToFirebase() async {
     if (ownerUid.isEmpty || _nurseLat == null || _nurseLng == null) return;
-    try {
-      await FirebaseDatabase.instance.ref('nurse_locations/$ownerUid').set({
-        'lat': _nurseLat,
-        'lng': _nurseLng,
-        'updatedAt': DateTime.now().millisecondsSinceEpoch,
-      });
-    } catch (_) {}
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final loc = {'lat': _nurseLat, 'lng': _nurseLng, 'latitude': _nurseLat, 'longitude': _nurseLng, 'updatedAt': now, 'lastSeen': now};
+    try { await FirebaseDatabase.instance.ref('nurse_locations/$ownerUid').set(loc); } catch (_) {}
+    try { await FirebaseDatabase.instance.ref('nurseLocations/$ownerUid').set(loc); } catch (_) {}
+    // Toggle is the gate: only publish live location to onlineNurses while ON.
+    if (_isOnline) {
+      try { await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').update({...loc, 'isOnline': true, 'online': true, 'status': 'available', 'availability': 'Available'}); } catch (_) {}
+    }
   }
 
   // ===== LOAD ALL - SAVE/READ LOGIC UNTOUCHED, ONLY SOUND TRIGGER ADDED =====
@@ -555,11 +559,36 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     }
     setState(() => _onlineSaving = true);
     try {
-      await FirebaseDatabase.instance.ref('nurses/$ownerUid').update({'online': value, 'isOnline': value, 'availability': value ? 'online' : 'offline'});
-      if (mounted) setState(() => _isOnline = value);
-      // Switch stayed ON while app was closed -> re-arm FCM so the NEXT client
-      // trigger still rings without opening the app a second time.
-      if (value) PushService.init(ownerUid);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (value) {
+        // ON = the ONLY gate. Get live GPS first, then publish one full entry
+        // so dashboard + Book Nurse both see the same nurse, same location.
+        try {
+          final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 10));
+          _nurseLat = pos.latitude; _nurseLng = pos.longitude;
+        } catch (_) {}
+        final profile = <String, dynamic>{
+          'uid': ownerUid, 'name': ownerName, 'phone': ownerPhone, 'photo': ownerPhoto, 'photoURL': ownerPhoto,
+          'online': true, 'isOnline': true, 'isBusy': false,
+          'status': 'available', 'availability': 'Available',
+          'lat': _nurseLat, 'lng': _nurseLng, 'latitude': _nurseLat, 'longitude': _nurseLng,
+          'lastSeen': now, 'updatedAt': now,
+        };
+        await FirebaseDatabase.instance.ref('nurses/$ownerUid').update(profile);
+        await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').set(profile);
+        final loc = {'lat': _nurseLat, 'lng': _nurseLng, 'latitude': _nurseLat, 'longitude': _nurseLng, 'updatedAt': now, 'lastSeen': now};
+        await FirebaseDatabase.instance.ref('nurseLocations/$ownerUid').set(loc);
+        await FirebaseDatabase.instance.ref('nurse_locations/$ownerUid').set(loc);
+        if (mounted) setState(() => _isOnline = true);
+        PushService.init(ownerUid);
+      } else {
+        // OFF = invisible everywhere. Delete the online entry, do not leave a stale one.
+        await FirebaseDatabase.instance.ref('onlineNurses/$ownerUid').remove();
+        await FirebaseDatabase.instance.ref('nurseLocations/$ownerUid').remove();
+        await FirebaseDatabase.instance.ref('nurse_locations/$ownerUid').remove();
+        await FirebaseDatabase.instance.ref('nurses/$ownerUid').update({'online': false, 'isOnline': false, 'isBusy': false, 'status': 'offline', 'availability': 'Offline', 'updatedAt': now});
+        if (mounted) setState(() => _isOnline = false);
+      }
       await _syncBusyFlag();
     } catch (_) {}
     if (mounted) setState(() => _onlineSaving = false);
