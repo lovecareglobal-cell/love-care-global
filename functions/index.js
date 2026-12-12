@@ -289,29 +289,37 @@ exports.onBookingChanged = onValueWritten(
       await sendSmsOnce(bookingId, after, 'smsArrivedSent', 'client', 'Love Care: ' + nurseName + ' has arrived. Booking ' + bookingId + '.');
     }
     if (newStatus === oldStatus && !journeyChanged) return; // no step change, no push
-    const by = String(after.lastChangedBy || '').toLowerCase();
+    // THE ONLY 7 SOUNDS. Nothing else rings. Direction is by STEP, not by who tapped.
+    // 1 pending (client) -> NURSE | 2 accepted (nurse) -> CLIENT | 3 arrived (nurse) -> CLIENT
+    // 4 in_progress / Start Work (nurse) -> CLIENT, confirm starts timer
+    // 5 work_done_by_nurse (nurse) -> CLIENT, client confirms
+    // 6 cash_confirmed (client) -> NURSE, nurse confirms payment received
+    // 7 completed + rated (client) -> NURSE, rating marked green
+    // NOT pushed: on_the_way, client_confirmed_finished, rejected, cancelled - no sound.
     const nurseId = after.nurseId || after.nurseUid || null;
     const clientId = after.clientId || after.clientUid || after.userId || null;
     const clientName = after.clientName || after.clientFullName || 'A Client';
+    const nurseName2 = after.nurseName || after.nurseFullName || 'Your nurse';
     const step = STEP[newStatus] ?? 0;
-    // Direction: who acted? The OTHER side gets the push.
-    const toNurse = by === 'client' || (by === '' && (newStatus === 'pending' || newStatus === 'new'));
-    if (toNurse) {
+    const isRated = after.rated === true || Number(after.rating || 0) > 0;
+    const PUSH7 = {
+      pending: { to: 'nurse', title: 'New Job Offer / Booking', body: clientName + ' sent you a booking - Tap to view' },
+      accepted: { to: 'client', title: 'Booking Accepted', body: 'A nurse accepted your booking - Tap to view' },
+      arrived: { to: 'client', title: 'Nurse Arrived', body: 'Your nurse has arrived - Tap to view' },
+      in_progress: { to: 'client', title: 'Nurse Says Work Started', body: 'Confirm work started - timer starts - Tap to view' },
+      work_done_by_nurse: { to: 'client', title: 'Nurse Says Work Done', body: 'Confirm work is done - Tap to view' },
+      cash_confirmed: { to: 'nurse', title: 'Cash Paid', body: 'Client says cash paid - confirm you received it - Tap to view' },
+      completed: { to: 'nurse', title: 'Client Rated You', body: 'Client rated you - rating marked green - Tap to view' },
+    };
+    const rule = PUSH7[newStatus];
+    if (!rule) return; // any other status: silent
+    if (newStatus === 'completed' && !isRated) return; // completed without rating = no step-7 sound
+    if (rule.to === 'nurse') {
       if (!nurseId) return;
-      const body = newStatus === 'pending'
-        ? clientName + ' sent you a booking - Tap to view'
-        : 'Client: ' + newStatus.replaceAll('_', ' ') + ' - Tap to view';
-      await sendBookingPush('user_' + nurseId, 'New Job Offer / Booking', body, { bookingId, step, to: 'nurse', status: newStatus, url: '/love-care-global/#/nurse-dashboard' });
+      await sendBookingPush('user_' + nurseId, rule.title, rule.body, { bookingId, step, to: 'nurse', status: newStatus, url: '/love-care-global/#/nurse-dashboard' });
     } else {
       if (!clientId) return;
-      let title = 'Booking Update';
-      let body = 'Your booking status: ' + newStatus;
-      if (newStatus.includes('accept')) { title = 'Booking Accepted'; body = 'A nurse accepted your booking - Tap to view'; }
-      else if (newStatus.includes('reject') || newStatus.includes('declin')) { title = 'Booking Update'; body = 'Your booking was not accepted - Tap to book another nurse'; }
-      else if (newStatus.includes('complet')) { title = 'Booking Completed'; body = 'Your booking is completed - Tap to rate your nurse'; }
-      else if (newStatus.includes('arriv')) { title = 'Nurse Arrived'; body = 'Your nurse has arrived - Tap to view'; }
-      else if (newStatus.includes('way')) { title = 'Nurse On The Way'; body = 'Your nurse is on the way - Tap to view'; }
-      await sendBookingPush('user_' + clientId, title, body, { bookingId, step, to: 'client', status: newStatus, url: '/love-care-global/#/client-dashboard' });
+      await sendBookingPush('user_' + clientId, rule.title, rule.body, { bookingId, step, to: 'client', status: newStatus, url: '/love-care-global/#/client-dashboard' });
     }
   }
 );
@@ -785,6 +793,13 @@ exports.onStepAlert = onValueCreated(
     const toPhone = q.toPhone || '';
     const bookingId = q.bookingId || '';
     const status = q.status || '';
+    // Whitelist: only the 7 steps ring. pushQueue entries for on_the_way,
+    // client_confirmed_finished, cancel, rejected etc are dropped silently.
+    // (App side already filters too - this is the server backstop.)
+    if (!['pending','accepted','arrived','in_progress','work_done_by_nurse','cash_confirmed','completed'].includes(status)) {
+      try { await event.data.ref.update({ status: 'skipped_not_a_sound_step', sentAt: Date.now() }); } catch (_) {}
+      return null;
+    }
     const title = q.title || 'Love Care Global';
     const body = q.body || '';
     // FCM: same as onBookingChanged - topic user_<uid>, NOT a token lookup.
