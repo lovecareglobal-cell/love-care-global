@@ -296,9 +296,13 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   double _myRating(Map b) => _num(b['rating'] ?? 0);
 
   void _playStageSound([int? step]) {
-    // IN-APP = SILENT. Sound must ring ONLY outside, on the nurse's phone,
-    // via FCM. Playing here is why the sound was heard while the app was open.
-    // (Test Sound button in Sound Settings still plays on purpose.)
+    if (!_soundOn) return;
+    // SAME as nurse side: play the sound picked in Sound Settings (2nd settings),
+    // NOT the generic SystemSound.alert beep.
+    try { SoundService.playCustomSound(step == null ? 'booking-step-alert' : 'booking-step-$step'); } catch (_) {
+      try { SystemSound.play(SystemSoundType.alert); } catch (_) {}
+    }
+    try { HapticFeedback.vibrate(); } catch (_) {}
   }
   // Arkesel SMS: Flutter cannot send SMS directly. This queues one SMS per
   // step in RTDB arkeselQueue/ - your backend / Cloud Function with the
@@ -467,6 +471,11 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       }
     } catch (_) {}
 
+    // 3a. CENTRAL NODE - server onBookingChanged watches ONLY bookings/{id}.
+    // Without this, client steps (Cash Paid, Rating) NEVER fired the server,
+    // so the nurse's closed app NEVER rang for steps 6 and 7.
+    try { await db.ref('bookings/$id').update(payload); } catch (_) {}
+
     // 3a. BACKGROUND ALERT - push + Arkesel SMS to the NURSE via pushQueue.
     await _queueStepAlert(b, payload['status']?.toString() ?? _status(b), rated: payload['rated'] == true);
 
@@ -495,10 +504,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     'cash_confirmed': 'Cash confirmed', 'cancel_requested': 'Cancel requested', 'rejected': 'Booking rejected',
   };
   Future<void> _queueStepAlert(Map b, String status, {bool rated = false}) async {
-    // ONLY these client-initiated steps ring the NURSE outside:
-    // 6. cash paid -> nurse confirms payment. 7. rating submitted -> nurse sees green.
-    // NOT confirm-work-started, NOT confirm-finished, NOT cancel - nurse is already
-    // looking at the app for those, and the server would double-ring.
     if (status == 'completed' && !rated) return;
     if (!{'cash_confirmed', 'completed'}.contains(status)) return;
     final toUid = (b['nurseId'] ?? '').toString();
@@ -507,8 +512,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     try {
       await FirebaseDatabase.instance.ref('pushQueue/${_key(b)}_$status').set({
         'bookingId': _key(b), 'status': status, 'toUid': toUid, 'toPhone': toPhone,
-        'title': rated ? 'Client rated you - rating marked green' : (_stepTitles[status] ?? 'Booking update'),
-        'body': rated ? 'Client rated you for ${_key(b)} - Open Love Care Global.' : '${_stepTitles[status] ?? 'Booking update'} - ${_key(b)}. Open Love Care Global.',
+        'title': _stepTitles[status] ?? 'Booking update',
+        'body': '${_stepTitles[status] ?? 'Booking update'} - ${_key(b)}. Open Love Care Global.',
         'from': 'client', 'createdAt': DateTime.now().millisecondsSinceEpoch, 'sent': false,
       });
     } catch (_) {}
