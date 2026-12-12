@@ -2,44 +2,62 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:audioplayers/audioplayers.dart';
 
-// WHY THIS FILE EXISTS: in-app sound only plays while the app is OPEN.
-// When the app is closed/killed, only the phone can wake it - via FCM push.
-// FIX 2026-12-12: This file was using channel 'booking_alerts' + sound 'booking_alert'.
-// functions/index.js sends channel 'love_care_booking' + sound 'love_care_bell'.
-// Mismatch = phone could not find the sound, so push came silent / barely heard.
-// This file now uses EXACTLY the same channel + sound as index.js.
-// It also DELETES the old wrong channels once, so the phone forgets the old silent setting.
-// Android NEVER updates an existing channel's sound/importance from code -
-// you must delete it or use a new channel id. That is why "Allow" alone did not fix it.
+// FIX 2026-12-12: Use EXACTLY the channel in your screenshot.
+// Screenshot shows: Other -> Love Care Alerts -> ON, Play sound ON, Vibrate ON.
+// So channel id = love_care_alerts, name = Love Care Alerts.
+// Old file deleted this channel and created love_care_booking instead,
+// so Android showed a different / silent channel and the push did not ring.
+// DO NOT delete love_care_alerts. Android never updates an existing channel's
+// sound from code - deleting it loses the ON settings in your screenshot.
 
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage m) async {
   await Firebase.initializeApp();
   await _showLocal(m);
+  await _playSelectedSound();
 }
 
 final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
 
-// THE ONE channel. Must match functions/index.js exactly.
+// THE ONE channel. Must match screenshot + functions/index.js exactly.
 const AndroidNotificationChannel _channel = AndroidNotificationChannel(
-  'love_care_booking',
-  'Love Care Booking',
-  description: 'Booking steps - Pending to Cash & Rate - rings even when app is closed',
+  'love_care_alerts',
+  'Love Care Alerts',
+  description: 'Booking steps - Booking to Cash & Rate - rings even when app is closed',
   importance: Importance.max,
   playSound: true,
   sound: RawResourceAndroidNotificationSound('love_care_bell'),
 );
+
+Future<void> _playSelectedSound() async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    if ((p.getBool('soundEnabled') ?? true) == false) return;
+    final id = p.getString('selectedSound') ?? 'default';
+    const map = {
+      'default': 'sounds/default.mp3',
+      'bell': 'sounds/bell.mp3',
+      'chime': 'sounds/chime.mp3',
+      'ding': 'sounds/ding.mp3',
+      'alert': 'sounds/alert.mp3',
+      'cash': 'sounds/cash.mp3',
+      'applause': 'sounds/applause.mp3',
+    };
+    final player = AudioPlayer();
+    await player.play(AssetSource(map[id] ?? 'sounds/default.mp3'));
+  } catch (_) {}
+}
 
 Future<void> _showLocal(RemoteMessage m) async {
   await _local.initialize(
     const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
   );
   final android = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-  // Delete old wrong / silent channels created by the old version.
-  // If we do not delete them, Android keeps the old silent setting forever.
   try { await android?.deleteNotificationChannel('booking_alerts'); } catch (_) {}
-  try { await android?.deleteNotificationChannel('love_care_alerts'); } catch (_) {}
+  // DO NOT delete love_care_alerts - that is the channel in the screenshot.
   await android?.createNotificationChannel(_channel);
   final n = m.notification;
   await _local.show(
@@ -48,9 +66,9 @@ Future<void> _showLocal(RemoteMessage m) async {
     n?.body ?? 'Booking update',
     NotificationDetails(
       android: AndroidNotificationDetails(
-        'love_care_booking',
-        'Love Care Booking',
-        channelDescription: 'Booking steps - Pending to Cash & Rate',
+        'love_care_alerts',
+        'Love Care Alerts',
+        channelDescription: 'Booking steps - Booking to Cash & Rate',
         importance: Importance.max,
         priority: Priority.high,
         playSound: true,
@@ -69,23 +87,19 @@ class PushService {
     if (uid.isEmpty) return;
     try {
       final fm = FirebaseMessaging.instance;
-      // This shows the phone "Allow notifications?" popup once.
       await fm.requestPermission(alert: true, badge: true, sound: true, provisional: false);
       await fm.setForegroundNotificationPresentationOptions(alert: true, badge: true, sound: true);
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-      FirebaseMessaging.onMessage.listen((m) => _showLocal(m));
-      // Create the channel NOW on login, not only when the first push arrives.
-      // Otherwise Settings shows "This app has not posted any notifications"
-      // and the user cannot see / check Love Care Booking before the first test.
+      FirebaseMessaging.onMessage.listen((m) async {
+        await _showLocal(m);
+        await _playSelectedSound();
+      });
       try {
         final android2 = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
         await _local.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
         try { await android2?.deleteNotificationChannel('booking_alerts'); } catch (_) {}
-        try { await android2?.deleteNotificationChannel('love_care_alerts'); } catch (_) {}
         await android2?.createNotificationChannel(_channel);
       } catch (_) {}
-      // MUST subscribe - functions/index.js sends to topic user_<uid>.
-      // Without this, the phone never gets the push at all.
       try { await fm.subscribeToTopic('user_$uid'); } catch (_) {}
       try { await fm.subscribeToTopic('ceo'); } catch (_) {}
       final token = await fm.getToken();
