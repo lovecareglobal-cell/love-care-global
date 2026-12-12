@@ -532,7 +532,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       final snap = await FirebaseDatabase.instance.ref('onlineNurses').get();
       final nurseSnap = await FirebaseDatabase.instance.ref('nurses').get();
       final locSnap = await FirebaseDatabase.instance.ref('nurseLocations').get();
-      // LOCK: build set of nurses locked by an unfinished booking period.
       final Set<String> busyNurseIds = {};
       try {
         final bSnap = await FirebaseDatabase.instance.ref('bookings').get();
@@ -548,51 +547,77 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         }
       } catch (_) {}
       if (_disposed || !mounted) return;
-      final Set<String> onlineIds = {};
-      if (snap.exists && snap.value != null) {
-        if (snap.value is Map) {
-          onlineIds.addAll((snap.value as Map).keys.map((k) => k.toString()));
-        } else if (snap.value is List) {
-          for (final x in (snap.value as List)) {
-            if (x != null) onlineIds.add(x.toString());
-          }
-        }
-      }
+      // FIX 2 - ROOT CAUSE: dashboard iterates onlineNurses entries and takes lat/lng
+      // from the ONLINE entry first (her live GPS). Old Book Nurse iterated `nurses`
+      // and took lat/lng from nurseLocations/nurses only, IGNORING onlineNurses lat/lng.
+      // Test Nurse's live GPS lives in onlineNurses, so old code saw lat=0,lng=0 and
+      // dropped her -> "0 nurses" even though dashboard showed 1 and Selected: Test Nurse.
+      // Now Book Nurse uses the EXACT dashboard logic: onlineNurses + nurses merged.
+      final onlineMap = _asMap(snap.exists ? snap.value : null);
       final nursesMap = _asMap(nurseSnap.exists ? nurseSnap.value : null);
       final locMap = _asMap(locSnap.exists ? locSnap.value : null);
       List<Map> list = [];
-      for (final entry in nursesMap.entries) {
-        try {
-          final uid = entry.key.toString();
-          final isExtNurse = _isExtension && uid == widget.extendNurseId;
-          final isPreNurse = (_preselectedNurseId ?? '').isNotEmpty && uid == _preselectedNurseId;
-          if (!isExtNurse && !isPreNurse && !onlineIds.contains(uid)) continue;
-          if (entry.value is! Map) continue;
-          final n = Map<String, dynamic>.from(entry.value as Map);
-          if (busyNurseIds.contains(uid)) continue;
-          final _flagBusy = n['isBusy'] == true || n['isBusy'] == 1 || (n['status'] ?? '').toString().toLowerCase() == 'busy' || (n['availability'] ?? '').toString().toLowerCase() == 'busy';
-          if (_flagBusy && !isExtNurse) continue;
-          final locRaw = locMap[uid];
-          double nLat = 0, nLng = 0;
-          if (locRaw is Map) {
-            nLat = _asDouble(locRaw['lat'] ?? locRaw['latitude']);
-            nLng = _asDouble(locRaw['lng'] ?? locRaw['longitude']);
-          } else {
-            nLat = _asDouble(n['lat'] ?? n['latitude']);
-            nLng = _asDouble(n['lng'] ?? n['longitude']);
+      final searchLat = patientLat ?? clientLat!;
+      final searchLng = patientLng ?? clientLng!;
+      void addNurse(String uid, Map online, Map nurse, Map loc) {
+        final isExtNurse = _isExtension && uid == widget.extendNurseId;
+        final isPreNurse = (_preselectedNurseId ?? '').isNotEmpty && uid == _preselectedNurseId;
+        if (busyNurseIds.contains(uid) && !isExtNurse) return;
+        if (!isExtNurse && !isPreNurse) {
+          final isOnline = online['isOnline'] == true || online['online'] == true || online['availability'] == 'Available';
+          if (!isOnline) return;
+          if (online['isBusy'] == true || online['hasActiveBooking'] == true || (online['currentBookingId'] ?? '').toString().isNotEmpty) return;
+          if ((online['status'] ?? '').toString().toLowerCase() == 'busy') return;
+        }
+        final merged = <String, dynamic>{...online, ...nurse};
+        final flagBusy = merged['isBusy'] == true || merged['isBusy'] == 1 || (merged['status'] ?? '').toString().toLowerCase() == 'busy' || (merged['availability'] ?? '').toString().toLowerCase() == 'busy';
+        if (flagBusy && !isExtNurse && !isPreNurse) return;
+        // Lat priority: online live GPS -> nurseLocations -> nurses (dashboard order)
+        double nLat = _asDouble(online['lat'] ?? online['latitude']);
+        double nLng = _asDouble(online['lng'] ?? online['longitude']);
+        if (nLat == 0 || nLng == 0) {
+          if (loc is Map && loc.isNotEmpty) { nLat = _asDouble(loc['lat'] ?? loc['latitude']); nLng = _asDouble(loc['lng'] ?? loc['longitude']); }
+        }
+        if (nLat == 0 || nLng == 0) { nLat = _asDouble(nurse['lat'] ?? nurse['latitude']); nLng = _asDouble(nurse['lng'] ?? nurse['longitude']); }
+        if (nLat == 0 && nLng == 0) return;
+        final dist = _haversine(searchLat, searchLng, nLat, nLng);
+        if (!isPreNurse && dist > searchRadius) return;
+        merged['uid'] = uid; merged['lat'] = nLat; merged['lng'] = nLng; merged['distance'] = dist;
+        if (merged['name'] == null || merged['name'].toString().isEmpty) merged['name'] = nurse['name'] ?? nurse['fullName'] ?? online['name'] ?? '';
+        list.add(merged);
+      }
+      // 1) Every online nurse (dashboard source of truth)
+      onlineMap.forEach((k, v) {
+        final uid = k.toString();
+        final online = v is Map ? Map<String, dynamic>.from(v as Map) : <String, dynamic>{};
+        final nurse = nursesMap[uid] is Map ? Map<String, dynamic>.from(nursesMap[uid] as Map) : <String, dynamic>{};
+        final loc = locMap[uid] is Map ? Map<String, dynamic>.from(locMap[uid] as Map) : <String, dynamic>{};
+        addNurse(uid, online, nurse, loc);
+      });
+      // 2) Pre-selected / extension nurse even if her online entry is missing/stale:
+      // fetch her directly so she can NEVER vanish from her own booking screen.
+      final mustHave = _isExtension ? widget.extendNurseId : _preselectedNurseId;
+      if ((mustHave ?? '').isNotEmpty && !list.any((e) => e['uid']?.toString() == mustHave)) {
+        final uid = mustHave!;
+        final nurse = nursesMap[uid] is Map ? Map<String, dynamic>.from(nursesMap[uid] as Map) : <String, dynamic>{};
+        final online = onlineMap[uid] is Map ? Map<String, dynamic>.from(onlineMap[uid] as Map) : <String, dynamic>{};
+        final loc = locMap[uid] is Map ? Map<String, dynamic>.from(locMap[uid] as Map) : <String, dynamic>{};
+        // Last resort: Firestore approved_nurses (where CEO-approved nurses live)
+        if (nurse.isEmpty) { try { final doc = await FirebaseFirestore.instance.collection('approved_nurses').doc(uid).get(); if (doc.exists && doc.data() != null) nurse.addAll(doc.data()!); } catch (_) {} }
+        if (nurse.isNotEmpty || online.isNotEmpty || loc.isNotEmpty) {
+          // Bypass busy/location filters for the pre-selected nurse ONLY if she is not
+          // locked by an unfinished booking (already checked above via busyNurseIds).
+          double nLat = _asDouble(online['lat'] ?? online['latitude']);
+          double nLng = _asDouble(online['lng'] ?? online['longitude']);
+          if (nLat == 0 || nLng == 0) { nLat = _asDouble(loc['lat'] ?? loc['latitude']); nLng = _asDouble(loc['lng'] ?? loc['longitude']); }
+          if (nLat == 0 || nLng == 0) { nLat = _asDouble(nurse['lat'] ?? nurse['latitude']); nLng = _asDouble(nurse['lng'] ?? nurse['longitude']); }
+          if (nLat != 0 || nLng != 0) {
+            final dist = (nLat == 0 && nLng == 0) ? 0.0 : _haversine(searchLat, searchLng, nLat, nLng);
+            final merged = <String, dynamic>{...online, ...nurse, 'uid': uid, 'lat': nLat, 'lng': nLng, 'distance': dist};
+            if ((merged['name'] ?? '').toString().isEmpty) merged['name'] = _preselectedNurseName.isNotEmpty ? _preselectedNurseName : (widget.extendNurseName ?? '');
+            list.add(merged);
           }
-          if (nLat == 0 && nLng == 0) continue;
-          // Nurses are searched around PATIENT location if patient is someone else, else client
-          final searchLat = patientLat ?? clientLat!;
-          final searchLng = patientLng ?? clientLng!;
-          final dist = _haversine(searchLat, searchLng, nLat, nLng);
-          if (!isPreNurse && dist > searchRadius) continue; // FIX: never drop the dashboard pre-selected nurse on radius
-          n['uid'] = uid;
-          n['lat'] = nLat;
-          n['lng'] = nLng;
-          n['distance'] = dist;
-          list.add(n);
-        } catch (_) {}
+        }
       }
       list.sort((a, b) => _asDouble(a['distance']).compareTo(_asDouble(b['distance'])));
       setState(() {
@@ -600,40 +625,22 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
         if ((_preselectedNurseId ?? '').isNotEmpty) {
           final pre = list.where((e) => e['uid']?.toString() == _preselectedNurseId).toList();
-          if (pre.isNotEmpty) {
-            selectedNurseId = _preselectedNurseId;
-            selectedNurseName = (pre.first['name'] ?? _preselectedNurseName).toString();
-            selectedNursePhone = (pre.first['phone'] ?? '').toString();
-            _loadError = '';
-          } else if (onlineNurses.isEmpty) {
-            // Pre-selected nurse exists in dashboard but not in this snapshot (e.g. onlineNurses key mismatch):
-            // keep her selected so Pay 20% still works; _loadNurses will fill her details on next refresh.
-            selectedNurseId = _preselectedNurseId;
-            if (_preselectedNurseName.isNotEmpty) selectedNurseName = _preselectedNurseName;
-            _loadError = '';
-          }
+          if (pre.isNotEmpty) { selectedNurseId = _preselectedNurseId; selectedNurseName = (pre.first['name'] ?? _preselectedNurseName).toString(); selectedNursePhone = (pre.first['phone'] ?? '').toString(); _loadError = ''; }
         }
         if (_isExtension) {
           final ext = list.where((e) => e['uid']?.toString() == widget.extendNurseId).toList();
-          if (ext.isNotEmpty) {
-            selectedNurseId = widget.extendNurseId;
-            selectedNurseName = (ext.first['name'] ?? widget.extendNurseName ?? '').toString();
-            selectedNursePhone = (ext.first['phone'] ?? '').toString();
-          } else if (list.isEmpty) {
-            _loadError = '';
-          }
+          if (ext.isNotEmpty) { selectedNurseId = widget.extendNurseId; selectedNurseName = (ext.first['name'] ?? widget.extendNurseName ?? '').toString(); selectedNursePhone = (ext.first['phone'] ?? '').toString(); }
         } else if (list.isNotEmpty && selectedNurseId == null) {
-          selectedNurseId = list.first['uid']?.toString();
-          selectedNurseName = (list.first['name'] ?? '').toString();
-          selectedNursePhone = (list.first['phone'] ?? '').toString();
+          selectedNurseId = list.first['uid']?.toString(); selectedNurseName = (list.first['name'] ?? '').toString(); selectedNursePhone = (list.first['phone'] ?? '').toString();
         }
+        // _autoPickedNurse is a getter over onlineNurses, so it follows the list automatically.
       });
     } catch (e) {
       if (mounted) setState(() => _loadError = 'Failed to load nurses: $e');
     }
   }
 
-  Future<void> _openSystemPick() async {
+Future<void> _openSystemPick() async {
     if (!_paid20) { _requirePayment(); return; }
     // Use patient location for map - if booking for someone else, map go point to patient
     final mapLat = patientLat ?? clientLat;
