@@ -621,14 +621,19 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   }
 
   // ===== UI - SAME DESIGN AS NURSE DASHBOARD =====
+  // 7 BALLS: 0 Pending, 1 Accepted, 2 Arrived, 3 Start Work (nurse tapped
+  // Start Work - timer still waits for client confirm), 4 Work Done,
+  // 5 Client OK, 6 Cash + Rated
   int _step(Map b) {
     final s = _status(b);
     if (s == 'pending') return 0;
     if (s == 'accepted') return 1;
-    if (['on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return 2;
-    if (s == 'work_done_by_nurse') return 3;
-    if (s == 'client_confirmed_finished') return 4;
-    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 5;
+    if (s == 'on_the_way') return 1;
+    if (s == 'arrived') return 2;
+    if (['in_progress', 'close'].contains(s)) return _nurseStartedAt(b) > 0 ? 3 : 2;
+    if (s == 'work_done_by_nurse') return 4;
+    if (s == 'client_confirmed_finished') return 5;
+    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 6;
     return 0;
   }
 
@@ -910,9 +915,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           Expanded(child: _timelineItem('Pending', step >= 0)),
           Expanded(child: _timelineItem('Accepted', step >= 1)),
           Expanded(child: _timelineItem('Arrived', step >= 2)),
-          Expanded(child: _timelineItem('Work Done', step >= 3)),
-          Expanded(child: _timelineItem('Client OK', step >= 4)),
-          Expanded(child: _timelineItem('Cash + Rated', step >= 5)),
+          Expanded(child: _timelineItem('Start Work', step >= 3)),
+          Expanded(child: _timelineItem('Work Done', step >= 4)),
+          Expanded(child: _timelineItem('Client OK', step >= 5)),
+          Expanded(child: _timelineItem('Cash + Rated', step >= 6)),
         ]),
         const SizedBox(height: 12),
         Container(
