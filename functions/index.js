@@ -1,5 +1,5 @@
-// APK NOTE: FCM must send android: { channelId: 'love_care_booking', sound: 'love_care_bell' }
-// love_care_booking is the channel PushService creates on the phone. love_care_bell is the sound file in res/raw.
+// APK NOTE: FCM must send android: { channelId: 'love_care_alerts', sound: 'love_care_bell' }
+// love_care_alerts is the channel PushService creates on the phone. love_care_bell is the sound file in res/raw.
 // The functions below already send notification.title/body - Android will use
 // AndroidManifest default sound (love_care_bell.mp3 in res/raw) for those.
 // If you want per-message channel, add in each send():
@@ -66,7 +66,7 @@ async function sendToCeo(title, body, type) {
     topic: 'ceo',
     notification: { title, body },
     data: { type: type, url: '/love-care-global/#/ceo-dashboard' },
-    android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell' } },
+    android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
     webpush: {
       notification: { title, body, icon: '/icons/Icon-192.png' },
       fcmOptions: { link: '/love-care-global/#/ceo-dashboard' },
@@ -109,7 +109,7 @@ exports.onNewClient = onValueCreated(
 //       await FirebaseMessaging.instance.subscribeToTopic('user_' + uid);
 //     PushService.init(uid) in nurse_dashboard / my_bookings now also does this.
 //  2. Old sends had no android.channelId / sound, so even a delivered push was silent.
-//     Now every booking push carries android { priority high, channelId love_care_booking, sound love_care_bell }
+//     Now every booking push carries android { priority high, channelId love_care_alerts, sound love_care_bell }
 //     + data { step, bookingId, to, status } so the phone plays the right Love Care sound.
 //  3. Old code fired BOTH onNewBookingForNurse AND onBookingStatusForClient on create,
 //     so the CLIENT got pushed for their own booking. Now one handler, direction by lastChangedBy:
@@ -254,7 +254,7 @@ async function sendBookingPush(topic, title, body, data) {
       topic,
       notification: { title, body },
       data: { type: 'booking', bookingId: String(data.bookingId || ''), step: String(data.step || 0), to: data.to || '', status: data.status || '', url: data.url || '/love-care-global/#/nurse-dashboard' },
-      android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell' } },
+      android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
       apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
       webpush: { notification: { title, body, icon: '/icons/Icon-192.png' }, fcmOptions: { link: data.url || '/love-care-global/#/nurse-dashboard' } },
     });
@@ -373,7 +373,7 @@ exports.onNewChatMessage = onValueCreated(
         topic: 'user_' + toId,
         notification: { title, body },
         data: { type: 'message', url: '/love-care-global/#/chat-room' },
-        android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell' } },
+        android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
         webpush: { notification: { title, body, icon: '/icons/Icon-192.png' } },
       });
     } catch (e) { console.error('Chat push failed:', e); }
@@ -772,7 +772,7 @@ exports.verifySmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS 
 // This version defines NOTHING new. It reuses what is already in this file:
 //   onValueCreated (imported at top), ALL_SMS_SECRETS (Secret Manager),
 //   getSmsSecrets() / sendSmsWorldwide() (Arkesel for +233, Twilio otherwise),
-//   sendBookingPush() style: topic user_<uid>, channel love_care_booking,
+//   sendBookingPush() style: topic user_<uid>, channel love_care_alerts,
 //   sound love_care_bell - the channel the app actually creates.
 // So: no .env file needed, no GitHub Secret -> .env step needed in Actions.
 // The secrets only need to exist in Secret Manager (where your OTP ones are).
@@ -795,7 +795,7 @@ exports.onStepAlert = onValueCreated(
           topic: 'user_' + toUid,
           notification: { title: title, body: body },
           data: { type: 'booking', bookingId: String(bookingId), status: String(status), url: '/love-care-global/#/client-dashboard' },
-          android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell' } },
+          android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
           apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
           webpush: { notification: { title: title, body: body, icon: '/icons/Icon-192.png' } },
         });
