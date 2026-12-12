@@ -762,40 +762,56 @@ exports.sendOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, se
 exports.verifyOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, verifyOtpCore);
 exports.sendSmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, sendOtpCore);
 exports.verifySmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, verifyOtpCore);
-// ===== APPEND THIS TO THE END of your EXISTING functions/index.js - DO NOT REPLACE IT =====
-// Your file is 764 lines already. This is only the NEW part: booking-step alerts.
-// It re-uses your EXISTING channel 'love_care_booking' and your EXISTING sound
-// 'love_care_bell' (android/app/main/res/raw/love_care_bell.mp3) - no new channel.
-// Requires at top of your file (add only if missing): const admin = require('firebase-admin'); admin.initializeApp(); const db = admin.database();
-// Env: firebase functions:config:set arkesel.api_key="KEY" arkesel.sender_id="LoveCare"
-exports.onStepAlert = functions.database.ref('/pushQueue/{key}').onCreate(async (snap) => {
-  const q = snap.val() || {};
-  const { toUid, toPhone, bookingId, status, title, body } = q;
+
+// functions/index.js - STEP ALERT ONLY (lines 765 to end in your 801-line file)
+// REPLACE the old block (the one that used functions.database.ref) with THIS block.
+// Fix for: ReferenceError: functions is not defined at index.js:771:23
+// Your file uses Functions v2, so there is no `functions` variable.
+// This version uses v2 with ALIASED imports, so it will NOT clash even if
+// your file already imports onValueCreated / defineString at the top.
+// It uses the `admin` already defined in your file - it does NOT re-declare it.
+const { onValueCreated: _onStepAlertCreated } = require('firebase-functions/v2/database');
+const { defineString: _defineStepAlertString } = require('firebase-functions/params');
+const _arkeselKey = _defineStepAlertString('ARKESEL_API_KEY');
+const _arkeselSender = _defineStepAlertString('ARKESEL_SENDER_ID');
+
+exports.onStepAlert = _onStepAlertCreated('/pushQueue/{key}', async (event) => {
+  const q = event.data ? event.data.val() : null;
+  if (!q) return null;
+  const toUid = q.toUid || '';
+  const toPhone = q.toPhone || '';
+  const bookingId = q.bookingId || '';
+  const status = q.status || '';
+  const title = q.title || 'Love Care Global';
+  const body = q.body || '';
+  const db = admin.database();
   try {
     if (toUid) {
-      const ts = await db.ref(`users/${toUid}/fcmToken`).once('value');
+      const ts = await db.ref('users/' + toUid + '/fcmToken').once('value');
       const token = ts.val();
       if (token) {
-        await admin.messaging().send({ token, notification: { title: title || 'Love Care Global', body: body || '' },
-          android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell', defaultSound: true } },
+        await admin.messaging().send({ token, notification: { title: title, body: body },
+          android: { priority: 'high', notification: { channelId: 'booking_alerts', sound: 'love_care_bell', defaultSound: true } },
           apns: { payload: { aps: { sound: 'love_care_bell.wav', 'content-available': 1 } } },
-          data: { bookingId: String(bookingId || ''), status: String(status || '') } });
+          data: { bookingId: String(bookingId), status: String(status) } });
       }
     }
   } catch (e) { console.log('FCM failed', e.message); }
   try {
     if (toPhone) {
-      const key = process.env.ARKESEL_API_KEY || (functions.config().arkesel && functions.config().arkesel.api_key) || '';
-      const sender = process.env.ARKESEL_SENDER_ID || (functions.config().arkesel && functions.config().arkesel.sender_id) || 'LoveCare';
+      let key = '';
+      let sender = 'LoveCare';
+      try { key = _arkeselKey.value(); } catch (_) {}
+      try { sender = _arkeselSender.value() || sender; } catch (_) {}
+      if (!key) key = process.env.ARKESEL_API_KEY || '';
       if (key) {
         const to = String(toPhone).replace(/[^0-9+]/g, '');
         await fetch('https://sms.arkesel.com/api/v2/sms/send', { method: 'POST',
           headers: { 'api-key': key, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sender, recipients: [to], message: `${title || 'Love Care'} - ${body || ''} (Booking ${bookingId || ''})` }) });
+          body: JSON.stringify({ sender: sender, recipients: [to], message: title + ' - ' + body + ' (Booking ' + bookingId + ')' }) });
       }
     }
   } catch (e) { console.log('Arkesel failed', e.message); }
-  await snap.ref.update({ status: 'sent', sentAt: Date.now() });
+  try { await event.data.ref.update({ status: 'sent', sentAt: Date.now() }); } catch (_) {}
   return null;
 });
-
