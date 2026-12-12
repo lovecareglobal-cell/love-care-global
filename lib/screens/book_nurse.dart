@@ -85,13 +85,17 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   double? clientLng;
   double? patientLat;
   double? patientLng;
-  double searchRadius = 20;
+  double searchRadius = 500; // FIX: match client dashboard (500km) - was 20, so dashboard showed 1 nurse but Book Nurse showed 0
 
   List<Map> onlineNurses = [];
   String? selectedNurseId;
   String selectedNurseName = '';
   String selectedNursePhone = '';
   String _loadError = '';
+  // FIX: pre-selected nurse from client dashboard (route args + SharedPreferences fallback)
+  String? _preselectedNurseId;
+  String _preselectedNurseName = '';
+  bool _preselectedLoaded = false;
   bool _disposed = false;
   bool isPaying = false;
   bool _paid20 = false;
@@ -129,6 +133,38 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     _listenLiveRatings();
     _listenRatingsRecomputed();
     _getGPS();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_preselectedLoaded) return;
+    _preselectedLoaded = true;
+    // Dashboard sends: Navigator.pushNamed('/book-nurse', arguments: {'preselectedNurseId': id, 'preselectedNurseName': name})
+    // + SharedPreferences dashboardSelectedNurseId / dashboardSelectedNurseName.
+    // Book Nurse NEVER read either before, so it re-filtered from scratch and lost her.
+    try {
+      final args = ModalRoute.of(context)?.settings.arguments;
+      if (args is Map) {
+        final id = (args['preselectedNurseId'] ?? args['preselectedId'] ?? args['nurseId'] ?? '').toString();
+        if (id.isNotEmpty) { _preselectedNurseId = id; _preselectedNurseName = (args['preselectedNurseName'] ?? args['nurseName'] ?? '').toString(); }
+      }
+    } catch (_) {}
+    _loadPreselectedFromPrefs();
+  }
+
+  Future<void> _loadPreselectedFromPrefs() async {
+    try {
+      if ((_preselectedNurseId ?? '').isEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        final id = (prefs.getString('dashboardSelectedNurseId') ?? '').trim();
+        if (id.isNotEmpty) { _preselectedNurseId = id; _preselectedNurseName = prefs.getString('dashboardSelectedNurseName') ?? ''; }
+      }
+      if ((_preselectedNurseId ?? '').isNotEmpty) {
+        if (mounted) setState(() { selectedNurseId = _preselectedNurseId; if (_preselectedNurseName.isNotEmpty) selectedNurseName = _preselectedNurseName; });
+        _loadNurses();
+      }
+    } catch (_) {}
   }
 
   @override
@@ -529,7 +565,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         try {
           final uid = entry.key.toString();
           final isExtNurse = _isExtension && uid == widget.extendNurseId;
-          if (!isExtNurse && !onlineIds.contains(uid)) continue;
+          final isPreNurse = (_preselectedNurseId ?? '').isNotEmpty && uid == _preselectedNurseId;
+          if (!isExtNurse && !isPreNurse && !onlineIds.contains(uid)) continue;
           if (entry.value is! Map) continue;
           final n = Map<String, dynamic>.from(entry.value as Map);
           if (busyNurseIds.contains(uid)) continue;
@@ -549,7 +586,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           final searchLat = patientLat ?? clientLat!;
           final searchLng = patientLng ?? clientLng!;
           final dist = _haversine(searchLat, searchLng, nLat, nLng);
-          if (dist > searchRadius) continue;
+          if (!isPreNurse && dist > searchRadius) continue; // FIX: never drop the dashboard pre-selected nurse on radius
           n['uid'] = uid;
           n['lat'] = nLat;
           n['lng'] = nLng;
@@ -561,6 +598,21 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       setState(() {
         onlineNurses = list;
         _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
+        if ((_preselectedNurseId ?? '').isNotEmpty) {
+          final pre = list.where((e) => e['uid']?.toString() == _preselectedNurseId).toList();
+          if (pre.isNotEmpty) {
+            selectedNurseId = _preselectedNurseId;
+            selectedNurseName = (pre.first['name'] ?? _preselectedNurseName).toString();
+            selectedNursePhone = (pre.first['phone'] ?? '').toString();
+            _loadError = '';
+          } else if (onlineNurses.isEmpty) {
+            // Pre-selected nurse exists in dashboard but not in this snapshot (e.g. onlineNurses key mismatch):
+            // keep her selected so Pay 20% still works; _loadNurses will fill her details on next refresh.
+            selectedNurseId = _preselectedNurseId;
+            if (_preselectedNurseName.isNotEmpty) selectedNurseName = _preselectedNurseName;
+            _loadError = '';
+          }
+        }
         if (_isExtension) {
           final ext = list.where((e) => e['uid']?.toString() == widget.extendNurseId).toList();
           if (ext.isNotEmpty) {
