@@ -672,12 +672,68 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           list.add(n);
         } catch (_) {}
       }
+      // PRESELECTED TRUST: the dashboard already counted / auto-picked this
+      // nurse as ONLINE + AVAILABLE. Never drop her because her map ID
+      // differs from the onlineNurses key, because onlineNurses has no
+      // email/phone to match on, or because her coords are missing.
+      // Fetch her profile DIRECTLY by the ID the dashboard passed.
+      if (preId.isNotEmpty && !list.any((e) => e['uid']?.toString() == preId)) {
+        try {
+          Map<String, dynamic> pre = {};
+          final rPre = await FirebaseDatabase.instance.ref('nurses/$preId').get();
+          if (rPre.exists && rPre.value is Map) pre.addAll(Map<String, dynamic>.from(rPre.value as Map));
+          try {
+            final fPre = await FirebaseFirestore.instance.collection('nurses').doc(preId).get();
+            if (fPre.exists) pre.addAll(fPre.data()!);
+          } catch (_) {}
+          try {
+            final uPre = await FirebaseFirestore.instance.collection('users').doc(preId).get();
+            if (uPre.exists) pre.addAll(uPre.data()!);
+          } catch (_) {}
+          // Also try: dashboard may have passed a Firestore doc id whose
+          // RTDB online key is the nurse's email/phone - scan online entries
+          // for a matching name/email/phone and merge its coords.
+          for (final e in onlineByUid.entries) {
+            final m = e.value;
+            if ((m['uid'] ?? '').toString() == preId) continue;
+            final sameName = (m['name'] ?? '').toString().trim().toLowerCase().isNotEmpty && (m['name'] ?? '').toString().trim().toLowerCase() == (widget.preselectedNurseName ?? '').trim().toLowerCase();
+            final sameEmail = (m['email'] ?? '').toString().trim().toLowerCase().isNotEmpty && (m['email'] ?? '').toString().trim().toLowerCase() == (pre['email'] ?? '').toString().trim().toLowerCase();
+            final samePhone = _normPhone(m['phone'] ?? m['phoneNumber'] ?? '').isNotEmpty && _normPhone(m['phone'] ?? m['phoneNumber'] ?? '') == _normPhone(pre['phone'] ?? pre['phoneNumber'] ?? '');
+            if (sameName || sameEmail || samePhone) pre.addAll(m);
+          }
+          pre['uid'] = preId;
+          if ((pre['name'] ?? '').toString().isEmpty) pre['name'] = widget.preselectedNurseName ?? 'Nurse';
+          double pLat = 0, pLng = 0;
+          for (final src in [pre, locMap[preId]]) {
+            if (src is Map) {
+              pLat = _asDouble(src['lat'] ?? src['latitude']);
+              pLng = _asDouble(src['lng'] ?? src['longitude'] ?? src['lon']);
+              if (pLat != 0 || pLng != 0) break;
+            }
+          }
+          // Do NOT apply busy / 500km / coords filter to the nurse the
+          // dashboard already verified as available - that is what caused
+          // "map says 1, Book Nurse says 0". Show her at 0 km if coords unknown.
+          final sLat = patientLat ?? clientLat!;
+          final sLng = patientLng ?? clientLng!;
+          pre['lat'] = pLat; pre['lng'] = pLng;
+          pre['distance'] = (pLat == 0 && pLng == 0) ? 0.0 : _haversine(sLat, sLng, pLat, pLng);
+          list.add(pre);
+        } catch (_) {}
+      }
       list.sort((a, b) => _asDouble(a['distance']).compareTo(_asDouble(b['distance'])));
       if (!mounted) return;
       setState(() {
         onlineNurses = list;
         _loadError = list.isEmpty ? 'No online nurse found yet. Ask nurse to switch her Online toggle OFF then ON again.' : '';
-        if (list.isNotEmpty && selectedNurseId == null) {
+        // Preselected nurse from the map wins - never auto-replace her with list.first.
+        if (preId.isNotEmpty && list.any((e) => e['uid']?.toString() == preId)) {
+          final p = list.firstWhere((e) => e['uid']?.toString() == preId);
+          selectedNurseId = preId;
+          selectedNurseName = (p['name'] ?? widget.preselectedNurseName ?? '').toString();
+          selectedNursePhone = (p['phone'] ?? '').toString();
+          _loadError = '';
+        } else if (list.isNotEmpty && selectedNurseId == null) {
           selectedNurseId = list.first['uid']?.toString();
           selectedNurseName = (list.first['name'] ?? '').toString();
           selectedNursePhone = (list.first['phone'] ?? '').toString();
