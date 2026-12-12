@@ -45,9 +45,11 @@ class BookNurseScreen extends StatefulWidget {
   // Pass these from My Bookings -> Extend. All optional, normal booking when null.
   final String? extendNurseId;
   final String? extendNurseName;
+  final String? preselectedNurseId;
+  final String? preselectedNurseName;
   final String? extendFromBookingId;
   final Map<String, dynamic>? extendPrefill;
-  const BookNurseScreen({super.key, this.extendNurseId, this.extendNurseName, this.extendFromBookingId, this.extendPrefill});
+  const BookNurseScreen({super.key, this.extendNurseId, this.extendNurseName, this.extendFromBookingId, this.extendPrefill, this.preselectedNurseId, this.preselectedNurseName});
   @override
   State<BookNurseScreen> createState() => _BookNurseScreenState();
 }
@@ -90,7 +92,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   double? clientLng;
   double? patientLat;
   double? patientLng;
-  double searchRadius = 20;
+  double searchRadius = 500;
 
   List<Map> onlineNurses = [];
   String? selectedNurseId;
@@ -129,12 +131,16 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     if (_isExtension) {
       selectedNurseId = widget.extendNurseId;
       selectedNurseName = widget.extendNurseName ?? '';
+    } else if ((widget.preselectedNurseId ?? '').isNotEmpty) {
+      selectedNurseId = widget.preselectedNurseId;
+      selectedNurseName = widget.preselectedNurseName ?? '';
     }
     _clientNameCtrl.addListener(_syncPatientFromClient);
     _clientPhoneCtrl.addListener(_syncPatientFromClient);
     _clientLocCtrl.addListener(_syncPatientFromClient);
     _loadClient();
     _loadRates();
+    _loadPreselectedFromDashboard();
     _loadNurses();
     _listenLiveRatings();
     _listenRatingsRecomputed();
@@ -531,6 +537,22 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return true;
   }
 
+  Future<void> _loadPreselectedFromDashboard() async {
+    // Dashboard saves the tapped nurse to prefs + passes route args.
+    // Read prefs as fallback: if main.dart builds BookNurseScreen() with no
+    // arguments, the tapped nurse would otherwise be lost and Book Nurse
+    // would re-filter from scratch and say 0 nurses.
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final id = prefs.getString('dashboardSelectedNurseId') ?? '';
+      final name = prefs.getString('dashboardSelectedNurseName') ?? '';
+      if (id.isNotEmpty && (selectedNurseId == null || selectedNurseId == id)) {
+        if (!mounted) return;
+        setState(() { selectedNurseId = id; if (name.isNotEmpty) selectedNurseName = name; });
+      }
+    } catch (_) {}
+  }
+
   Future<void> _loadNurses() async {
     if (clientLat == null || clientLng == null) return;
     try {
@@ -576,12 +598,22 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           if (busyNurseIds.contains(uid)) continue;
           final _flagBusy = n['isBusy'] == true || n['isBusy'] == 1 || (n['status'] ?? '').toString().toLowerCase() == 'busy' || (n['availability'] ?? '').toString().toLowerCase() == 'busy';
           if (_flagBusy && !isExtNurse) continue;
+          // FIX: dashboard counts a nurse from onlineNurses (live toggle location).
+          // Book Nurse used only nurseLocations/nurses (often stale / 0,0) so the
+          // same nurse was counted on the map then dropped here. Use the live
+          // onlineNurses lat/lng first, fall back to nurseLocations, then nurses.
+          final onlineRaw = (snap.value is Map) ? (snap.value as Map)[uid] : null;
           final locRaw = locMap[uid];
           double nLat = 0, nLng = 0;
-          if (locRaw is Map) {
+          if (onlineRaw is Map) {
+            nLat = _asDouble(onlineRaw['lat'] ?? onlineRaw['latitude']);
+            nLng = _asDouble(onlineRaw['lng'] ?? onlineRaw['longitude']);
+          }
+          if (nLat == 0 && nLng == 0 && locRaw is Map) {
             nLat = _asDouble(locRaw['lat'] ?? locRaw['latitude']);
             nLng = _asDouble(locRaw['lng'] ?? locRaw['longitude']);
-          } else {
+          }
+          if (nLat == 0 && nLng == 0) {
             nLat = _asDouble(n['lat'] ?? n['latitude']);
             nLng = _asDouble(n['lng'] ?? n['longitude']);
           }
@@ -599,6 +631,29 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         } catch (_) {}
       }
       list.sort((a, b) => _asDouble(a['distance']).compareTo(_asDouble(b['distance'])));
+      // SAFETY: if every online nurse was filtered out, the dashboard would say
+      // 1 online while Book Nurse says 0. Never do that - keep the single
+      // nearest online nurse even if she is beyond 500km, and label her distance.
+      if (list.isEmpty && onlineIds.isNotEmpty) {
+        Map? nearest; double nearestDist = double.infinity;
+        for (final entry in nursesMap.entries) {
+          try {
+            final uid = entry.key.toString();
+            if (entry.value is! Map) continue;
+            if (busyNurseIds.contains(uid)) continue;
+            final n = Map<String, dynamic>.from(entry.value as Map);
+            final oRaw = (snap.value is Map) ? (snap.value as Map)[uid] : null;
+            double la = 0, lo = 0;
+            if (oRaw is Map) { la = _asDouble(oRaw['lat'] ?? oRaw['latitude']); lo = _asDouble(oRaw['lng'] ?? oRaw['longitude']); }
+            if (la == 0 && lo == 0) { final l2 = locMap[uid]; if (l2 is Map) { la = _asDouble(l2['lat'] ?? l2['latitude']); lo = _asDouble(l2['lng'] ?? l2['longitude']); } }
+            if (la == 0 && lo == 0) { la = _asDouble(n['lat'] ?? n['latitude']); lo = _asDouble(n['lng'] ?? n['longitude']); }
+            if (la == 0 && lo == 0) continue;
+            final d = _haversine(patientLat ?? clientLat!, patientLng ?? clientLng!, la, lo);
+            if (d < nearestDist) { nearestDist = d; nearest = n; nearest!['uid'] = uid; nearest['lat'] = la; nearest['lng'] = lo; nearest['distance'] = d; }
+          } catch (_) {}
+        }
+        if (nearest != null) list.add(Map<String, dynamic>.from(nearest));
+      }
       setState(() {
         onlineNurses = list;
         _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
@@ -610,6 +665,18 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             selectedNursePhone = (ext.first['phone'] ?? '').toString();
           } else if (list.isEmpty) {
             _loadError = '';
+          }
+        } else if (list.isNotEmpty && (selectedNurseId == null || !list.any((e) => e['uid']?.toString() == selectedNurseId))) {
+          // Preselected (tapped on map) nurse is in the list - keep her, do not replace.
+          // Otherwise auto-pick nearest = list.first (already sorted by distance).
+          final kept = (selectedNurseId != null) ? list.where((e) => e['uid']?.toString() == selectedNurseId).toList() : <Map>[];
+          if (kept.isNotEmpty) {
+            selectedNurseName = (kept.first['name'] ?? selectedNurseName).toString();
+            selectedNursePhone = (kept.first['phone'] ?? selectedNursePhone).toString();
+          } else {
+            selectedNurseId = list.first['uid']?.toString();
+            selectedNurseName = (list.first['name'] ?? '').toString();
+            selectedNursePhone = (list.first['phone'] ?? '').toString();
           }
         } else if (list.isNotEmpty && selectedNurseId == null) {
           selectedNurseId = list.first['uid']?.toString();
@@ -637,7 +704,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         builder: (_) => Scaffold(
           backgroundColor: const Color(0xFF2B0718),
           appBar: AppBar(title: const Text('Pick Nurse On Map', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white), titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
-          body: SingleChildScrollView(child: LiveNurseMap(patientLat: mapLat, patientLng: mapLng, clientLat: clientLat, clientLng: clientLng, searchRadiusKm: 20, autoPickNearest: true)),
+          body: SingleChildScrollView(child: LiveNurseMap(patientLat: mapLat, patientLng: mapLng, clientLat: clientLat, clientLng: clientLng, searchRadiusKm: 500, autoPickNearest: true)),
         ),
       ),
     );
