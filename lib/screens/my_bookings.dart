@@ -8,6 +8,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'sound_settings.dart';
+import 'push_service.dart';
 
 /// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT
 /// SAVE: Privately at RTDB
@@ -56,7 +57,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   @override
   void initState() {
     super.initState();
-    _collectIdentities().then((_) => _loadAllFromFirestoreNurse());
+    _collectIdentities().then((_) { _loadAllFromFirestoreNurse(); if (myUids.isNotEmpty) PushService.init(myUids.first); });
     SharedPreferences.getInstance().then((p) { _soundOn = p.getBool('soundEnabled') ?? p.getBool('soundOn') ?? true; });
     // Re-read every 10 sec like Uber - so journey updates show live
     _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
@@ -261,6 +262,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     final v = m['expectedEndAt'] ?? 0;
     final ev = v is int ? v : int.tryParse(v.toString()) ?? 0;
     if (ev > s) return ev;
+    final hrs = _num(m['totalHours'] ?? m['durationHours'] ?? 0);
+    if (hrs > 0) return s + (hrs * 60 * 60 * 1000).toInt();
     return s + (_days(m) * 24 * 60 * 60 * 1000);
   }
   bool _timerStarted(Map m) => _startAt(m) > 0;
@@ -453,6 +456,24 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       }
     } catch (_) {}
 
+    // 3b. SAVE FIRESTORE TOO - My Bookings READS from Firestore, so RTDB-only
+    // write was wiped by reload below (Confirm Work Started bug).
+    try {
+      final fs = FirebaseFirestore.instance;
+      await fs.collection('bookings').doc(id).set(payload, SetOptions(merge: true));
+      if (nurseId.isNotEmpty) {
+        await fs.collection('bookingsByNurse').doc(nurseId).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
+        await fs.collection('job_offers').doc(nurseId).collection('offers').doc(id).set(payload, SetOptions(merge: true));
+      }
+      for (final k in [...myEmails, ...myUids]) {
+        if (k.isEmpty) continue;
+        await fs.collection('bookingsByClient').doc(k).collection('bookings').doc(id).set(payload, SetOptions(merge: true));
+      }
+    } catch (_) {}
+
+    // 3a. BACKGROUND ALERT - push + Arkesel SMS to the NURSE via pushQueue.
+    await _queueStepAlert(b, payload['status']?.toString() ?? _status(b));
+
     // 3. SAVE RTDB CEO - PROGRESS + NOTIFICATION
     try {
       await db.ref('ceoBookings/$id').update(payload);
@@ -469,6 +490,26 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       });
     }
     await _loadAllFromFirestoreNurse(silent: true);
+  }
+
+  static const Map<String, String> _stepTitles = {
+    'accepted': 'Nurse accepted your booking', 'on_the_way': 'Nurse is on the way',
+    'arrived': 'Nurse has arrived', 'in_progress': 'Nurse says work started',
+    'work_done_by_nurse': 'Nurse says work done', 'client_confirmed_finished': 'Client confirmed work done',
+    'cash_confirmed': 'Cash confirmed', 'cancel_requested': 'Cancel requested', 'rejected': 'Booking rejected',
+  };
+  Future<void> _queueStepAlert(Map b, String status) async {
+    final toUid = (b['nurseId'] ?? '').toString();
+    final toPhone = (b['nursePhone'] ?? b['nurse_phone'] ?? b['phone'] ?? '').toString();
+    if (toUid.isEmpty && toPhone.isEmpty) return;
+    try {
+      await FirebaseDatabase.instance.ref('pushQueue/${_key(b)}_$status').set({
+        'bookingId': _key(b), 'status': status, 'toUid': toUid, 'toPhone': toPhone,
+        'title': _stepTitles[status] ?? 'Booking update',
+        'body': '${_stepTitles[status] ?? 'Booking update'} - ${_key(b)}. Open Love Care Global.',
+        'from': 'client', 'createdAt': DateTime.now().millisecondsSinceEpoch, 'sent': false,
+      });
+    } catch (_) {}
   }
 
   Future<void> _unlockNurse(String nurseId) async {
