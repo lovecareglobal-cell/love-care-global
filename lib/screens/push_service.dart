@@ -74,6 +74,16 @@ class PushService {
       await fm.setForegroundNotificationPresentationOptions(alert: true, badge: true, sound: true);
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
       FirebaseMessaging.onMessage.listen((m) => _showLocal(m));
+      // Create the channel NOW on login, not only when the first push arrives.
+      // Otherwise Settings shows "This app has not posted any notifications"
+      // and the user cannot see / check Love Care Booking before the first test.
+      try {
+        final android2 = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+        await _local.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
+        try { await android2?.deleteNotificationChannel('booking_alerts'); } catch (_) {}
+        try { await android2?.deleteNotificationChannel('love_care_alerts'); } catch (_) {}
+        await android2?.createNotificationChannel(_channel);
+      } catch (_) {}
       // MUST subscribe - functions/index.js sends to topic user_<uid>.
       // Without this, the phone never gets the push at all.
       try { await fm.subscribeToTopic('user_$uid'); } catch (_) {}
