@@ -1,4 +1,4 @@
-import 'dart:async';
+     import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -711,6 +711,19 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       try { await fs.collection('bookingsByClient').doc(clientEmailKey).collection('bookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
     }
     try { await fs.collection('ceoBookings').doc(id).set(full, SetOptions(merge: true)); } catch (_) {}
+    // BACKGROUND ALERT - push + Arkesel SMS to the CLIENT. In-app sound cannot
+    // ring when his app is closed, so the Cloud Function sends FCM (rings when
+    // closed) AND an Arkesel SMS (rings even with no data).
+    try {
+      const titles = {'accepted': 'Nurse accepted your booking', 'on_the_way': 'Nurse is on the way', 'arrived': 'Nurse has arrived', 'in_progress': 'Nurse says work started', 'work_done_by_nurse': 'Nurse says work done', 'client_confirmed_finished': 'Client confirmed work done', 'cash_confirmed': 'Cash confirmed', 'cancel_requested': 'Cancel requested', 'rejected': 'Booking rejected'};
+      final toPhone = (o['clientPhone'] ?? o['client_phone'] ?? o['phone'] ?? '').toString();
+      await FirebaseDatabase.instance.ref('pushQueue/${id}_$status').set({
+        'bookingId': id, 'status': status, 'toUid': clientUid, 'toPhone': toPhone,
+        'title': titles[status] ?? 'Booking update',
+        'body': '${titles[status] ?? 'Booking update'} - $id. Open Love Care Global.',
+        'from': 'nurse', 'createdAt': DateTime.now().millisecondsSinceEpoch, 'sent': false,
+      });
+    } catch (_) {}
     _syncCeoCentral(o, status);
     _loadAll();
   }
@@ -920,6 +933,58 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                                 crossAxisAlignment: CrossAxisAlignment.start,
                                                 children: [
                                                   const Text('System monitoring ON - Arrived go mark green', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                                                  Text('Proximity: $_lastProximityStage • System marked Arrived automatically if you dey patient location', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                                                  if (s == 'accepted' || s == 'on_the_way' || s == 'arrived') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Work Done now open • Nurse still LOCKED until cash' : 'TIME LEFT: ${_periodCountdownText(o)} • Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                  if (s == 'in_progress' || s == 'arrived' || s == 'close') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Work Done now open • Nurse still LOCKED until cash' : 'WORKING - ${_periodCountdownText(o)} • Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                  if (s == 'work_done_by_nurse' || s == 'client_confirmed_finished') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Next step now open' : 'Period not reached - ${_periodRemainingText(o)} • Next step LOCKED', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(height: 10),
+                                            Wrap(
+                                              spacing: 8, runSpacing: 8,
+                                              children: [
+                                                if (s == 'pending') ElevatedButton(onPressed: () => _updateStatus(o, 'accepted'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Accept', style: TextStyle(color: Colors.white))),
+                                                if (s == 'pending') ElevatedButton(onPressed: () => _updateStatus(o, 'rejected'), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(color: Colors.white))),
+                                                if (s == 'accepted') ElevatedButton(onPressed: () => _updateStatus(o, 'on_the_way'), child: const Text('On The Way')),
+                                                if (s == 'on_the_way') ElevatedButton(onPressed: () => _updateStatus(o, 'arrived'), child: const Text('Arrived')),
+                                                if (s == 'arrived') ElevatedButton(onPressed: () => _updateStatus(o, 'in_progress'), child: const Text('Start Work')),
+                                                if (s == 'in_progress' || s == 'close') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'work_done_by_nurse') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Work Done' : 'Work Done LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
+                                                if (s == 'work_done_by_nurse') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'client_confirmed_finished') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.blue : Colors.grey), child: Text(_canFinishSteps(o) ? 'Client OK' : 'Client OK LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
+                                                if (s == 'client_confirmed_finished') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'cash_confirmed') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Cash + Rated' : 'Cash LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
+                                                ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
+                                                OutlinedButton(onPressed: () async { await SoundService.playCustomSound('test'); }, style: OutlinedButton.styleFrom(foregroundColor: Colors.white), child: const Text('Test Sound')),
+                                                if (_isHistory(o)) OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(o), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                      if (_cardsHidden)
+                        Positioned(
+                          left: 12, right: 12, bottom: 12,
+                          child: Row(
+                            children: [
+                              Expanded(child: ElevatedButton(onPressed: () => setState(() => _hideCardsManual = !_hideCardsManual), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: Text(_hideCardsManual ? 'Show Cards' : 'Hide - Clear Map', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)))),
+                            ],
+                          ),
+                        ),
+                      Positioned(
+                        top: 10, right: 10,
+                        child: ElevatedButton(onPressed: () => setState(() => _hideCardsManual = !_hideCardsManual), style: ElevatedButton.styleFrom(backgroundColor: Colors.white), child: Text(_hideCardsManual ? 'Show Cards' : 'Hide - Clear Map', style: const TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold))),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+}                                      const Text('System monitoring ON - Arrived go mark green', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
                                                   Text('Proximity: $_lastProximityStage • System marked Arrived automatically if you dey patient location', style: const TextStyle(color: Colors.white70, fontSize: 11)),
                                                   if (s == 'accepted' || s == 'on_the_way' || s == 'arrived') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Work Done now open • Nurse still LOCKED until cash' : 'TIME LEFT: ${_periodCountdownText(o)} • Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
                                                   if (s == 'in_progress' || s == 'arrived' || s == 'close') Padding(padding: const EdgeInsets.only(top: 6), child: Text(_periodDone(o) ? 'TIME REACHED - Work Done now open • Nurse still LOCKED until cash' : 'WORKING - ${_periodCountdownText(o)} • Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
