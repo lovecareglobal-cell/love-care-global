@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
+import 'sound_settings.dart';
 
 /// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT
 /// SAVE: Privately at RTDB
@@ -291,9 +292,59 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       (b['trackingAllowed'] == true || b['canClientTrack'] == true);
   double _myRating(Map b) => _num(b['rating'] ?? 0);
 
-  void _playStageSound() {
+  void _playStageSound([int? step]) {
     if (!_soundOn) return;
-    try { SystemSound.play(SystemSoundType.alert); } catch (_) {}
+    // SAME as nurse side: play the sound picked in Sound Settings (2nd settings),
+    // NOT the generic SystemSound.alert beep.
+    try { SoundService.playCustomSound(step == null ? 'booking-step-alert' : 'booking-step-$step'); } catch (_) {
+      try { SystemSound.play(SystemSoundType.alert); } catch (_) {}
+    }
+    try { HapticFeedback.vibrate(); } catch (_) {}
+  }
+  // Arkesel SMS: Flutter cannot send SMS directly. This queues one SMS per
+  // step in RTDB arkeselQueue/ - your backend / Cloud Function with the
+  // Arkesel API key sends it. Without the key + function, no SMS can arrive.
+  Future<void> _queueArkeselSms(Map b, int step) async {
+    try {
+      final id = _key(b);
+      final prefs = await SharedPreferences.getInstance();
+      final flag = 'arkesel_sent_${id}_$step';
+      if (prefs.getBool(flag) == true) return;
+      final phone = (b['clientPhone'] ?? b['client_phone'] ?? '').toString().isNotEmpty ? (b['clientPhone'] ?? b['client_phone']).toString() : (myPhones.isNotEmpty ? myPhones.first : '');
+      if (phone.isEmpty) return;
+      final nurse = (b['nurseName'] ?? 'Your nurse').toString();
+      final msg = step == 1
+          ? 'LOVE CARE GLOBAL: $nurse has ACCEPTED your booking $id. She is on her way.'
+          : step == 2
+          ? 'LOVE CARE GLOBAL: $nurse has ARRIVED at your home for booking $id.'
+          : step == 3
+          ? 'LOVE CARE GLOBAL: $nurse has STARTED WORK for booking $id. Please confirm Start Work to start the timer.'
+          : 'LOVE CARE GLOBAL: Booking $id update - ${_status(b)}.';
+      await FirebaseDatabase.instance.ref('arkeselQueue/${id}_$step').set({
+        'bookingId': id, 'to': phone, 'message': msg, 'provider': 'arkesel',
+        'step': step, 'status': 'pending', 'createdAt': DateTime.now().millisecondsSinceEpoch,
+      });
+      await prefs.setBool(flag, true);
+    } catch (_) {}
+  }
+  // First-load alert: if booking is ALREADY Accepted/Arrived when client opens
+  // the screen, old code stayed silent (first load = silent). Now ring once.
+  Future<void> _alertIfAlreadyPastPending(Map b, int step) async {
+    if (step <= 0) return;
+    final id = _key(b);
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('client_alerted_${id}_$step') == true) return;
+    await prefs.setBool('client_alerted_${id}_$step', true);
+    _playStageSound(step);
+    await _queueArkeselSms(b, step);
+    if (!mounted) return;
+    final nurse = (b['nurseName'] ?? 'Your nurse').toString();
+    final text = step == 1 ? '$nurse has ACCEPTED your booking.' : step == 2 ? '$nurse has ARRIVED at your home.' : step == 3 ? '$nurse has STARTED WORK. Confirm it to start the timer.' : 'Booking update: ${_status(b)}';
+    await showDialog(context: context, builder: (_) => AlertDialog(
+      title: const Text('Nurse Update'),
+      content: Text(text),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
+    ));
   }
 
   double _haversine(double lat1, double lon1, double lat2, double lon2) {
@@ -317,7 +368,13 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     for (final b in bookings) {
       final step = _step(b);
       final id = _key(b);
-      if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) _playStageSound();
+      if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) {
+        _playStageSound(step);
+        await _queueArkeselSms(b, step);
+      } else if (!_firstLoadDone && !_lastStep.containsKey(id)) {
+        // First load but already Accepted/Arrived - alert once, do not stay silent.
+        await _alertIfAlreadyPastPending(b, step);
+      }
       _lastStep[id] = step;
     }
     _firstLoadDone = true;
@@ -341,7 +398,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         final etaMin = (dist / 1000 / 30 * 60).ceil();
         if (dist <= 100) {
           await _updateAll(b, {'status': 'arrived', 'arrivedBy': 'system_auto', 'arrivedAt': DateTime.now().millisecondsSinceEpoch, 'proximityMessage': 'Nurse has arrived', 'proximityEta': 'Your nurse is at your home now', 'nurseDistanceMeters': dist, 'journeyUpdate': 'Arrived'});
-          _playStageSound();
+          _playStageSound(2);
+          await _queueArkeselSms(b, 2);
           _toast('Nurse has arrived at your home');
           continue;
         }
