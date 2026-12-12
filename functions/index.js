@@ -762,3 +762,40 @@ exports.sendOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, se
 exports.verifyOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, verifyOtpCore);
 exports.sendSmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, sendOtpCore);
 exports.verifySmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, verifyOtpCore);
+// ===== APPEND THIS TO THE END of your EXISTING functions/index.js - DO NOT REPLACE IT =====
+// Your file is 764 lines already. This is only the NEW part: booking-step alerts.
+// It re-uses your EXISTING channel 'love_care_booking' and your EXISTING sound
+// 'love_care_bell' (android/app/main/res/raw/love_care_bell.mp3) - no new channel.
+// Requires at top of your file (add only if missing): const admin = require('firebase-admin'); admin.initializeApp(); const db = admin.database();
+// Env: firebase functions:config:set arkesel.api_key="KEY" arkesel.sender_id="LoveCare"
+exports.onStepAlert = functions.database.ref('/pushQueue/{key}').onCreate(async (snap) => {
+  const q = snap.val() || {};
+  const { toUid, toPhone, bookingId, status, title, body } = q;
+  try {
+    if (toUid) {
+      const ts = await db.ref(`users/${toUid}/fcmToken`).once('value');
+      const token = ts.val();
+      if (token) {
+        await admin.messaging().send({ token, notification: { title: title || 'Love Care Global', body: body || '' },
+          android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell', defaultSound: true } },
+          apns: { payload: { aps: { sound: 'love_care_bell.wav', 'content-available': 1 } } },
+          data: { bookingId: String(bookingId || ''), status: String(status || '') } });
+      }
+    }
+  } catch (e) { console.log('FCM failed', e.message); }
+  try {
+    if (toPhone) {
+      const key = process.env.ARKESEL_API_KEY || (functions.config().arkesel && functions.config().arkesel.api_key) || '';
+      const sender = process.env.ARKESEL_SENDER_ID || (functions.config().arkesel && functions.config().arkesel.sender_id) || 'LoveCare';
+      if (key) {
+        const to = String(toPhone).replace(/[^0-9+]/g, '');
+        await fetch('https://sms.arkesel.com/api/v2/sms/send', { method: 'POST',
+          headers: { 'api-key': key, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sender, recipients: [to], message: `${title || 'Love Care'} - ${body || ''} (Booking ${bookingId || ''})` }) });
+      }
+    }
+  } catch (e) { console.log('Arkesel failed', e.message); }
+  await snap.ref.update({ status: 'sent', sentAt: Date.now() });
+  return null;
+});
+
