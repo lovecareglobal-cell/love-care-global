@@ -574,10 +574,13 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return null;
   }
 
-  bool get _cardsHidden {
-    if (_hideCardsManual) return true;
-    return _activeBookingForMap != null;
-  }
+  // FIX: cards must NEVER auto-hide on an Active booking. Old code hid ALL
+  // cards as soon as a booking became accepted/on_the_way/arrived/in_progress,
+  // so the nurse could not see the card to tap On The Way / Arrived /
+  // Start Work - and the Hide/Show button could not bring it back because
+  // Active still forced _cardsHidden=true. Only the nurse's own manual
+  // Hide tap hides cards now. Map stays usable with the card on top.
+  bool get _cardsHidden => _hideCardsManual;
 
   void _checkAutoArrival() {
     final active = _activeBookingForMap;
@@ -643,28 +646,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     } catch (_) {}
   }
 
-  Future<void> _queueArkeselSmsToClient(Map o, String status) async {
-    try {
-      final step = {'accepted': 1, 'arrived': 2, 'in_progress': 3}[status];
-      if (step == null) return;
-      final id = _id(o);
-      final prefs = await SharedPreferences.getInstance();
-      if (prefs.getBool('arkesel_sent_${id}_$step') == true) return;
-      final phone = (o['clientPhone'] ?? o['client_phone'] ?? '').toString();
-      if (phone.isEmpty) return;
-      final msg = step == 1
-          ? 'LOVE CARE GLOBAL: $ownerName has ACCEPTED your booking $id. She is on her way.'
-          : step == 2
-          ? 'LOVE CARE GLOBAL: $ownerName has ARRIVED at your home for booking $id.'
-          : 'LOVE CARE GLOBAL: $ownerName has STARTED WORK for booking $id. Please confirm Start Work to start the timer.';
-      await FirebaseDatabase.instance.ref('arkeselQueue/${id}_$step').set({
-        'bookingId': id, 'to': phone, 'message': msg, 'provider': 'arkesel',
-        'step': step, 'status': 'pending', 'createdAt': DateTime.now().millisecondsSinceEpoch,
-      });
-      await prefs.setBool('arkesel_sent_${id}_$step', true);
-    } catch (_) {}
-  }
-
   Future<void> _updateStatus(Map o, String status) async {
     // HARD BLOCK 10/12: if period not reached, Work Done -> Client OK -> Cash
     // cannot complete - from ANY button, auto-call, or old cached tap.
@@ -707,7 +688,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     final clientEmail = (o['clientEmail'] ?? o['client_email'] ?? '').toString();
     final clientEmailKey = clientEmail.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
     final full = Map<String, dynamic>.from(update)..['lastChangedAt'] = now..['updatedAt'] = now..['lastChangedBy'] = 'nurse';
-    await _queueArkeselSmsToClient(o, status); // queue Arkesel SMS to client on Accept/Arrive/Start Work
     final rtdb = FirebaseDatabase.instance;
     final fs = FirebaseFirestore.instance;
     try { await rtdb.ref('bookings/$id').update(full); } catch (_) {}
