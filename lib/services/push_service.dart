@@ -88,10 +88,9 @@ class PushService {
     try {
       final fm = FirebaseMessaging.instance;
       await fm.requestPermission(alert: true, badge: true, sound: true, provisional: false);
-      await fm.setForegroundNotificationPresentationOptions(alert: false, badge: false, sound: false); // FOREGROUND = SILENT: user is already looking at the app, RTDB already updates the screen. Sound only when app is closed / background.
+      await fm.setForegroundNotificationPresentationOptions(alert: false, badge: false, sound: false); // FOREGROUND = SILENT. Sound only when app is closed / background.
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-      // FOREGROUND: do NOTHING - no banner, no sound. The booking screen already
-      // updates live from RTDB. Playing here is the 'sound heard when app is open' bug.
+      // FOREGROUND: do NOTHING - no banner, no sound. Screen already updates live from RTDB.
       FirebaseMessaging.onMessage.listen((m) async { /* silent on purpose */ });
       try {
         final android2 = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
