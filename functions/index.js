@@ -248,18 +248,40 @@ async function sendSmsOnce(bookingId, b, flag, who, text) {
 }
 
 
+async function fcmTokenFor(uid) {
+  if (!uid) return '';
+  const db = admin.database();
+  for (const base of ['users/' + uid, 'nurses/' + uid, 'clients/' + uid]) {
+    try {
+      const snap = await db.ref(base).get();
+      if (snap.exists()) {
+        const v = snap.val() || {};
+        const t = v.fcmToken || v.fcm_token || v.pushToken || v.deviceToken || '';
+        if (t) return String(t);
+      }
+    } catch (_) {}
+  }
+  return '';
+}
 async function sendBookingPush(topic, title, body, data) {
-  try {
-    await admin.messaging().send({
-      topic,
-      notification: { title, body },
-      data: { type: 'booking', bookingId: String(data.bookingId || ''), step: String(data.step || 0), to: data.to || '', status: data.status || '', url: data.url || '/love-care-global/#/nurse-dashboard' },
-      android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
-      apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
-      webpush: { notification: { title, body, icon: '/icons/Icon-192.png' }, fcmOptions: { link: data.url || '/love-care-global/#/nurse-dashboard' } },
-    });
-    console.log('Booking push sent to', topic, title);
-  } catch (e) { console.error('Booking push failed:', e); }
+  // CLOSED-APP FIX: topic alone fails when the other phone has not re-opened
+  // the app since install / token refresh (topic subscription is lost).
+  // So send to BOTH: the saved device token (works even when app is closed /
+  // killed, Android plays love_care_bell from the channel) AND the topic.
+  const msg = {
+    notification: { title, body },
+    data: { type: 'booking', bookingId: String(data.bookingId || ''), step: String(data.step || 0), to: data.to || '', status: data.status || '', url: data.url || '/love-care-global/#/nurse-dashboard' },
+    android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
+    apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
+    webpush: { notification: { title, body, icon: '/icons/Icon-192.png' }, fcmOptions: { link: data.url || '/love-care-global/#/nurse-dashboard' } },
+  };
+  try { await admin.messaging().send({ ...msg, topic }); console.log('Booking push sent to topic', topic, title); } catch (e) { console.error('Booking push to topic failed:', e.message); }
+  // Token: topic is 'user_<uid>' - extract uid and look up saved token.
+  const uid = String(topic || '').startsWith('user_') ? String(topic).slice(5) : '';
+  const token = await fcmTokenFor(uid);
+  if (token) {
+    try { await admin.messaging().send({ ...msg, token }); console.log('Booking push sent to token for', uid, title); } catch (e) { console.error('Booking push to token failed:', e.message); }
+  } else { console.log('Booking push: no saved fcmToken for', uid, '- topic only'); }
 }
 
 exports.onBookingChanged = onValueWritten(
