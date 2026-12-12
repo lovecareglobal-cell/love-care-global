@@ -190,7 +190,7 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
         if (la == 0 || lo == 0) return; // still count as online at top, but cannot show on map without location
         if (clientLat != null && clientLng != null) {
           final dist = _distKm(clientLat!, clientLng!, la, lo);
-          if (dist > 50) return;
+          if (dist > 500) return;
           list.add({...m, ...n, 'uid': uid, 'lat': la, 'lng': lo, 'distance': dist});
         } else {
           list.add({...m, ...n, 'uid': uid, 'lat': la, 'lng': lo, 'distance': 0.0});
@@ -247,11 +247,21 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
   }
 
   Future<void> _onContinueWithNurse(Map sel) async {
+    // FIX: Book Nurse re-filtered from scratch and lost the tapped nurse.
+    // Save her AND pass her as route arguments, so Book Nurse can keep her.
+    final id = (sel['id'] ?? sel['uid'] ?? '').toString();
+    final name = (sel['name'] ?? sel['fullName'] ?? '').toString();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('dashboardSelectedNurseId', (sel['id'] ?? sel['uid'] ?? '').toString());
-    await prefs.setString('dashboardSelectedNurseName', (sel['name'] ?? '').toString());
+    await prefs.setString('dashboardSelectedNurseId', id);
+    await prefs.setString('dashboardSelectedNurseName', name);
     if (!mounted) return;
-    Navigator.pushNamed(context, '/book-nurse');
+    Navigator.pushNamed(context, '/book-nurse', arguments: {'preselectedNurseId': id, 'preselectedNurseName': name});
+  }
+
+  void _openBookNurseWithAutoPicked() {
+    if (nearbyNurses.isEmpty) { Navigator.pushNamed(context, '/book-nurse'); return; }
+    final n = nearbyNurses.firstWhere((e) => e['uid']?.toString() == autoPickedNurseId, orElse: () => nearbyNurses.first);
+    _onContinueWithNurse({'id': n['uid'], 'uid': n['uid'], 'name': n['name']});
   }
 
   Future<void> _logout() async {
@@ -302,7 +312,7 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
                 ],
               ),
             ),
-            ListTile(leading: const Icon(Icons.local_hospital, color: darkPink), title: const Text('Book Nurse'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/book-nurse'); }),
+            ListTile(leading: const Icon(Icons.local_hospital, color: darkPink), title: const Text('Book Nurse'), onTap: () { Navigator.pop(context); _openBookNurseWithAutoPicked(); }),
             ListTile(leading: const Icon(Icons.calendar_today, color: darkPink), title: Text('My Bookings ($myBookingsCount)'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/my-bookings'); }),
             ListTile(leading: const Icon(Icons.sos, color: Colors.red), title: const Text('SOS Emergency'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sos'); }),
             ListTile(leading: const Icon(Icons.report_problem, color: darkPink), title: const Text('Complaint'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/client-complaint'); }),
@@ -321,14 +331,14 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
               patientLng: patientLng,
               clientLat: clientLat,
               clientLng: clientLng,
-              searchRadiusKm: 50,
+              searchRadiusKm: 500,
               autoPickNearest: true,
               hideRoute: true,
               mapHeight: mapHeight > 300 ? mapHeight : 360,
               onSelect: (sel) => _onContinueWithNurse(sel),
             ),
           ),
-          Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12), color: Colors.white, child: Row(children: [Icon(nearbyCount > 0 ? Icons.check_circle : Icons.location_off, color: nearbyCount > 0 ? Colors.green : Colors.orange), const SizedBox(width: 8), Expanded(child: Text(nearbyCount > 0 ? '$nearbyCount nurse${nearbyCount == 1 ? '' : 's'} nearby - Tap a nurse on the map to book' : (liveNursesCount > 0 ? '$liveNursesCount nurse online - waiting for location / within 50km' : 'No nurses nearby. Try again later.'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.black87))), if (nearbyCount > 0) TextButton(onPressed: () => Navigator.pushNamed(context, '/book-nurse'), child: const Text('Book Nurse'))])),
+          Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12), color: Colors.white, child: Row(children: [Icon(nearbyCount > 0 ? Icons.check_circle : Icons.location_off, color: nearbyCount > 0 ? Colors.green : Colors.orange), const SizedBox(width: 8), Expanded(child: Text(nearbyCount > 0 ? '$nearbyCount nurse${nearbyCount == 1 ? '' : 's'} nearby - Tap a nurse on the map to book' : (liveNursesCount > 0 ? '$liveNursesCount nurse online - waiting for location / within 500km' : 'No nurses nearby. Try again later.'), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.black87))), if (nearbyCount > 0) TextButton(onPressed: _openBookNurseWithAutoPicked, child: const Text('Book Nurse'))])),
           if (nearbyNurses.isNotEmpty) Container(width: double.infinity, padding: const EdgeInsets.all(12), color: Colors.white, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('All AVAILABLE nurses near patient - ${nearbyNurses.length} - Busy nurses skipped until booking period is over - System auto-picked nearest', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black54)), const SizedBox(height: 8), SizedBox(height: 86, child: ListView.builder(scrollDirection: Axis.horizontal, itemCount: nearbyNurses.length, itemBuilder: (_, i) { final n = nearbyNurses[i]; final isPick = n['uid']?.toString() == autoPickedNurseId; final photo = (n['photo'] ?? n['photoURL'] ?? '').toString(); return GestureDetector(onTap: () => _onContinueWithNurse({'id': n['uid'], 'uid': n['uid'], 'name': n['name']}), child: Container(width: 150, margin: const EdgeInsets.only(right: 8), padding: const EdgeInsets.all(8), decoration: BoxDecoration(color: isPick ? const Color(0xFFE91E63).withOpacity(0.12) : Colors.grey.shade100, border: Border.all(color: isPick ? const Color(0xFFE91E63) : Colors.grey.shade300), borderRadius: BorderRadius.circular(12)), child: Column(children: [CircleAvatar(radius: 20, backgroundImage: photo.isNotEmpty ? NetworkImage(photo) : null, child: photo.isEmpty ? const Icon(Icons.person) : null), const SizedBox(height: 4), Text((n['name'] ?? 'Nurse').toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)), Text(isPick ? 'AUTO-PICKED - NEAREST' : '${(n['distance'] as double).toStringAsFixed(1)} km', style: TextStyle(color: isPick ? const Color(0xFFE91E63) : Colors.black54, fontSize: 10, fontWeight: isPick ? FontWeight.bold : FontWeight.normal))]))); }))])),
         ],
       ),
