@@ -141,17 +141,18 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return s;
   }
 
-  // 0=Pending, 1=Accepted, 2=Arrived, 3=Work Done, 4=Client OK, 5=Cash+Rated
+  // 7 BALLS: 0=Pending, 1=Accepted, 2=Arrived, 3=Start Work, 4=Work Done, 5=Client OK, 6=Cash+Rated
   int _step(Map o) {
-    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true || o['cashPaidToNurse'] == true) return 5;
-    if (o['clientConfirmedFinished'] == true || o['clientOK'] == true) return 4;
+    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true || o['cashPaidToNurse'] == true) return 6;
+    if (o['clientConfirmedFinished'] == true || o['clientOK'] == true) return 5;
     final s = _normStatus(o);
     if (s == 'pending') return 0;
     if (s == 'accepted' || s == 'on_the_way') return 1;
-    if (['arrived', 'in_progress', 'close'].contains(s)) return 2;
-    if (s == 'work_done_by_nurse') return 3;
-    if (s == 'client_confirmed_finished') return 4;
-    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 5;
+    if (s == 'arrived') return 2;
+    if (['in_progress', 'close'].contains(s)) return _nurseStartedAt(o) > 0 ? 3 : 2;
+    if (s == 'work_done_by_nurse') return 4;
+    if (s == 'client_confirmed_finished') return 5;
+    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 6;
     return 0;
   }
 
@@ -783,7 +784,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     // Active = NOT History. cash_confirmed must NOT count as active -
     // that was why the top still said Active: 1 for a finished booking.
     final active = _offers.where((e) => !_isHistory(e) && ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cancel_requested'].contains(_normStatus(e))).length;
-    final labels = ['Pending', 'Accepted', 'Arrived', 'Work Done', 'Client OK', 'Cash + Rated'];
+    final labels = ['Pending', 'Accepted', 'Arrived', 'Start Work', 'Work Done', 'Client OK', 'Cash + Rated'];
 
     return Scaffold(
       key: _scaffoldKey,
@@ -903,7 +904,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                             if (o['address'] != null) Text('Address: ${o['address']}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                                             if (_showsCountdown(o)) Padding(padding: const EdgeInsets.only(top: 6), child: Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.black.withOpacity(0.35), borderRadius: BorderRadius.circular(10)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_periodDone(o) ? 'TIME REACHED - Work Done now open - Nurse still LOCKED until cash' : 'TIME LEFT: ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold, fontSize: 15)), if (_periodEndMs(o) > 0) Padding(padding: const EdgeInsets.only(top: 2), child: Text('Period ends: ${_date(_periodEndMs(o))} - Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.white70, fontSize: 11)))]))),
                                             const SizedBox(height: 10),
-                                            Row(children: List.generate(6, (idx) {
+                                            Row(children: List.generate(7, (idx) {
                                               final done = idx <= step;
                                               return Expanded(child: Column(children: [ _timelineDot(done), const SizedBox(height: 4), Text(labels[idx], textAlign: TextAlign.center, style: TextStyle(color: done ? Colors.greenAccent : Colors.white70, fontSize: 9, fontWeight: done ? FontWeight.bold : FontWeight.normal)) ]));
                                             })),
