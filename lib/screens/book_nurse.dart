@@ -25,7 +25,12 @@ const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab74
 /// - CEO Live Rates: config/rates + ceoPricing + pricing
 /// - Currencies: GHS, NGN, USD, ZAR, KES, UGX, TZS, XOF, GMD, RWF, ZMW, EGP - NO CONVERSION
 /// - 20% via REAL Paystack pk_live Inline WebView. NO booking ID before 20%.
-/// - After 20%: booking ID BK_... born, status pending, timer starts.
+/// - After 20%: booking ID BK_... born, status pending, TIMER DOES NOT START.
+/// - PRIVATE: pending card below is LOCAL state only (_paid20/_paidBookingId).
+///   It is never loaded from DB, so another client opening Book Nurse sees NO
+///   other client's booking/photo/name. Booking is also keyed by owner uid+email.
+/// - TIMER starts ONLY after Nurse taps Start Work AND Client confirms it
+///   in My Bookings (workStartConfirmedAt). Then timer = confirmedAt + period.
 /// FIX 10/12 LOCK: a nurse with an active booking whose period is NOT completed
 /// is BUSY - she is hidden from this list and cannot be booked again until
 /// her period completes / booking moves to History. Checked at list time AND
@@ -114,6 +119,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   StreamSubscription<DatabaseEvent>? _ratesSub;
   StreamSubscription<DatabaseEvent>? _ratesSub2;
   StreamSubscription<DatabaseEvent>? _ratesSub3;
+  StreamSubscription<DatabaseEvent>? _paidBookingSub;
+  bool _workStartConfirmed = false;
 
   bool get _isExtension => (widget.extendNurseId ?? '').isNotEmpty;
   @override
@@ -141,6 +148,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     _ratesSub?.cancel();
     _ratesSub2?.cancel();
     _ratesSub3?.cancel();
+    _paidBookingSub?.cancel();
     _workTimer?.cancel();
     _clientNameCtrl.removeListener(_syncPatientFromClient);
     _clientPhoneCtrl.removeListener(_syncPatientFromClient);
@@ -794,14 +802,31 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return (double.tryParse(parts[0]) ?? 0) + (double.tryParse(parts[1]) ?? 0) / 60;
   }
 
-  // ===== TIMER - starts ONLY after 20% paid =====
-  void _startWorkTimer() {
-    final now = DateTime.now();
-    final sParts = startTime.split(':');
-    final eParts = endTime.split(':');
-    _workStartAt = DateTime(now.year, now.month, now.day, int.tryParse(sParts[0]) ?? 8, int.tryParse(sParts[1]) ?? 0);
-    _workEndAt = DateTime(now.year, now.month, now.day, int.tryParse(eParts[0]) ?? 17, int.tryParse(eParts[1]) ?? 0);
-    if (_workEndAt!.isBefore(_workStartAt!)) _workEndAt = _workEndAt!.add(const Duration(days: 1));
+  // ===== TIMER - starts ONLY after BOTH confirm Start Work =====
+  // Nurse: Start Work (nurseStartedWorkAt) -> Client: Confirm Work Started
+  // in My Bookings (workStartConfirmedAt). Timer = confirmedAt + period
+  // (endTime - startTime). Before that, _workLeft stays 0 and UI shows waiting.
+  void _listenPaidBooking() {
+    if (_paidBookingId.isEmpty) return;
+    _paidBookingSub?.cancel();
+    _paidBookingSub = FirebaseDatabase.instance.ref('bookings/$_paidBookingId').onValue.listen((e) {
+      if (!e.snapshot.exists || e.snapshot.value is! Map || _disposed || !mounted) return;
+      final m = _asMap(e.snapshot.value);
+      final confirmed = _asDouble(m['workStartConfirmedAt'] ?? 0).toInt();
+      if (confirmed > 0 && !_workStartConfirmed) {
+        _workStartConfirmed = true;
+        _startWorkTimerFrom(confirmed);
+      } else if (confirmed > 0) {
+        _startWorkTimerFrom(confirmed);
+      }
+      if (mounted) setState(() {});
+    });
+  }
+  void _startWorkTimerFrom(int confirmedMs) {
+    final mins = ((_parseTime(endTime) - _parseTime(startTime)) * 60).round();
+    final dur = Duration(minutes: mins <= 0 ? 120 : mins);
+    _workStartAt = DateTime.fromMillisecondsSinceEpoch(confirmedMs);
+    _workEndAt = _workStartAt!.add(dur);
     _workTimer?.cancel();
     _workTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_workEndAt == null) return;
@@ -812,6 +837,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     final left0 = _workEndAt!.difference(DateTime.now());
     _workLeft = left0.isNegative ? Duration.zero : left0;
   }
+  // Legacy name kept - now a no-op: never start timer on payment.
+  void _startWorkTimer() {}
 
   // ===== REAL PAYSTACK INLINE - WEBVIEW - NO flutter_paystack package =====
   Future<void> _payWithPaystack() async {
@@ -955,6 +982,14 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'cash80ConfirmedBy': '',
       'cash80ConfirmedAt': 0,
       'workFinishedAt': 0,
+      'clientUid': FirebaseAuth.instance.currentUser?.uid ?? '',
+      'clientEmail': _clientEmailCtrl.text.trim().toLowerCase(),
+      'ownerUid': FirebaseAuth.instance.currentUser?.uid ?? '',
+      'ownerEmail': _clientEmailCtrl.text.trim().toLowerCase(),
+      'privateToClient': true,
+      'nurseStartedWorkAt': 0, 'workStartedAt': 0, 'startWorkAt': 0,
+      'clientConfirmedWorkStart': false, 'clientConfirmedWorkStartAt': 0,
+      'workStartConfirmedByBoth': false, 'workStartConfirmedAt': 0, 'timerStarted': false,
       'rated': false,
       'isExtension': _isExtension,
       'isExtendedBooking': _isExtension,
@@ -972,14 +1007,18 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     try { await FirebaseFirestore.instance.collection('bookings').doc(bookingId).set(booking); } catch (_) {}
     try { await FirebaseFirestore.instance.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(bookingId).set(booking); } catch (_) {}
     if (!mounted) return;
-    setState(() { _paid20 = true; _paidBookingId = bookingId; _cash80Confirmed = false; });
-    _startWorkTimer();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('20% paid - Pending Booking ID $_paidBookingId - Map, location and phone unlocked for $selectedNurseName')));
+    setState(() { _paid20 = true; _paidBookingId = bookingId; _cash80Confirmed = false; _workStartConfirmed = false; _workLeft = Duration.zero; });
+    _listenPaidBooking();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('20% paid - Private booking $_paidBookingId - Timer starts only after nurse taps Start Work and you confirm it')));
   }
 
   // ===== NURSE CONFIRM 80% CASH - ONLY after timer finish =====
   Future<void> _nurseConfirmCash80() async {
     if (_paidBookingId.isEmpty) return;
+    if (!_workStartConfirmed) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Timer has not started yet - nurse must tap Start Work and client must confirm it first.')));
+      return;
+    }
     if (!_workFinished) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Work timer has not finished yet. Nurse cannot confirm 80% cash yet.')));
       return;
@@ -1159,18 +1198,18 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('Pending Booking ID: $_paidBookingId', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
-                  Text(_cash80Confirmed ? 'Status: completed - 80% cash confirmed' : 'Status: pending - 20% paid, 80% CASH after work', style: const TextStyle(color: Colors.white70)),
+                  Text(_cash80Confirmed ? 'Status: completed - 80% cash confirmed' : 'Status: pending - 20% paid, 80% CASH after work - PRIVATE to you', style: const TextStyle(color: Colors.white70)),
                   const SizedBox(height: 6),
                   Text('Patient: ${_patientNameCtrl.text} - ${_patientLocCtrl.text}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                   const SizedBox(height: 6),
-                  Text(_workFinished ? 'Work time FINISHED - Nurse can now confirm 80% cash' : 'Work time left: ${_workLeft.inHours}h ${_workLeft.inMinutes % 60}m ${_workLeft.inSeconds % 60}s', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
+                  Text(!_workStartConfirmed ? 'Timer NOT started - Waiting: nurse taps Start Work, then you confirm in My Bookings' : _workFinished ? 'Work time FINISHED - Nurse can now confirm 80% cash' : 'Work time left: ${_workLeft.inHours}h ${_workLeft.inMinutes % 60}m ${_workLeft.inSeconds % 60}s', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 10),
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton(
                       onPressed: (_workFinished && !_cash80Confirmed) ? _nurseConfirmCash80 : null,
                       style: ElevatedButton.styleFrom(backgroundColor: (_workFinished && !_cash80Confirmed) ? Colors.green : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)),
-                      child: Text(_cash80Confirmed ? '80% Cash Confirmed - Go to Rating' : _workFinished ? 'Nurse: Confirm 80% Cash Received - $currency ${(calc['payLater'] as double).toStringAsFixed(2)}' : 'Wait for timer to finish before nurse confirms cash', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                      child: Text(_cash80Confirmed ? '80% Cash Confirmed - Go to Rating' : !_workStartConfirmed ? 'Waiting for Start Work - Timer not started yet' : _workFinished ? 'Nurse: Confirm 80% Cash Received - $currency ${(calc['payLater'] as double).toStringAsFixed(2)}' : 'Wait for timer to finish before nurse confirms cash', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                     ),
                   ),
                   const SizedBox(height: 8),
