@@ -140,7 +140,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     _clientLocCtrl.addListener(_syncPatientFromClient);
     _loadClient();
     _loadRates();
-    _loadPreselectedFromDashboard();
     _loadNurses();
     _listenLiveRatings();
     _listenRatingsRecomputed();
@@ -537,22 +536,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return true;
   }
 
-  Future<void> _loadPreselectedFromDashboard() async {
-    // Dashboard saves the tapped nurse to prefs + passes route args.
-    // Read prefs as fallback: if main.dart builds BookNurseScreen() with no
-    // arguments, the tapped nurse would otherwise be lost and Book Nurse
-    // would re-filter from scratch and say 0 nurses.
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final id = prefs.getString('dashboardSelectedNurseId') ?? '';
-      final name = prefs.getString('dashboardSelectedNurseName') ?? '';
-      if (id.isNotEmpty && (selectedNurseId == null || selectedNurseId == id)) {
-        if (!mounted) return;
-        setState(() { selectedNurseId = id; if (name.isNotEmpty) selectedNurseName = name; });
-      }
-    } catch (_) {}
-  }
-
   Future<void> _loadNurses() async {
     if (clientLat == null || clientLng == null) return;
     try {
@@ -596,8 +579,11 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           if (entry.value is! Map) continue;
           final n = Map<String, dynamic>.from(entry.value as Map);
           if (busyNurseIds.contains(uid)) continue;
-          final _flagBusy = n['isBusy'] == true || n['isBusy'] == 1 || (n['status'] ?? '').toString().toLowerCase() == 'busy' || (n['availability'] ?? '').toString().toLowerCase() == 'busy';
-          if (_flagBusy && !isExtNurse) continue;
+          // Toggle is the gate: onlineIds (from onlineNurses) already proves the
+          // toggle is ON. Do NOT also filter on the stale nurses-profile
+          // isBusy/status - a leftover 'busy' there hid an ON nurse in
+          // Book Nurse while the map still showed her. The real busy lock
+          // is busyNurseIds from active bookings, checked above, and it stays.
           // FIX: dashboard counts a nurse from onlineNurses (live toggle location).
           // Book Nurse used only nurseLocations/nurses (often stale / 0,0) so the
           // same nurse was counted on the map then dropped here. Use the live
