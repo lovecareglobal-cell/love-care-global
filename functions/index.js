@@ -763,55 +763,51 @@ exports.verifyOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, 
 exports.sendSmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, sendOtpCore);
 exports.verifySmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS }, verifyOtpCore);
 
-// functions/index.js - STEP ALERT ONLY (lines 765 to end in your 801-line file)
-// REPLACE the old block (the one that used functions.database.ref) with THIS block.
-// Fix for: ReferenceError: functions is not defined at index.js:771:23
-// Your file uses Functions v2, so there is no `functions` variable.
-// This version uses v2 with ALIASED imports, so it will NOT clash even if
-// your file already imports onValueCreated / defineString at the top.
-// It uses the `admin` already defined in your file - it does NOT re-declare it.
-const { onValueCreated: _onStepAlertCreated } = require('firebase-functions/v2/database');
-const { defineString: _defineStepAlertString } = require('firebase-functions/params');
-const _arkeselKey = _defineStepAlertString('ARKESEL_API_KEY');
-const _arkeselSender = _defineStepAlertString('ARKESEL_SENDER_ID');
-
-exports.onStepAlert = _onStepAlertCreated('/pushQueue/{key}', async (event) => {
-  const q = event.data ? event.data.val() : null;
-  if (!q) return null;
-  const toUid = q.toUid || '';
-  const toPhone = q.toPhone || '';
-  const bookingId = q.bookingId || '';
-  const status = q.status || '';
-  const title = q.title || 'Love Care Global';
-  const body = q.body || '';
-  const db = admin.database();
-  try {
+// ---------- STEP ALERT (pushQueue) - FIXED ----------
+// FIX: The old appended block re-defined ARKESEL_API_KEY / ARKESEL_SENDER_ID
+// with defineString() (a .env PARAM), while this file already defines them
+// at the top with defineSecret() (Secret Manager). Two definitions of the
+// same name + a param with no value = GitHub Actions deploy fails with:
+// "In non-interactive mode but have no value for ARKESEL_API_KEY, ARKESEL_SENDER_ID"
+// This version defines NOTHING new. It reuses what is already in this file:
+//   onValueCreated (imported at top), ALL_SMS_SECRETS (Secret Manager),
+//   getSmsSecrets() / sendSmsWorldwide() (Arkesel for +233, Twilio otherwise),
+//   sendBookingPush() style: topic user_<uid>, channel love_care_booking,
+//   sound love_care_bell - the channel the app actually creates.
+// So: no .env file needed, no GitHub Secret -> .env step needed in Actions.
+// The secrets only need to exist in Secret Manager (where your OTP ones are).
+exports.onStepAlert = onValueCreated(
+  { ref: 'pushQueue/{key}', region: 'us-central1', secrets: ALL_SMS_SECRETS },
+  async (event) => {
+    const q = event.data ? event.data.val() : null;
+    if (!q) return null;
+    const toUid = q.toUid || '';
+    const toPhone = q.toPhone || '';
+    const bookingId = q.bookingId || '';
+    const status = q.status || '';
+    const title = q.title || 'Love Care Global';
+    const body = q.body || '';
+    // FCM: same as onBookingChanged - topic user_<uid>, NOT a token lookup.
+    // The app subscribes to topic user_<uid> in PushService.init(uid).
     if (toUid) {
-      const ts = await db.ref('users/' + toUid + '/fcmToken').once('value');
-      const token = ts.val();
-      if (token) {
-        await admin.messaging().send({ token, notification: { title: title, body: body },
-          android: { priority: 'high', notification: { channelId: 'booking_alerts', sound: 'love_care_bell', defaultSound: true } },
-          apns: { payload: { aps: { sound: 'love_care_bell.wav', 'content-available': 1 } } },
-          data: { bookingId: String(bookingId), status: String(status) } });
-      }
+      try {
+        await admin.messaging().send({
+          topic: 'user_' + toUid,
+          notification: { title: title, body: body },
+          data: { type: 'booking', bookingId: String(bookingId), status: String(status), url: '/love-care-global/#/client-dashboard' },
+          android: { priority: 'high', notification: { channelId: 'love_care_booking', sound: 'love_care_bell' } },
+          apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
+          webpush: { notification: { title: title, body: body, icon: '/icons/Icon-192.png' } },
+        });
+      } catch (e) { console.log('StepAlert FCM failed', e.message); }
     }
-  } catch (e) { console.log('FCM failed', e.message); }
-  try {
+    // SMS: reuse sendSmsWorldwide - it already picks Arkesel for +233
+    // from the Secret Manager secrets, and Twilio for the rest of the world.
+    // No defineString / defineSecret here, so deploy never asks for a value.
     if (toPhone) {
-      let key = '';
-      let sender = 'LoveCare';
-      try { key = _arkeselKey.value(); } catch (_) {}
-      try { sender = _arkeselSender.value() || sender; } catch (_) {}
-      if (!key) key = process.env.ARKESEL_API_KEY || '';
-      if (key) {
-        const to = String(toPhone).replace(/[^0-9+]/g, '');
-        await fetch('https://sms.arkesel.com/api/v2/sms/send', { method: 'POST',
-          headers: { 'api-key': key, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sender: sender, recipients: [to], message: title + ' - ' + body + ' (Booking ' + bookingId + ')' }) });
-      }
+      try { await sendSmsWorldwide(toPhone, title + ' - ' + body + ' (Booking ' + bookingId + ')'); } catch (e) { console.log('StepAlert Arkesel failed', e.message); }
     }
-  } catch (e) { console.log('Arkesel failed', e.message); }
-  try { await event.data.ref.update({ status: 'sent', sentAt: Date.now() }); } catch (_) {}
-  return null;
-});
+    try { await event.data.ref.update({ status: 'sent', sentAt: Date.now() }); } catch (_) {}
+    return null;
+  }
+);
