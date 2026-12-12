@@ -505,12 +505,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     if (nurseId.isEmpty) return false;
     try {
       final db = FirebaseDatabase.instance;
-      final nSnap = await db.ref('nurses/$nurseId').get();
-      if (nSnap.exists && nSnap.value is Map) {
-        final m = Map<String, dynamic>.from(nSnap.value as Map);
-        final flagBusy = m['isBusy'] == true || m['isBusy'] == 1 || (m['status'] ?? '').toString().toLowerCase() == 'busy' || (m['availability'] ?? '').toString().toLowerCase() == 'busy';
-        if (flagBusy) return false;
-      }
+      // Do NOT check nurses/$nurseId isBusy/status here - that flag goes stale
+      // ('busy' left over from an old booking) and blocked a nurse whose toggle
+      // is ON and who has no active booking. Only real active bookings lock.
       final bSnap = await db.ref('bookings').get();
       if (bSnap.exists && bSnap.value is Map) {
         for (final e in (bSnap.value as Map).entries) {
@@ -571,19 +568,33 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       final nursesMap = _asMap(nurseSnap.exists ? nurseSnap.value : null);
       final locMap = _asMap(locSnap.exists ? locSnap.value : null);
       List<Map> list = [];
+      // PRESELECTED BYPASS: the nurse the client just tapped on the map.
+      final preId = (widget.preselectedNurseId ?? '').toString();
+      if (preId.isNotEmpty && onlineIds.contains(preId)) {
+        final oRaw = (snap.value is Map) ? (snap.value as Map)[preId] : null;
+        final pRaw = nursesMap[preId];
+        final pre = <String, dynamic>{};
+        if (pRaw is Map) pre.addAll(Map<String, dynamic>.from(pRaw));
+        if (oRaw is Map) pre.addAll(Map<String, dynamic>.from(oRaw));
+        pre['uid'] = preId;
+        final pLat = _asDouble(pre['lat'] ?? pre['latitude']);
+        final pLng = _asDouble(pre['lng'] ?? pre['longitude']);
+        pre['lat'] = pLat; pre['lng'] = pLng;
+        pre['distance'] = (pLat == 0 && pLng == 0) ? 0.0 : _haversine(patientLat ?? clientLat!, patientLng ?? clientLng!, pLat, pLng);
+        pre['name'] = pre['name'] ?? widget.preselectedNurseName ?? '';
+        list.add(pre);
+      }
       for (final entry in nursesMap.entries) {
         try {
           final uid = entry.key.toString();
+          if (uid == preId) continue; // already added above, never add twice
           final isExtNurse = _isExtension && uid == widget.extendNurseId;
           if (!isExtNurse && !onlineIds.contains(uid)) continue;
           if (entry.value is! Map) continue;
           final n = Map<String, dynamic>.from(entry.value as Map);
           if (busyNurseIds.contains(uid)) continue;
-          // Toggle is the gate: onlineIds (from onlineNurses) already proves the
-          // toggle is ON. Do NOT also filter on the stale nurses-profile
-          // isBusy/status - a leftover 'busy' there hid an ON nurse in
-          // Book Nurse while the map still showed her. The real busy lock
-          // is busyNurseIds from active bookings, checked above, and it stays.
+          // Toggle is the gate: onlineIds already proves toggle is ON.
+          // Do NOT also filter on stale nurses-profile isBusy/status.
           // FIX: dashboard counts a nurse from onlineNurses (live toggle location).
           // Book Nurse used only nurseLocations/nurses (often stale / 0,0) so the
           // same nurse was counted on the map then dropped here. Use the live
@@ -625,6 +636,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         for (final entry in nursesMap.entries) {
           try {
             final uid = entry.key.toString();
+            if (!onlineIds.contains(uid)) continue; // fallback must be ONLINE too
             if (entry.value is! Map) continue;
             if (busyNurseIds.contains(uid)) continue;
             final n = Map<String, dynamic>.from(entry.value as Map);
@@ -643,6 +655,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       setState(() {
         onlineNurses = list;
         _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
+        if (preId.isNotEmpty && list.any((e) => e['uid']?.toString() == preId)) _loadError = '';
         if (_isExtension) {
           final ext = list.where((e) => e['uid']?.toString() == widget.extendNurseId).toList();
           if (ext.isNotEmpty) {
