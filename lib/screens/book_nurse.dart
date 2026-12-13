@@ -30,7 +30,16 @@ const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab74
 /// is BUSY - she is hidden from this list and cannot be booked again until
 /// her period completes / booking moves to History. Checked at list time AND
 /// again just before Paystack, so two clients cannot grab the same nurse.
-/// - Timer 08:00-17:00 inside booking ID. Nurse CANNOT confirm 80% before timer finish.
+/// PRIVACY: this page is PRIVATE. It shows ONLY (1) the page owner's own
+/// photo + name, (2) the ONE nurse the dashboard picked for THIS owner,
+/// (3) THIS owner's own pending booking. It NEVER reads the global
+/// bookings list, NEVER lists other clients' bookings, and NEVER shows
+/// another client's name/phone/photo/location. Full booking details
+/// (phones, addresses, GPS) go ONLY to bookingsByClient/<owner> and
+/// bookingsByNurse/<assigned nurse>. The shared bookings/<id> copy is
+/// REDACTED (no phones, no addresses, no GPS, no email) so nobody else
+/// can see another Book a Nurse booking from it.
+/// - Timer starts ONLY when Start Work turns GREEN in My Bookings.
 /// - After timer: Nurse Confirm 80% Cash Received -> status completed -> Rating opens.
 /// EXTENSION: after rating, client can book SAME nurse again for a continual
 /// extended booking by paying another 20%. New BK_ id, new period, same nurse.
@@ -100,11 +109,18 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   bool isPaying = false;
   bool _paid20 = false;
   String _paidBookingId = '';
+  // PRIVATE: page owner (the logged-in client) - ONLY this photo+name shows on this page.
+  String _ownerName = '';
+  String _ownerPhoto = '';
+  List<String> _preselectedPoolIds = [];
+  List<String> _preselectedPoolNames = [];
 
   // ===== TIMER + 80% CASH =====
   DateTime? _workStartAt;
   DateTime? _workEndAt;
   Timer? _workTimer;
+  bool _workStarted = false;
+  StreamSubscription<DatabaseEvent>? _bookingSub;
   Duration _workLeft = Duration.zero;
   bool get _workFinished => _workLeft.inSeconds <= 0;
   bool _cash80Confirmed = false;
@@ -179,6 +195,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     _ratesSub2?.cancel();
     _ratesSub3?.cancel();
     _workTimer?.cancel();
+    _bookingSub?.cancel();
     _clientNameCtrl.dispose();
     _clientPhoneCtrl.dispose();
     _clientEmailCtrl.dispose();
@@ -223,41 +240,31 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     ]);
   }
 
+  // PRIVATE RATINGS: read ONLY the ONE selected nurse's rating.
+  // Old code listened to ALL nurses + ALL bookings + ALL ratings - that
+  // pulled every other client's booking data into this screen. Never again.
   void _listenLiveRatings() {
-    _ratingsSub = FirebaseDatabase.instance.ref('nurses').onValue.listen((e) {
-      if (e.snapshot.value is! Map) return;
-      final Map all = Map.from(e.snapshot.value as Map);
-      final Map<String, Map<String, double>> next = {};
-      all.forEach((k, v) {
-        if (v is Map) {
-          final m = _asMap(v);
-          final avg = _asDouble(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0);
-          final count = _asDouble(m['ratingCount'] ?? 0);
-          if (avg > 0 || count > 0) next[k.toString()] = {'avg': avg, 'count': count};
-        }
+    _listenSelectedNurseRating();
+  }
+  void _listenSelectedNurseRating() {
+    final nid = (selectedNurseId ?? _preselectedNurseId ?? '').toString();
+    if (nid.isEmpty) return;
+    try {
+      _ratingsSub?.cancel();
+      _ratingsSub = FirebaseDatabase.instance.ref('nurses/$nid').onValue.listen((ev) {
+        if (!ev.snapshot.exists || ev.snapshot.value is! Map) return;
+        final m = _asMap(ev.snapshot.value);
+        final avg = _asDouble(m['ratingAvg'] ?? m['rating'] ?? m['averageRating'] ?? 0);
+        final count = _asDouble(m['ratingCount'] ?? 0);
+        if (!_disposed && mounted) setState(() { _liveRatings[nid] = {'avg': avg, 'count': count}; });
       });
-      if (!_disposed && mounted) setState(() { _liveRatings.clear(); _liveRatings.addAll(next); });
-    });
+    } catch (_) {}
   }
 
   void _listenRatingsRecomputed() {
-    // Same ONE TRUTH as Nurse Dashboard: recompute from individual ratings.
-    // Recomputed average wins over stored ratingAvg, so both screens always match.
-    final Map<String, Map<String, double>> sums = {}; // nurseId -> {sum, count}
-    void apply(String nid, double r, String key) {
-      if (nid.isEmpty || r <= 0) return;
-      sums.putIfAbsent(nid, () => {'sum': 0, 'count': 0});
-      sums[nid]!['sum'] = sums[nid]!['sum']! + r;
-      sums[nid]!['count'] = sums[nid]!['count']! + 1;
-      final next = Map<String, Map<String, double>>.from(_liveRatings);
-      for (final e in sums.entries) { next[e.key] = {'avg': e.value['sum']! / e.value['count']!, 'count': e.value['count']!}; }
-      if (!_disposed && mounted) setState(() { _liveRatings.clear(); _liveRatings.addAll(next); });
-    }
-    final db = FirebaseDatabase.instance;
-    db.ref('ratings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) { if (v is Map) { final m = _asMap(v); apply((m['nurseId'] ?? m['nurseUid'] ?? '').toString(), _asDouble(m['rating'] ?? m['stars'] ?? 0), '$k'); } }); });
-    db.ref('nurseRatings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((nid, v) { if (v is Map) (v as Map).forEach((k, vv) { if (vv is Map) { final m = _asMap(vv); apply(nid.toString(), _asDouble(m['rating'] ?? m['stars'] ?? 0), '$k'); } else if (vv is num) apply(nid.toString(), vv.toDouble(), '$k'); }); }); });
-    db.ref('bookings').onValue.listen((e) { if (e.snapshot.value is Map) (e.snapshot.value as Map).forEach((k, v) { if (v is Map) { final m = _asMap(v); final r = _asDouble(m['rating'] ?? 0); if (r > 0) apply((m['nurseId'] ?? m['nurseUid'] ?? '').toString(), r, 'booking/$k'); } }); });
-    FirebaseFirestore.instance.collection('ratings').snapshots().listen((s) { for (final d in s.docs) { final m = d.data(); apply((m['nurseId'] ?? m['nurseUid'] ?? '').toString(), _asDouble(m['rating'] ?? m['stars'] ?? 0), 'fs/${d.id}'); } });
+    // Intentionally empty: recomputing from the GLOBAL bookings/ratings
+    // lists would expose other clients' bookings. Rating comes from the
+    // selected nurse's own profile node only (see _listenSelectedNurseRating).
   }
 
   double _haversine(double lat1, double lon1, double lat2, double lon2) {
@@ -296,6 +303,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final user = FirebaseAuth.instance.currentUser;
+      _ownerName = prefs.getString('clientName') ?? prefs.getString('fullName') ?? user?.displayName ?? '';
+      _ownerPhoto = prefs.getString('clientPhoto') ?? prefs.getString('clientPhotoUrl') ?? prefs.getString('profilePhoto') ?? prefs.getString('photoUrl') ?? user?.photoURL ?? '';
       _clientNameCtrl.text = prefs.getString('clientName') ?? user?.displayName ?? '';
       _clientPhoneCtrl.text = prefs.getString('clientPhone') ?? user?.phoneNumber ?? '';
       _clientEmailCtrl.text = prefs.getString('clientEmail') ?? user?.email ?? '';
@@ -484,19 +493,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return end > 0 && DateTime.now().millisecondsSinceEpoch >= end;
   }
   bool _lockIsHistoryBooking(Map o) {
-    // BUG FIX: old code used EXACT match on status. My Bookings shows
-    // "COMPLETED - RATED", but the stored status can be "completed_rated",
-    // "completed - rated", "client_confirmed_finished", "work_done_by_nurse",
-    // etc. - none matched exactly, so a LONG-COMPLETED booking still locked her.
-    // Now: normalise (drop spaces / - / _) and match by CONTAINS.
     final raw = (o['status'] ?? o['bookingStatus'] ?? '').toString().toLowerCase().trim();
     final s = raw.replaceAll(RegExp(r'[\s\-_]'), '');
-    if (s.contains('completed') || s.contains('cancelled') || s.contains('canceled') ||
-        s.contains('rejected') || s.contains('refund') || s.contains('cashreceived') ||
-        s.contains('cashconfirmed') || s.contains('clientconfirmedfinished') ||
-        s.contains('workdone') || s.contains('rated') || s.contains('finished')) return true;
-    // Also finished by time: an expected-end time already passed = history, even
-    // if status was never updated by the nurse.
+    if (s.contains('completed') || s.contains('cancelled') || s.contains('canceled') || s.contains('rejected') || s.contains('refund') || s.contains('cashreceived') || s.contains('cashconfirmed') || s.contains('clientconfirmedfinished') || s.contains('workdone') || s.contains('rated') || s.contains('finished')) return true;
     for (final k in ['expectedEndAt', 'endAt', 'workEndAt', 'bookingEndAt', 'endTimeMs']) {
       final v = int.tryParse('${o[k] ?? 0}') ?? 0;
       if (v > 0 && DateTime.now().millisecondsSinceEpoch >= v) return true;
@@ -505,50 +504,41 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   }
   bool _lockLocksNurse(Map o) {
     if (_lockIsHistoryBooking(o)) return false;
-    // ONLY a live, unfinished booking locks her: pending / accepted / on the way
-    // / arrived / in progress / close. work_done and client_confirmed_finished
-    // are END states - they must NOT lock her.
     final raw = (o['status'] ?? o['bookingStatus'] ?? '').toString().toLowerCase().trim();
     final s = raw.replaceAll(RegExp(r'[\s\-_]'), '');
-    if (['pending', 'awaitingacceptance', 'accepted', 'ontheway', 'arrived', 'inprogress', 'close', 'inprogresswork'].contains(s)) return true;
+    if (['pending', 'awaitingacceptance', 'accepted', 'ontheway', 'arrived', 'inprogress', 'close'].contains(s)) return true;
     return false;
   }
-  // Fresh check right before Paystack: nurse doc flag + live bookings. Returns true if FREE.
+  // Fresh check right before Paystack. PRIVATE: checks ONLY this nurse's
+  // own queue (bookingsByNurse/<nurseId>) - never the global bookings list.
   Future<bool> _checkNurseStillFree(String nurseId) async {
     if (nurseId.isEmpty) return false;
     try {
       final db = FirebaseDatabase.instance;
       bool hasActive = false;
-      Future<void> scan(dynamic v) async {
-        if (v is! Map) return;
-        for (final e in (v as Map).entries) {
-          if (e.value is! Map) continue;
-          final m = Map<String, dynamic>.from(e.value as Map);
-          final bid = (m['bookingId'] ?? m['id'] ?? e.key ?? '').toString();
+      final byNurse = await db.ref('bookingsByNurse/$nurseId').get();
+      if (byNurse.exists && byNurse.value is Map) {
+        for (final en in (byNurse.value as Map).entries) {
+          if (en.value is! Map) continue;
+          final m = Map<String, dynamic>.from(en.value as Map);
+          final bid = (m['bookingId'] ?? m['id'] ?? en.key ?? '').toString();
           if (bid.isNotEmpty && bid == (widget.extendFromBookingId ?? '')) continue;
-          if ((m['nurseId'] ?? m['nurseUid'] ?? '').toString() != nurseId && (m['nurseId'] ?? '').toString().isNotEmpty) { /* bookingsByNurse has no nurseId field - handled by path */ }
-          if (_lockLocksNurse(m)) { hasActive = true; return; }
+          if (_lockLocksNurse(m)) { hasActive = true; break; }
         }
       }
-      final bSnap = await db.ref('bookings').get();
-      if (bSnap.exists) { await scan(bSnap.value); }
-      if (!hasActive) { final byNurse = await db.ref('bookingsByNurse/$nurseId').get(); if (byNurse.exists) await scan(byNurse.value); }
-      if (hasActive) return false; // truly busy on a live booking
-      // NO live booking found: a stale isBusy / status=busy flag left on her
-      // nurse profile from the old completed booking must NOT block her.
-      // Clear it once, so she stays free afterwards.
+      if (hasActive) return false;
+      // No live booking: a stale isBusy flag left from an old completed
+      // booking must NOT block her. Clear it once.
       try { await db.ref('nurses/$nurseId').update({'isBusy': false, 'status': 'available', 'availability': 'Available'}); } catch (_) {}
       try { await db.ref('onlineNurses/$nurseId').update({'isBusy': false, 'status': 'available', 'availability': 'Available'}); } catch (_) {}
       return true;
     } catch (_) { return true; }
   }
 
-  // RECEIVER-ONLY on load + RANDOM re-pick on button only.
-// Dashboard picks ONE nurse + passes the 500km pool. Book Nurse shows exactly
-// that ONE nurse at first. ONLY "Choose Different Nurse" picks a RANDOM other
-// nurse from the dashboard pool (or a one-time 500km fetch if pool not passed).
-  List<String> _preselectedPoolIds = [];
-  List<String> _preselectedPoolNames = [];
+  // RECEIVER-ONLY: dashboard picks ONE nurse + passes the 500km pool.
+  // Book Nurse shows exactly that ONE nurse. It NEVER lists all nurses and
+  // NEVER reads other clients' bookings. ONLY "Choose Different Nurse"
+  // picks a RANDOM other nurse from the dashboard pool.
   Future<void> _loadNurses() async {
     if (!_preselectedLoaded && !_isExtension) return;
     final String targetId = _isExtension ? (widget.extendNurseId ?? '') : (_preselectedNurseId ?? '');
@@ -562,7 +552,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       try { final s = await FirebaseDatabase.instance.ref('nurses/$targetId').get(); if (s.exists && s.value is Map) merged.addAll(_asMap(s.value)); } catch (_) {}
       try { final s = await FirebaseDatabase.instance.ref('onlineNurses/$targetId').get(); if (s.exists && s.value is Map) merged.addAll(_asMap(s.value)); } catch (_) {}
       try { final s = await FirebaseDatabase.instance.ref('nurseLocations/$targetId').get(); if (s.exists && s.value is Map) { final loc = _asMap(s.value); if ((merged['lat'] ?? '').toString().isEmpty) merged['lat'] = loc['lat'] ?? loc['latitude']; if ((merged['lng'] ?? '').toString().isEmpty) merged['lng'] = loc['lng'] ?? loc['longitude']; } } catch (_) {}
-      if (merged.isEmpty) { try { final dd = await FirebaseFirestore.instance.collection('approved_nurses').doc(targetId).get(); if (dd.exists && dd.data() != null) merged.addAll(dd.data()!); } catch (_) {} }
       if ((merged['name'] ?? '').toString().isEmpty) merged['name'] = targetName.isNotEmpty ? targetName : _preselectedNurseName;
       double nLat = _asDouble(merged['lat'] ?? merged['latitude']);
       double nLng = _asDouble(merged['lng'] ?? merged['longitude']);
@@ -573,6 +562,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       merged['uid'] = targetId; merged['lat'] = nLat; merged['lng'] = nLng; merged['distance'] = dist;
       if (_disposed || !mounted) return;
       setState(() { onlineNurses = [merged]; _loadError = ''; selectedNurseId = targetId; selectedNurseName = (merged['name'] ?? targetName).toString(); selectedNursePhone = (merged['phone'] ?? '').toString(); });
+      _listenSelectedNurseRating();
     } catch (e) {
       if (mounted) setState(() { onlineNurses = [{'uid': targetId, 'name': targetName.isNotEmpty ? targetName : _preselectedNurseName, 'lat': patientLat ?? clientLat ?? 0, 'lng': patientLng ?? clientLng ?? 0, 'distance': 0.0}]; _loadError = ''; selectedNurseId = targetId; if (targetName.isNotEmpty) selectedNurseName = targetName; });
     }
@@ -598,7 +588,6 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           double lo = _asDouble(m['lng'] ?? m['longitude'] ?? n['lng'] ?? n['longitude']);
           if (la == 0 || lo == 0 || sLat == null || sLng == null) return;
           if (_haversine(sLat, sLng, la, lo) > 500) return;
-          // Skip nurses locked by a LIVE booking (uses the fixed _lockLocksNurse)
           pool.add(uid);
         });
       } catch (_) {}
@@ -615,7 +604,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('System randomly chose $selectedNurseName for you - tap Choose Different Nurse again if you still do not like her')));
   }
 
-Future<void> _openSystemPick() async {
+  Future<void> _openSystemPick() async {
     if (!_paid20) { _requirePayment(); return; }
     // Use patient location for map - if booking for someone else, map go point to patient
     final mapLat = patientLat ?? clientLat;
@@ -783,14 +772,41 @@ Future<void> _openSystemPick() async {
     return (double.tryParse(parts[0]) ?? 0) + (double.tryParse(parts[1]) ?? 0) / 60;
   }
 
-  // ===== TIMER - starts ONLY after 20% paid =====
-  void _startWorkTimer() {
-    final now = DateTime.now();
+  // ===== TIMER - starts ONLY when Start Work turns GREEN in My Bookings =====
+  void _listenForWorkStart() {
+    if (_paidBookingId.isEmpty) return;
+    _bookingSub?.cancel();
+    _bookingSub = FirebaseDatabase.instance.ref('bookings/$_paidBookingId').onValue.listen((e) {
+      if (_disposed || !mounted) return;
+      if (!e.snapshot.exists || e.snapshot.value is! Map) return;
+      _onBookingWorkStart(Map<String, dynamic>.from(e.snapshot.value as Map));
+    }, onError: (_) {});
+  }
+  void _onBookingWorkStart(Map m) {
+    if (_workStarted) return;
+    final raw = (m['status'] ?? m['bookingStatus'] ?? '').toString().toLowerCase().trim();
+    final s = raw.replaceAll(RegExp(r'[\s\-_]'), '');
+    final startedByStatus = s.contains('workstart') || s.contains('startwork') || s.contains('workstarted') || s.contains('inprogress') || s.contains('workinprogress') || s == 'started';
+    final startedByFlag = m['workStarted'] == true || m['workStart'] == true || m['isWorkStarted'] == true;
+    int startedAtMs = 0;
+    for (final k in ['workStartedAt', 'workStartAt', 'startWorkAt', 'startedAt', 'workStartTime', 'workStartedTime']) {
+      final v = int.tryParse('${m[k] ?? 0}') ?? 0;
+      if (v > 0) { startedAtMs = v; break; }
+    }
+    if (!startedByStatus && !startedByFlag && startedAtMs == 0) return;
+    _startWorkTimer(from: startedAtMs > 0 ? DateTime.fromMillisecondsSinceEpoch(startedAtMs) : DateTime.now());
+    if (startedAtMs == 0) { try { FirebaseDatabase.instance.ref('bookings/$_paidBookingId').update({'workStartedAt': DateTime.now().millisecondsSinceEpoch, 'workStartAt': DateTime.now().millisecondsSinceEpoch, 'workStarted': true}); } catch (_) {} }
+  }
+  void _startWorkTimer({DateTime? from}) {
     final sParts = startTime.split(':');
     final eParts = endTime.split(':');
-    _workStartAt = DateTime(now.year, now.month, now.day, int.tryParse(sParts[0]) ?? 8, int.tryParse(sParts[1]) ?? 0);
-    _workEndAt = DateTime(now.year, now.month, now.day, int.tryParse(eParts[0]) ?? 17, int.tryParse(eParts[1]) ?? 0);
-    if (_workEndAt!.isBefore(_workStartAt!)) _workEndAt = _workEndAt!.add(const Duration(days: 1));
+    final int sMin = (int.tryParse(sParts[0]) ?? 8) * 60 + (int.tryParse(sParts.length > 1 ? sParts[1] : '0') ?? 0);
+    final int eMin = (int.tryParse(eParts[0]) ?? 17) * 60 + (int.tryParse(eParts.length > 1 ? eParts[1] : '0') ?? 0);
+    int durMin = eMin - sMin;
+    if (durMin <= 0) durMin += 24 * 60;
+    _workStartAt = from ?? DateTime.now();
+    _workEndAt = _workStartAt!.add(Duration(minutes: durMin));
+    _workStarted = true;
     _workTimer?.cancel();
     _workTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_workEndAt == null) return;
@@ -800,6 +816,7 @@ Future<void> _openSystemPick() async {
     });
     final left0 = _workEndAt!.difference(DateTime.now());
     _workLeft = left0.isNegative ? Duration.zero : left0;
+    if (mounted) setState(() {});
   }
 
   // ===== REAL PAYSTACK INLINE - WEBVIEW - NO flutter_paystack package =====
@@ -942,6 +959,13 @@ Future<void> _openSystemPick() async {
       'cash80ConfirmedBy': '',
       'cash80ConfirmedAt': 0,
       'workFinishedAt': 0,
+      'workStarted': false,
+      'workStartedAt': 0,
+      'workStartAt': 0,
+      'visibility': 'private',
+      'ownerId': FirebaseAuth.instance.currentUser?.uid ?? '',
+      'ownerName': _clientNameCtrl.text.trim(),
+      'visibleTo': [FirebaseAuth.instance.currentUser?.uid ?? '', selectedNurseId ?? ''],
       'rated': false,
       'isExtension': _isExtension,
       'isExtendedBooking': _isExtension,
@@ -951,16 +975,31 @@ Future<void> _openSystemPick() async {
     };
     final db = FirebaseDatabase.instance;
     final emailKey = _clientEmailCtrl.text.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
-    await db.ref('bookings/$bookingId').set(booking);
+    // PRIVATE SPLIT: FULL booking (phones, addresses, GPS, email) goes ONLY to
+    // the owner's own node + the assigned nurse's own node.
     await db.ref('bookingsByClient/$emailKey/$bookingId').set(booking);
     await db.ref('bookingsByNurse/$selectedNurseId/$bookingId').set(booking);
     await db.ref('nurseBookings/$selectedNurseId/$bookingId').set(booking);
     await db.ref('clientBookings/$emailKey/$bookingId').set(booking);
-    try { await FirebaseFirestore.instance.collection('bookings').doc(bookingId).set(booking); } catch (_) {}
+    // REDACTED shared copy: NO phones, NO addresses, NO GPS, NO email, NO paystack ref.
+    // Anyone opening the shared list sees at most: booking id, owner NAME only,
+    // nurse name/photo, service, times, amounts, status - never another
+    // client's private details, never another Book a Nurse booking's details.
+    final redacted = Map<String, dynamic>.from(booking)
+      ..remove('clientPhone') ..remove('clientEmail') ..remove('clientAuthEmail') ..remove('clientAuthPhone')
+      ..remove('clientLat') ..remove('clientLng') ..remove('clientLocationText')
+      ..remove('patientPhone') ..remove('patientLocation') ..remove('patientLocationText')
+      ..remove('patientLat') ..remove('patientLng') ..remove('patientLatLng')
+      ..remove('nursePhone') ..remove('paystackRef') ..remove('ceoRatesUsed');
+    redacted['clientPhone'] = ''; redacted['patientPhone'] = ''; redacted['nursePhone'] = '';
+    redacted['clientEmail'] = ''; redacted['clientLocationText'] = ''; redacted['patientLocation'] = '';
+    await db.ref('bookings/$bookingId').set(redacted);
+    try { await FirebaseFirestore.instance.collection('bookings').doc(bookingId).set(redacted); } catch (_) {}
     try { await FirebaseFirestore.instance.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(bookingId).set(booking); } catch (_) {}
     if (!mounted) return;
-    setState(() { _paid20 = true; _paidBookingId = bookingId; _cash80Confirmed = false; });
-    _startWorkTimer();
+    setState(() { _paid20 = true; _paidBookingId = bookingId; _cash80Confirmed = false; _workStarted = false; _workLeft = Duration.zero; });
+    // Timer does NOT start on payment - waits for Start Work green in My Bookings.
+    _listenForWorkStart();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('20% paid - Pending Booking ID $_paidBookingId - Map, location and phone unlocked for $selectedNurseName')));
   }
 
@@ -1049,7 +1088,17 @@ Future<void> _openSystemPick() async {
                 Expanded(child: Text(sameLocation ? 'Patient = Client (Same Location)' : patientLat != null ? 'Patient Location: ${patientLat!.toStringAsFixed(5)}, ${patientLng!.toStringAsFixed(5)} - ${_patientLocCtrl.text}' : 'Patient Location: Type address below - Map go use patient location', style: const TextStyle(color: Colors.white, fontSize: 12))),
               ])),
           const SizedBox(height: 12),
-          _sectionTitle('Nurse selected for you on Client Dashboard - ${onlineNurses.length} nurse - Tap Choose Different Nurse for a random new one'),
+          // PRIVATE OWNER HEADER: ONLY the page owner's photo + name appear here.
+          Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.5))),
+              child: Row(children: [
+                CircleAvatar(radius: 26, backgroundImage: (_ownerPhoto.isNotEmpty && (_ownerPhoto.startsWith('http://') || _ownerPhoto.startsWith('https://'))) ? NetworkImage(_ownerPhoto) : null, child: _ownerPhoto.isEmpty ? const Icon(Icons.person, color: Colors.white) : null),
+                const SizedBox(width: 10),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_ownerName.isNotEmpty ? _ownerName : _clientNameCtrl.text, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), const Text('Your Booking - Private', style: TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)), const Text('Only you, your nurse and CEO see this booking. Nobody sees other Book a Nurse bookings here.', style: TextStyle(color: Colors.white70, fontSize: 11))])),
+              ])),
+          const SizedBox(height: 12),
+          _sectionTitle('Nurse chosen for you on Client Dashboard - ${onlineNurses.length} nurse'),
           if (onlineNurses.isNotEmpty && _autoPickedNurse != null)
             Container(
               width: double.infinity,
@@ -1074,14 +1123,15 @@ Future<void> _openSystemPick() async {
             ),
           if (_loadError.isNotEmpty) Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.red.withOpacity(0.1), borderRadius: BorderRadius.circular(12)), child: Text(_loadError, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white))),
           const SizedBox(height: 12),
-          ...onlineNurses.map((n) => _nurseCard(n)),
+          // PRIVATE: no list of all nurses / no other bookings shown - only the ONE selected nurse card above.
+
           const SizedBox(height: 16),
           Container(
               width: double.infinity,
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: const Color(0xFFC2185B).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFC2185B).withOpacity(0.4))),
               child: Column(children: [
-                SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _openSystemPick, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text(_paid20 ? 'System picks the nearest nurse' : 'Continue With Dashboard Nurse - Pay 20%', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)))),
+                SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _openSystemPick, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text(_paid20 ? 'Continue With Dashboard Nurse' : 'Continue With Dashboard Nurse - Pay 20% to open map', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)))),
                 if (selectedNurseId != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Selected: $selectedNurseName', textAlign: TextAlign.center, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
               ])),
           const SizedBox(height: 16),
@@ -1150,14 +1200,14 @@ Future<void> _openSystemPick() async {
                   const SizedBox(height: 6),
                   Text('Patient: ${_patientNameCtrl.text} - ${_patientLocCtrl.text}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                   const SizedBox(height: 6),
-                  Text(_workFinished ? 'Work time FINISHED - Nurse can now confirm 80% cash' : 'Work time left: ${_workLeft.inHours}h ${_workLeft.inMinutes % 60}m ${_workLeft.inSeconds % 60}s', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
+                  Text(!_workStarted ? 'Timer NOT started yet - waiting for nurse to mark Start Work GREEN in My Bookings' : _workFinished ? 'Work time FINISHED - Nurse can now confirm 80% cash' : 'Work time left: ${_workLeft.inHours}h ${_workLeft.inMinutes % 60}m ${_workLeft.inSeconds % 60}s', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 10),
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton(
                       onPressed: (_workFinished && !_cash80Confirmed) ? _nurseConfirmCash80 : null,
                       style: ElevatedButton.styleFrom(backgroundColor: (_workFinished && !_cash80Confirmed) ? Colors.green : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)),
-                      child: Text(_cash80Confirmed ? '80% Cash Confirmed - Go to Rating' : _workFinished ? 'Nurse: Confirm 80% Cash Received - $currency ${(calc['payLater'] as double).toStringAsFixed(2)}' : 'Wait for timer to finish before nurse confirms cash', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                      child: Text(_cash80Confirmed ? '80% Cash Confirmed - Go to Rating' : !_workStarted ? 'Waiting for nurse to mark Start Work GREEN in My Bookings - timer has not started' : _workFinished ? 'Nurse: Confirm 80% Cash Received - $currency ${(calc['payLater'] as double).toStringAsFixed(2)}' : 'Wait for timer to finish before nurse confirms cash', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                     ),
                   ),
                   const SizedBox(height: 8),
