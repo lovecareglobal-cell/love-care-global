@@ -49,6 +49,7 @@ class BookNurseScreen extends StatefulWidget {
 
 class _BookNurseScreenState extends State<BookNurseScreen> {
   final _clientNameCtrl = TextEditingController();
+  String _clientPhotoUrl = ''; // client's own photo - shown on top of Book a Nurse
   final _clientPhoneCtrl = TextEditingController();
   final _clientEmailCtrl = TextEditingController();
   final _clientLocCtrl = TextEditingController();
@@ -151,6 +152,34 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       }
     } catch (_) {}
     _loadPreselectedFromPrefs();
+    _loadPreselectedNurseDirect(); // do not wait for prefs / _loadNurses - dashboard args already in hand
+  }
+
+  // PRESELECTED = LAW. Dashboard chose her, Book Nurse does NOT search.
+  // Fetch her record directly from nurses/<id> and put her in onlineNurses,
+  // even if she is not in onlineNurses, has no GPS, or a stale isBusy flag.
+  // This runs as soon as didChangeDependencies reads the route arguments,
+  // NOT waiting for _loadNurses / GPS / the online list.
+  Future<void> _loadPreselectedNurseDirect() async {
+    final id = (_preselectedNurseId ?? '').trim();
+    if (id.isEmpty) return;
+    try {
+      final snap = await FirebaseDatabase.instance.ref('nurses/$id').get();
+      if (!snap.exists || snap.value is! Map) return;
+      final n = Map<String, dynamic>.from(snap.value as Map);
+      n['uid'] = id;
+      n['distance'] = 0.0;
+      if (!mounted) return;
+      setState(() {
+        selectedNurseId = id;
+        if (_preselectedNurseName.isNotEmpty) selectedNurseName = _preselectedNurseName;
+        if ((n['name'] ?? '').toString().isNotEmpty) selectedNurseName = n['name'].toString();
+        selectedNursePhone = (n['phone'] ?? '').toString();
+        final idx = onlineNurses.indexWhere((x) => x['uid']?.toString() == id);
+        if (idx >= 0) { onlineNurses[idx] = {...onlineNurses[idx], ...n}; } else { onlineNurses = [n, ...onlineNurses]; }
+        _loadError = '';
+      });
+    } catch (_) {}
   }
 
   Future<void> _loadPreselectedFromPrefs() async {
@@ -162,6 +191,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       }
       if ((_preselectedNurseId ?? '').isNotEmpty) {
         if (mounted) setState(() { selectedNurseId = _preselectedNurseId; if (_preselectedNurseName.isNotEmpty) selectedNurseName = _preselectedNurseName; });
+        _loadPreselectedNurseDirect(); // direct fetch first - _loadNurses must never be the only path
         _loadNurses();
       }
     } catch (_) {}
@@ -301,6 +331,27 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       final prefs = await SharedPreferences.getInstance();
       final user = FirebaseAuth.instance.currentUser;
       _clientNameCtrl.text = prefs.getString('clientName') ?? user?.displayName ?? '';
+      _clientPhotoUrl = prefs.getString('clientPhoto') ?? prefs.getString('clientPhotoUrl') ?? user?.photoURL ?? '';
+      if (user != null && _clientPhotoUrl.isEmpty) {
+        try {
+          final snap = await FirebaseDatabase.instance.ref('clients/${user.uid}').get();
+          if (snap.exists && snap.value is Map) {
+            final m = _asMap(snap.value);
+            for (final k in ['photo', 'photoUrl', 'photoURL', 'profilePhoto', 'image', 'avatar']) {
+              if ((m[k] ?? '').toString().trim().isNotEmpty) { _clientPhotoUrl = m[k].toString().trim(); break; }
+            }
+          }
+        } catch (_) {}
+      }
+      if (user != null && _clientPhotoUrl.isEmpty) {
+        try {
+          final doc = await FirebaseFirestore.instance.collection('clients').doc(user.uid).get();
+          final d = doc.data() ?? {};
+          for (final k in ['photo', 'photoUrl', 'photoURL', 'profilePhoto', 'image', 'avatar']) {
+            if ((d[k] ?? '').toString().trim().isNotEmpty) { _clientPhotoUrl = d[k].toString().trim(); break; }
+          }
+        } catch (_) {}
+      }
       _clientPhoneCtrl.text = prefs.getString('clientPhone') ?? user?.phoneNumber ?? '';
       _clientEmailCtrl.text = prefs.getString('clientEmail') ?? user?.email ?? '';
       _clientLocCtrl.text = prefs.getString('clientLoc') ?? '';
@@ -503,12 +554,11 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     if (nurseId.isEmpty) return false;
     try {
       final db = FirebaseDatabase.instance;
-      final nSnap = await db.ref('nurses/$nurseId').get();
-      if (nSnap.exists && nSnap.value is Map) {
-        final m = Map<String, dynamic>.from(nSnap.value as Map);
-        final flagBusy = m['isBusy'] == true || m['isBusy'] == 1 || (m['status'] ?? '').toString().toLowerCase() == 'busy' || (m['availability'] ?? '').toString().toLowerCase() == 'busy';
-        if (flagBusy) return false;
-      }
+      // STALE-FLAG FIX: a completed job offer / booking does NOT clear nurses/<id>/isBusy
+      // in the app, so the flag stays true forever. The flag ALONE is therefore ignored here.
+      // Only a LIVE locking booking (accepted / on_the_way / arrived / in_progress /
+      // work_done_by_nurse / client_confirmed_finished) blocks her. Completed / cash /
+      // cancelled / rejected are history and do NOT block - checked via _lockLocksNurse below.
       final bSnap = await db.ref('bookings').get();
       if (bSnap.exists && bSnap.value is Map) {
         for (final e in (bSnap.value as Map).entries) {
@@ -535,7 +585,11 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   }
 
   Future<void> _loadNurses() async {
-    if (clientLat == null || clientLng == null) return;
+    if (clientLat == null || clientLng == null) {
+      // No GPS yet: do NOT return silently - preselected must still appear.
+      await _loadPreselectedNurseDirect();
+      return;
+    }
     try {
       final snap = await FirebaseDatabase.instance.ref('onlineNurses').get();
       final nurseSnap = await FirebaseDatabase.instance.ref('nurses').get();
@@ -577,9 +631,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           if (!isExtNurse && !isPreNurse && !onlineIds.contains(uid)) continue;
           if (entry.value is! Map) continue;
           final n = Map<String, dynamic>.from(entry.value as Map);
-          if (busyNurseIds.contains(uid)) continue;
+          if (!isPreNurse && busyNurseIds.contains(uid)) continue; // preselected bypasses stale busy set
           final _flagBusy = n['isBusy'] == true || n['isBusy'] == 1 || (n['status'] ?? '').toString().toLowerCase() == 'busy' || (n['availability'] ?? '').toString().toLowerCase() == 'busy';
-          if (_flagBusy && !isExtNurse) continue;
+          if (_flagBusy && !isExtNurse && !isPreNurse) continue; // preselected bypasses stale isBusy flag
           final locRaw = locMap[uid];
           double nLat = 0, nLng = 0;
           if (locRaw is Map) {
@@ -589,7 +643,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             nLat = _asDouble(n['lat'] ?? n['latitude']);
             nLng = _asDouble(n['lng'] ?? n['longitude']);
           }
-          if (nLat == 0 && nLng == 0) continue;
+          if (!isPreNurse && nLat == 0 && nLng == 0) continue; // preselected: dashboard already located her
           // Nurses are searched around PATIENT location if patient is someone else, else client
           final searchLat = patientLat ?? clientLat!;
           final searchLng = patientLng ?? clientLng!;
@@ -1066,6 +1120,29 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          // 1. CLIENT ON TOP - the logged-in client's own photo + name.
+          // Not the nurse, not the patient - the person booking. Photo loads from
+          // prefs / Auth / clients/<uid>; if no photo, initials are shown.
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFC2185B).withOpacity(0.4))),
+            child: Row(children: [
+              CircleAvatar(
+                radius: 26,
+                backgroundColor: const Color(0xFFC2185B),
+                backgroundImage: _clientPhotoUrl.isNotEmpty ? NetworkImage(_clientPhotoUrl) : null,
+                child: _clientPhotoUrl.isEmpty ? Text((_clientNameCtrl.text.trim().isNotEmpty ? _clientNameCtrl.text.trim()[0] : 'C').toUpperCase(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 20)) : null,
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Booking as', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                Text(_clientNameCtrl.text.trim().isEmpty ? 'Client' : _clientNameCtrl.text.trim(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                if (_clientEmailCtrl.text.trim().isNotEmpty) Text(_clientEmailCtrl.text.trim(), style: const TextStyle(color: Colors.white70, fontSize: 11)),
+              ])),
+            ]),
+          ),
+          const SizedBox(height: 12),
           if (_isExtension) Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: Colors.amber, borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.repeat, color: Colors.black), const SizedBox(width: 8), Expanded(child: Text('Extending ${widget.extendFromBookingId ?? ''} - Same nurse $selectedNurseName - Pick a new period and pay another 20% for a new booking', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12)))])),
           if (_isExtension) const SizedBox(height: 12),
           Container(
