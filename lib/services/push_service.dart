@@ -26,7 +26,17 @@ class PushService {
     showBadge: true,
   );
 
-  static Future<void> init() async {
+  // FIX: old screens call PushService.init(uid) - my_bookings.dart passes myUids.first,
+  // nurse_dashboard.dart passes ownerUid - while main.dart calls PushService.init() with
+  // no argument. So init() MUST accept an OPTIONAL uid, or the build fails with
+  // "Too many positional arguments: 0 allowed, but 1 found". Both calls now work.
+  // When a uid IS passed, we also subscribe to topic user_<uid> so that user's
+  // booking pushes reach this phone even when the app is closed.
+  static Future<void> init([String? ownerUid]) async {
+    // 0. If a uid was passed, subscribe to that user's topic FIRST.
+    if (ownerUid != null && ownerUid.isNotEmpty) {
+      try { await FirebaseMessaging.instance.subscribeToTopic('user_$ownerUid'); } catch (_) {}
+    }
     // 1. Ask permission (Android 13+ needs it, otherwise NO sound at all)
     await FirebaseMessaging.instance.requestPermission(
       alert: true, badge: true, sound: true,
