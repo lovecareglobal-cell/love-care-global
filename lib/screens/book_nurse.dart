@@ -528,7 +528,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       final v = _asDouble(o[k]);
       if (v > 0) return v.toInt();
     }
-    final start = _asDouble(o['workStartedAt'] ?? o['startWorkAt'] ?? o['startAt'] ?? o['acceptedAt'] ?? o['createdAt'] ?? 0);
+    var start = _asDouble(o['workStartedAt'] ?? o['startWorkAt'] ?? o['startAt'] ?? o['acceptedAt'] ?? 0);
+    if (start <= 0) start = _asDouble(o['createdAt'] ?? o['timestamp'] ?? o['dateMs'] ?? 0);
     if (start <= 0) return 0;
     final days = _asDouble(o['days'] ?? o['durationDays'] ?? o['duration'] ?? 1);
     if (days > 0) return (start + days * 24 * 60 * 60 * 1000).toInt();
@@ -539,14 +540,31 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return end > 0 && DateTime.now().millisecondsSinceEpoch >= end;
   }
   bool _lockIsHistoryBooking(Map o) {
+    // Screenshot proof: nurse shows My Bookings (0), Active 0, yet both old cards are
+    // CASH CONFIRMED with Client OK + Cash+Rated all green. Those are HISTORY, not live.
+    // Normalise: status may be stored as 'client_confirmed_finished', 'Cash Confirmed',
+    // 'cash + rated', 'work_done_by_nurse' etc. Anything finished / cash / cancelled /
+    // rejected / rated is history - it must NEVER lock the nurse again.
     final s = (o['status'] ?? '').toString().toLowerCase().trim();
-    if (['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'rejected', 'refund_paid', 'cash_confirmed'].contains(s)) return true;
+    if (s.contains('cash') || s.contains('completed') || s.contains('cancel') ||
+        s.contains('reject') || s.contains('refund') || s.contains('rated') ||
+        s.contains('client_confirmed') || s.contains('confirmed_finished') ||
+        s.contains('finished') || s.contains('work_done') || s.contains('done')) return true;
     return false;
   }
   bool _lockLocksNurse(Map o) {
+    // 1. Finished work = FREE. Work Done and Client OK mean the nurse has
+    //    already finished - she is free to take the next booking. Only cash
+    //    collection / rating is left, and that does not need her body.
     if (_lockIsHistoryBooking(o)) return false;
+    // 2. Period already ended = FREE, even if an old test booking was left
+    //    stuck on accepted / in_progress and never closed. A booking from
+    //    yesterday for 1 day cannot lock her today.
+    if (_lockPeriodDone(o)) return false;
+    // 3. Only a booking whose work has NOT started/finished AND whose period
+    //    has NOT ended locks her: accepted / on_the_way / arrived / in_progress.
     final s = (o['status'] ?? '').toString().toLowerCase().trim();
-    if (!['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return false;
+    if (!['accepted', 'on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return false;
     return true;
   }
   // Fresh check right before Paystack: nurse doc flag + live bookings. Returns true if FREE.
