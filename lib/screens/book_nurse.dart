@@ -32,6 +32,18 @@ const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab74
 /// again just before Paystack, so two clients cannot grab the same nurse.
 /// - Timer 08:00-17:00 inside booking ID. Nurse CANNOT confirm 80% before timer finish.
 /// - After timer: Nurse Confirm 80% Cash Received -> status completed -> Rating opens.
+/// FIX 13/12 - ARKESEL: pending SMS went to CLIENT instead of NURSE.
+/// WHY (proven from your screenshot + this file): _saveBooking saved
+/// 'nursePhone': selectedNursePhone, but selectedNursePhone is EMPTY in
+/// 3 real paths - preselected from prefs only, extension fallback, empty
+/// nurse list. Server then had no nurse number, fell back to clientPhone,
+/// and YOU got the nurse's "Open app to accept" SMS. FIX: _saveBooking now
+/// RE-FETCHES the nurse phone from nurses/ + nurse_registrations/ right
+/// before saving, writes it as smsToNursePhone + smsTo:'nurse', and REFUSES
+/// to save if nursePhone is empty OR equals clientPhone. Server must NEVER
+/// fall back to clientPhone (see index_arkesel_fix.js).
+/// NOTE: "Sender can't accept replies" in your screenshot is NORMAL -
+/// Arkesel sender ID Lovecare is one-way, it is not a bug.
 /// FIX 13/12 (3 PROBLEMS, ALL IN THIS FILE):
 ///  1) TIMER GATE: _workFinished used to be `_workLeft==0`, and _workLeft starts at 0,
 ///     so buttons looked finished BEFORE work started. Now _workFinished needs
@@ -1083,8 +1095,56 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     }
   }
 
+  // ===== ARKESEL FIX - re-fetch nurse phone, never trust stale selectedNursePhone =====
+  Future<String> _fetchNursePhoneForSms(String nurseId) async {
+    if (nurseId.isEmpty) return '';
+    // 1. The variable we already have (works when nurse was picked from the list)
+    var phone = selectedNursePhone.trim();
+    if (phone.isNotEmpty) return phone;
+    // 2. Re-fetch - nurses/<id> is where registration saved it
+    for (final path in ['nurses/$nurseId', 'nurse_registrations/$nurseId', 'users/$nurseId', 'nurseProfiles/$nurseId']) {
+      try {
+        final snap = await FirebaseDatabase.instance.ref(path).get();
+        if (snap.exists && snap.value is Map) {
+          final m = Map<String, dynamic>.from(snap.value as Map);
+          for (final k in ['phone', 'phoneNumber', 'mobile', 'mobileNumber', 'nursePhone', 'contactPhone']) {
+            final v = (m[k] ?? '').toString().trim();
+            if (v.isNotEmpty) { phone = v; break; }
+          }
+        }
+      } catch (_) {}
+      if (phone.isNotEmpty) break;
+    }
+    // 3. Firestore copy, same keys
+    if (phone.isEmpty) {
+      try {
+        final doc = await FirebaseFirestore.instance.collection('nurses').doc(nurseId).get();
+        final m = doc.data() ?? {};
+        for (final k in ['phone', 'phoneNumber', 'mobile', 'nursePhone']) {
+          final v = (m[k] ?? '').toString().trim();
+          if (v.isNotEmpty) { phone = v; break; }
+        }
+      } catch (_) {}
+    }
+    return phone;
+  }
+
   // ===== SAVE BOOKING - ONLY after 20% Paystack success =====
   Future<void> _saveBooking(String paystackRef, Map calc) async {
+    // ARKESEL FIX - resolve the NURSE number BEFORE the booking is born.
+    // If we save with an empty / wrong nursePhone, the server falls back to
+    // clientPhone and the client gets the nurse SMS (your screenshot).
+    final clientPhoneNow = _clientPhoneCtrl.text.trim();
+    final nursePhoneNow = await _fetchNursePhoneForSms(selectedNurseId ?? '');
+    if (nursePhoneNow.isEmpty) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Nurse phone not found - booking NOT saved. Ask CEO to check nurse registration, then try again.')));
+      return; // DO NOT save, DO NOT let server fall back to clientPhone
+    }
+    if (nursePhoneNow == clientPhoneNow) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Nurse phone equals client phone - booking NOT saved. This nurse number is wrong, ask CEO to fix it.')));
+      return; // Same number = the SMS would go to the client again. Stop.
+    }
+    selectedNursePhone = nursePhoneNow; // keep Call Nurse + UI in sync with the real number
     final bookingId = 'BK_${DateTime.now().millisecondsSinceEpoch}';
     final booking = {
       'bookingId': bookingId,
@@ -1112,7 +1172,13 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'sameLocation': sameLocation,
       'nurseId': selectedNurseId,
       'nurseName': selectedNurseName,
-      'nursePhone': selectedNursePhone,
+      'nursePhone': nursePhoneNow,
+      // ARKESEL FIX - explicit recipient. Server MUST read ONLY these 2 fields
+      // for the pending SMS and MUST NEVER use clientPhone for it.
+      'smsTo': 'nurse',
+      'smsToNursePhone': nursePhoneNow,
+      'smsRecipientUid': selectedNurseId,
+      'smsPendingTo': nursePhoneNow,
       'nurseWasOnline': true,
       'nurseOnlineAt': DateTime.now().millisecondsSinceEpoch,
       'amount': calc['total'],
@@ -1194,7 +1260,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     // and plays sound + shows the pending banner even if FCM is delayed.
     // Server index.js MUST send: notification{title,body} + android{channelId:
     // 'love_care_alerts_v2', sound:'default', priority:'high'} - data-only = silent.
-    try { await db.ref('nurseInbox/$selectedNurseId/$bookingId').set({'bookingId': bookingId, 'type': 'pending', 'title': 'New Booking - 20% Paid', 'body': '${_clientNameCtrl.text.trim()} paid 20% - open Love Care to Accept.', 'clientName': _clientNameCtrl.text.trim(), 'clientPhone': _clientPhoneCtrl.text.trim(), 'createdAt': DateTime.now().millisecondsSinceEpoch, 'needsSound': true, 'seen': false}); } catch (_) {}
+    try { await db.ref('nurseInbox/$selectedNurseId/$bookingId').set({'bookingId': bookingId, 'type': 'pending', 'title': 'New Booking - 20% Paid', 'body': '${_clientNameCtrl.text.trim()} paid 20% - open Love Care to Accept.', 'nursePhone': nursePhoneNow, 'smsTo': 'nurse', 'clientName': _clientNameCtrl.text.trim(), 'clientPhone': _clientPhoneCtrl.text.trim(), 'createdAt': DateTime.now().millisecondsSinceEpoch, 'needsSound': true, 'seen': false}); } catch (_) {}
     try { await db.ref('pendingAlerts/$bookingId').set({'bookingId': bookingId, 'toUid': selectedNurseId, 'to': 'nurse', 'status': 'pending', 'title': 'New Booking - 20% Paid', 'createdAt': DateTime.now().millisecondsSinceEpoch}); } catch (_) {}
     if (!mounted) return;
     // FIX 1 - DO NOT start timer on payment. Timer starts ONLY at Start Work green.
