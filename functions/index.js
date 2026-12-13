@@ -176,14 +176,29 @@ function endMsOf(b) {
   return endMs;
 }
 async function phoneFor(b, who) {
+  // FIX 2026-12-13 (Problem 1): NEVER trust a phone that could be the other side's.
+  // Old bug: if nurseId was missing/wrong, or nurses/<nurseId> had no phone,
+  // the lookup fell through to users/<uid> / Auth and could return the CLIENT's
+  // phone - so the "New booking, accept it" SMS went to the client, not the nurse.
+  // New rule: nurse phone ONLY from nurse fields or nurses/<nurseId>.
+  // Client phone ONLY from client fields or clients/<clientId>.
+  // If the nurseId == clientId (bad booking), or the nurse has no phone on file,
+  // return '' and DO NOT send - a wrong-person SMS is worse than no SMS.
+  const nurseId = b.nurseId || b.nurseUid || '';
+  const clientId = b.clientId || b.clientUid || b.userId || '';
+  if (who === 'nurse' && nurseId && clientId && String(nurseId) === String(clientId)) {
+    console.log('SMS BLOCKED: nurseId == clientId, booking', b.bookingId || '', '- would have SMSed the client as nurse');
+    return '';
+  }
   const keys = who === 'nurse'
     ? ['nursePhone', 'nursePhoneNumber', 'nurseMobile', 'nursePhoneE164']
     : ['clientPhone', 'clientPhoneNumber', 'clientMobile', 'clientPhoneE164', 'phone'];
   for (const k of keys) { const v = normPhone(b[k]); if (v) return v; }
-  const uid = who === 'nurse' ? (b.nurseId || b.nurseUid) : (b.clientId || b.clientUid || b.userId);
+  const uid = who === 'nurse' ? nurseId : clientId;
   if (!uid) return '';
   const db = admin.database();
-  const bases = who === 'nurse' ? ['nurses/' + uid, 'users/' + uid] : ['clients/' + uid, 'users/' + uid];
+  // Nurse: ONLY nurses/<uid>. Client: ONLY clients/<uid>. No users/<uid>, no Auth fallback.
+  const bases = who === 'nurse' ? ['nurses/' + uid] : ['clients/' + uid];
   for (const p of bases) {
     try {
       const snap = await db.ref(p).get();
@@ -194,10 +209,7 @@ async function phoneFor(b, who) {
       }
     } catch (_) {}
   }
-  try {
-    const u = await admin.auth().getUser(String(uid));
-    if (u.phoneNumber) return normPhone(u.phoneNumber);
-  } catch (_) {}
+  console.log('SMS skipped: no', who, 'phone on file for', uid, 'booking', b.bookingId || '');
   return '';
 }
 function smsOptedOut(b, who) {
@@ -830,8 +842,26 @@ exports.onStepAlert = onValueCreated(
   async (event) => {
     const q = event.data ? event.data.val() : null;
     if (!q) return null;
-    const toUid = q.toUid || '';
-    const toPhone = q.toPhone || '';
+    // FIX 2026-12-13 (Problem 1): NEVER trust q.toUid / q.toPhone.
+    // The app was writing the CLIENT's phone into pushQueue for every step,
+    // so Arkesel sent "Client confirmed work done", "Cash confirmed" etc
+    // to the client. Now the recipient is re-derived from bookings/<bookingId>
+    // + the stage routing table (same as onBookingChanged). A queued entry
+    // for the wrong person is corrected, not forwarded.
+    let toUid = q.toUid || '';
+    let toPhone = q.toPhone || '';
+    const _stageTo = { pending: 'nurse', accepted: 'client', arrived: 'client', in_progress: 'client', work_done_by_nurse: 'client', completed: 'nurse' };
+    const _wanted = _stageTo[q.status || ''] || '';
+    if (_wanted && bookingId) {
+      try {
+        const _bs = await admin.database().ref('bookings/' + bookingId).get();
+        if (_bs.exists()) {
+          const _b = { ..._bs.val(), bookingId };
+          toUid = _wanted === 'nurse' ? (_b.nurseId || _b.nurseUid || '') : (_b.clientId || _b.clientUid || _b.userId || '');
+          toPhone = await phoneFor(_b, _wanted); // '' if that side has no phone - SMS is then skipped, never sent to the other side
+        }
+      } catch (_) {}
+    }
     const bookingId = q.bookingId || '';
     const status = q.status || '';
     // Whitelist: only the 7 steps ring. pushQueue entries for on_the_way,
@@ -857,18 +887,20 @@ exports.onStepAlert = onValueCreated(
           topic: 'user_' + toUid,
           notification: { title: title, body: body },
           data: { type: 'booking', bookingId: String(bookingId), status: String(status), url: '/love-care-global/#/client-dashboard' },
-          android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
-          apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
+          android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell', tag: String(bookingId) } },
+          apns: { payload: { aps: { sound: 'love_care_bell.wav', 'content-available': 1 } } },
           webpush: { notification: { title: title, body: body, icon: '/icons/Icon-192.png' } },
         });
       } catch (e) { console.log('StepAlert FCM failed', e.message); }
     }
-    // SMS: reuse sendSmsWorldwide - it already picks Arkesel for +233
+    // SMS: reuse sendSmsWorldwide - it already picks Arkesel for +233.
+    // If phoneFor() returned '' (no phone for the right side), skip SMS entirely.
+    // Never fall back to q.toPhone here - that was the bug.
     // from the Secret Manager secrets, and Twilio for the rest of the world.
     // No defineString / defineSecret here, so deploy never asks for a value.
-    if (toPhone) {
-      try { await sendSmsWorldwide(toPhone, title + ' - ' + body + ' (Booking ' + bookingId + ')'); } catch (e) { console.log('StepAlert Arkesel failed', e.message); }
-    }
+    if (toPhone && _wanted) {
+      try { await sendSmsWorldwide(toPhone, ((body && body.startsWith(title)) ? body : (title + ' - ' + body)) + ' (Booking ' + bookingId + ')'); } catch (e) { console.log('StepAlert Arkesel failed', e.message); }
+    } else if (!toPhone) { console.log('StepAlert SMS skipped: no phone for', _wanted, 'booking', bookingId); }
     try { await event.data.ref.update({ status: 'sent', sentAt: Date.now() }); } catch (_) {}
     return null;
   }
