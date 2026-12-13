@@ -43,6 +43,7 @@ import 'screens/force_delete.dart';
 import 'screens/sound_settings.dart';
 import 'screens/dashboard_alerts.dart';
 import 'screens/apk_alerts.dart';
+import 'services/push_service.dart'; // WAKE-UP SOUND: creates love_care_alerts_v2 channel
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:firebase_database/firebase_database.dart';
 // ALL SCREENS
@@ -65,7 +66,8 @@ import 'screens/sos.dart';
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   // Closed-app sound is played by Android itself from the FCM message:
-  // index.js sends android { channelId: 'love_care_booking', sound: 'love_care_bell' }.
+  // index.js sends android { channelId: 'love_care_alerts_v2', sound: 'default', priority: 'high' }.
+  // PushService.init() in main() creates that channel (Importance.max + sound) - without it, no ring.
 }
 int _ceoNurseCount = -1;
 int _ceoClientCount = -1;
@@ -219,6 +221,10 @@ void main() async {
   } catch (e) {
     debugPrint('Firebase init failed (web/demo mode): $e');
   }
+  // WAKE-UP SOUND (Messenger style): create love_care_alerts_v2 channel NOW,
+  // ask notification permission, show foreground pushes with sound.
+  // Everything else below (CEO ring, FCM topics, ApkAlerts, LoveCareApp) is UNCHANGED.
+  await PushService.init();
   _setupCeoAutoRing();
   await _setupFCM();
   await ApkAlerts.init();
