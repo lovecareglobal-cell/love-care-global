@@ -32,6 +32,18 @@ const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab74
 /// again just before Paystack, so two clients cannot grab the same nurse.
 /// - Timer 08:00-17:00 inside booking ID. Nurse CANNOT confirm 80% before timer finish.
 /// - After timer: Nurse Confirm 80% Cash Received -> status completed -> Rating opens.
+/// FIX 15/12 - SMS OFF FOR EVERYTHING. Only 2 voice calls exist.
+ /// Rest must not push SMS: pending / accepted / arrived / start work /
+ /// work done / client OK / cash / rating / cancel = NO SMS. The app saves
+ /// smsDisabled:true + noSms:true + smsPendingSent:true so even an old
+ /// deployed server sees "SMS already handled" and does not send one.
+ /// Server file: index_arkesel_voice_only_no_sms.js (SMS_ENABLED=false).
+/// FIX 14/12 - ARKESEL VOICE CALLS, ONLY 2:
+///  1. New offer -> NURSE: "You have gotten a new offer, kindly accept or reject."
+///  2. Nurse arrived -> CLIENT: "Your nurse has arrived."
+///  The rest (accepted / start work / work done / cash / rating / cancel) get
+///  NO voice call - SMS / push only. Flags voicePendingSent / voiceArrivedSent
+///  below stop the same booking calling twice. Server file: index_arkesel_voice.js
 /// FIX 13/12 - ARKESEL: pending SMS went to CLIENT instead of NURSE.
 /// WHY (proven from your screenshot + this file): _saveBooking saved
 /// 'nursePhone': selectedNursePhone, but selectedNursePhone is EMPTY in
@@ -1178,6 +1190,11 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'smsTo': 'nurse',
       'smsToNursePhone': nursePhoneNow,
       'smsRecipientUid': selectedNurseId,
+      // ARKESEL VOICE - ONLY 2 calls. Flags stop double-calling on re-save.
+      // SMS OFF: rest must not push SMS. Server reads this flag and blocks SMS.
+      'smsDisabled': true, 'noSms': true, 'smsPendingSent': true, // true = "already handled, do not SMS"
+      'voicePendingSent': false,   // CALL 1: new offer -> nurse
+      'voiceArrivedSent': false,   // CALL 2: nurse arrived -> client
       'smsPendingTo': nursePhoneNow,
       'nurseWasOnline': true,
       'nurseOnlineAt': DateTime.now().millisecondsSinceEpoch,
