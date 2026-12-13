@@ -197,14 +197,20 @@ async function phoneFor(b, who) {
   const uid = who === 'nurse' ? nurseId : clientId;
   if (!uid) return '';
   const db = admin.database();
-  // Nurse: ONLY nurses/<uid>. Client: ONLY clients/<uid>. No users/<uid>, no Auth fallback.
-  const bases = who === 'nurse' ? ['nurses/' + uid] : ['clients/' + uid];
+  // Nurse: ONLY nurse-side nodes. Client: ONLY client-side nodes.
+  // No users/<uid>, no Auth fallback - that was the bug that SMSed the client.
+  // Registration phone is checked in every place registration can save it:
+  // nurses/<uid> (approved), nurse_registrations/<uid>, ceoRegistrationCenter/nurses/<uid>,
+  // pending_nurses/<uid>, nurseApplications/<uid> - all nurse-only, never client.
+  const bases = who === 'nurse'
+    ? ['nurses/' + uid, 'nurse_registrations/' + uid, 'ceoRegistrationCenter/nurses/' + uid, 'pending_nurses/' + uid, 'nurseApplications/' + uid, 'verified_nurses/' + uid]
+    : ['clients/' + uid, 'client_registrations/' + uid, 'ceoRegistrationCenter/clients/' + uid, 'pending_clients/' + uid, 'verified_clients/' + uid];
   for (const p of bases) {
     try {
       const snap = await db.ref(p).get();
       if (snap.exists()) {
         const v = snap.val() || {};
-        const ph = normPhone(v.phone || v.phoneNumber || v.phoneE164 || v.mobile);
+        const ph = normPhone(v.phone || v.phoneNumber || v.phoneE164 || v.mobile || v.mobileNumber || v.contact || v.telephone || v.whatsapp || v.whatsApp);
         if (ph) return ph;
       }
     } catch (_) {}
@@ -848,8 +854,16 @@ exports.onStepAlert = onValueCreated(
     // to the client. Now the recipient is re-derived from bookings/<bookingId>
     // + the stage routing table (same as onBookingChanged). A queued entry
     // for the wrong person is corrected, not forwarded.
-    let toUid = q.toUid || '';
-    let toPhone = q.toPhone || '';
+    // FIX 2026-12-13 v4 (nurse screenshot): q.toUid / q.toPhone are NEVER trusted.
+    // The nurse's phone writes the pushQueue entry for Accepted/Arrived/Start Work
+    // and puts HIS OWN phone in toPhone - old code forwarded it, so the nurse got
+    // the client's messages back. Now: recipient comes ONLY from bookings/<bookingId>.
+    // If the booking cannot be found, or the wanted side has no UID, ABORT the
+    // whole entry - send nothing to nobody. A skipped message is fixable in logs;
+    // a message to the wrong person is not.
+    let toUid = '';
+    let toPhone = '';
+    let _resolved = false;
     const _stageTo = { pending: 'nurse', accepted: 'client', arrived: 'client', in_progress: 'client', work_done_by_nurse: 'client', completed: 'nurse' };
     const _wanted = _stageTo[q.status || ''] || '';
     if (_wanted && bookingId) {
@@ -858,9 +872,17 @@ exports.onStepAlert = onValueCreated(
         if (_bs.exists()) {
           const _b = { ..._bs.val(), bookingId };
           toUid = _wanted === 'nurse' ? (_b.nurseId || _b.nurseUid || '') : (_b.clientId || _b.clientUid || _b.userId || '');
-          toPhone = await phoneFor(_b, _wanted); // '' if that side has no phone - SMS is then skipped, never sent to the other side
+          if (toUid) {
+            toPhone = await phoneFor(_b, _wanted); // '' if that side has no phone - SMS skipped, never sent to other side
+            _resolved = true;
+          }
         }
       } catch (_) {}
+    }
+    if (!_resolved) {
+      try { await event.data.ref.update({ status: 'skipped_no_booking_recipient', sentAt: Date.now(), wanted: _wanted || '', bookingId: bookingId || '' }); } catch (_) {}
+      console.log('StepAlert ABORTED: no booking recipient for', q.status, 'booking', bookingId, '- q.toUid/q.toPhone ignored on purpose');
+      return null;
     }
     const bookingId = q.bookingId || '';
     const status = q.status || '';
