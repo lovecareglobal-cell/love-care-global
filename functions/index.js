@@ -310,7 +310,11 @@ exports.onBookingChanged = onValueWritten(
     if (newStatus === 'arrived' && oldStatus !== 'arrived') {
       await sendSmsOnce(bookingId, after, 'smsArrivedSent', 'client', 'Love Care: ' + nurseName + ' has arrived. Booking ' + bookingId + '.');
     }
-    if (newStatus === oldStatus && !journeyChanged) return; // no step change, no push
+    // Rating landed with NO status change (status already cash_confirmed/completed):
+    // do NOT return here - the Cash+Rated branch below must still fire once.
+    const _ratingJustLanded = (before ? (before.rated !== true && Number(before.rating || 0) <= 0) : false) && (after.rated === true || Number(after.rating || 0) > 0);
+    const _cashAlready = after.cash_confirmed === true || after.cashConfirmed === true || after.cash80Confirmed === true || after.cashReceived === true || after.cashPaid === true || newStatus === 'completed';
+    if (newStatus === oldStatus && !journeyChanged && !(_ratingJustLanded && _cashAlready)) return; // no step change, no push
     // THE ONLY 7 SOUNDS. Nothing else rings. Direction is by STEP, not by who tapped.
     // 1 pending (client) -> NURSE | 2 accepted (nurse) -> CLIENT | 3 arrived (nurse) -> CLIENT
     // 4 in_progress / Start Work (nurse) -> CLIENT, confirm starts timer
@@ -324,18 +328,33 @@ exports.onBookingChanged = onValueWritten(
     const nurseName2 = after.nurseName || after.nurseFullName || 'Your nurse';
     const step = STEP[newStatus] ?? 0;
     const isRated = after.rated === true || Number(after.rating || 0) > 0;
+    // NEW RULE 2026-12-13 - merged into existing file, nothing else changed:
+    //   TO NURSE : ONLY Pending green + Cash+Rated green (BOTH together)
+    //   TO CLIENT: ONLY Accepted + Arrived + Start Work + Work Done green
+    //   Client OK -> nobody. Cash Confirmed ALONE -> nobody (wait for rating).
+    //   Completed without rating -> nobody. Completed WITH rating, after cash
+    //   -> nurse, because that is the moment the Cash+Rated ball turns green.
     const PUSH7 = {
       pending: { to: 'nurse', title: 'New Job Offer / Booking', body: clientName + ' sent you a booking - Tap to view' },
       accepted: { to: 'client', title: 'Booking Accepted', body: 'A nurse accepted your booking - Tap to view' },
       arrived: { to: 'client', title: 'Nurse Arrived', body: 'Your nurse has arrived - Tap to view' },
       in_progress: { to: 'client', title: 'Nurse Says Work Started', body: 'Confirm work started - timer starts - Tap to view' },
       work_done_by_nurse: { to: 'client', title: 'Nurse Says Work Done', body: 'Confirm work is done - Tap to view' },
-      cash_confirmed: { to: 'nurse', title: 'Cash Paid', body: 'Client says cash paid - confirm you received it - Tap to view' },
-      completed: { to: 'nurse', title: 'Client Rated You', body: 'Client rated you - rating marked green - Tap to view' },
+      completed: { to: 'nurse', title: 'Cash Paid + Rated', body: 'Client paid your cash and rated you - Cash + Rated marked green - Tap to view' },
     };
+    const nurseIdCheck = () => !!(after.nurseId || after.nurseUid);
+    const cashDone = after.cash_confirmed === true || after.cashConfirmed === true || after.cash80Confirmed === true || after.cashReceived === true || after.cashPaid === true || Number(after.cash80Paid || 0) > 0 || String(after.status || '').toLowerCase() === 'completed';
+    const ratedNow = before ? (before.rated !== true && Number(before.rating || 0) <= 0) : false;
+    // Rating landed while status was already cash_confirmed/completed (no status change):
+    // that is still the Cash+Rated ball turning green -> nurse gets this ONE push.
+    if (newStatus === oldStatus && !journeyChanged && ratedNow && isRated && cashDone && (newStatus === 'cash_confirmed' || newStatus === 'completed')) {
+      if (!nurseIdCheck()) return;
+      await sendBookingPush('user_' + (after.nurseId || after.nurseUid), 'Cash Paid + Rated', 'Client paid your cash and rated you - Cash + Rated marked green - Tap to view', { bookingId, step: 5, to: 'nurse', status: 'completed', url: '/love-care-global/#/nurse-dashboard' });
+      return;
+    }
     const rule = PUSH7[newStatus];
-    if (!rule) return; // any other status: silent
-    if (newStatus === 'completed' && !isRated) return; // completed without rating = no step-7 sound
+    if (!rule) return; // any other status: silent. This now also silences cash_confirmed alone.
+    if (newStatus === 'completed' && (!isRated || !cashDone)) return; // completed without rating, or without cash = no nurse push yet
     if (rule.to === 'nurse') {
       if (!nurseId) return;
       await sendBookingPush('user_' + nurseId, rule.title, rule.body, { bookingId, step, to: 'nurse', status: newStatus, url: '/love-care-global/#/nurse-dashboard' });
@@ -818,8 +837,14 @@ exports.onStepAlert = onValueCreated(
     // Whitelist: only the 7 steps ring. pushQueue entries for on_the_way,
     // client_confirmed_finished, cancel, rejected etc are dropped silently.
     // (App side already filters too - this is the server backstop.)
-    if (!['pending','accepted','arrived','in_progress','work_done_by_nurse','cash_confirmed','completed'].includes(status)) {
+    // NEW RULE 2026-12-13: cash_confirmed REMOVED - Cash alone must NOT notify the nurse.
+    // Cash+Rated together is sent by onBookingChanged (completed + rated + cash).
+    if (!['pending','accepted','arrived','in_progress','work_done_by_nurse','completed'].includes(status)) {
       try { await event.data.ref.update({ status: 'skipped_not_a_sound_step', sentAt: Date.now() }); } catch (_) {}
+      return null;
+    }
+    if (status === 'completed' && q.rated === false) {
+      try { await event.data.ref.update({ status: 'skipped_not_rated_yet', sentAt: Date.now() }); } catch (_) {}
       return null;
     }
     const title = q.title || 'Love Care Global';
