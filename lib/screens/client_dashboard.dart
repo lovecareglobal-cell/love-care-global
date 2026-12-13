@@ -254,8 +254,15 @@ class _ClientDashboardScreenState extends State<ClientDashboardScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('dashboardSelectedNurseId', id);
     await prefs.setString('dashboardSelectedNurseName', name);
+    // NEW: pass the WHOLE nearby pool (500km, already filtered by dashboard) so
+    // Book Nurse's "Choose Different Nurse" can randomly pick ANOTHER nurse
+    // from the same pool - without Book Nurse having to search by itself.
+    final poolIds = nearbyNurses.map((e) => (e['uid'] ?? e['id'] ?? '').toString()).where((e) => e.isNotEmpty).toList();
+    final poolNames = nearbyNurses.map((e) => (e['name'] ?? e['fullName'] ?? '').toString()).toList();
+    await prefs.setStringList('dashboardNursePoolIds', poolIds);
+    await prefs.setStringList('dashboardNursePoolNames', poolNames);
     if (!mounted) return;
-    Navigator.pushNamed(context, '/book-nurse', arguments: {'preselectedNurseId': id, 'preselectedNurseName': name});
+    Navigator.pushNamed(context, '/book-nurse', arguments: {'preselectedNurseId': id, 'preselectedNurseName': name, 'preselectedPoolIds': poolIds, 'preselectedPoolNames': poolNames});
   }
 
   void _openBookNurseWithAutoPicked() {
