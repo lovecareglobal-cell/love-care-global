@@ -1,9 +1,9 @@
-// APK NOTE: FCM must send android: { channelId: 'love_care_alerts', sound: 'love_care_bell' }
-// love_care_alerts is the channel PushService creates on the phone. love_care_bell is the sound file in res/raw.
+// APK NOTE: FCM must send android: { channelId: 'love_care_alerts_v2', sound: 'default' }
+// love_care_alerts_v2 is the channel PushService creates on the phone. default is the sound file in res/raw.
 // The functions below already send notification.title/body - Android will use
-// AndroidManifest default sound (love_care_bell.mp3 in res/raw) for those.
+// AndroidManifest default sound (default.mp3 in res/raw) for those.
 // If you want per-message channel, add in each send():
-//   android: { channelId: 'love_care_alerts', sound: 'love_care_bell', priority: 'high' }
+//   android: { channelId: 'love_care_alerts_v2', sound: 'default', priority: 'high' }
 // Website / PWA ignores android.channelId - it uses webpush instead. Both can live together.
 
 // functions/index.js - Firebase Cloud Function
@@ -66,7 +66,7 @@ async function sendToCeo(title, body, type) {
     topic: 'ceo',
     notification: { title, body },
     data: { type: type, url: '/love-care-global/#/ceo-dashboard' },
-    android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
+    android: { priority: 'high', notification: { channelId: 'love_care_alerts_v2', sound: 'default', defaultSound: true, visibility: 'public', priority: 'high' } },
     webpush: {
       notification: { title, body, icon: '/icons/Icon-192.png' },
       fcmOptions: { link: '/love-care-global/#/ceo-dashboard' },
@@ -109,7 +109,7 @@ exports.onNewClient = onValueCreated(
 //       await FirebaseMessaging.instance.subscribeToTopic('user_' + uid);
 //     PushService.init(uid) in nurse_dashboard / my_bookings now also does this.
 //  2. Old sends had no android.channelId / sound, so even a delivered push was silent.
-//     Now every booking push carries android { priority high, channelId love_care_alerts, sound love_care_bell }
+//     Now every booking push carries android { priority high, channelId love_care_alerts_v2, sound default }
 //     + data { step, bookingId, to, status } so the phone plays the right Love Care sound.
 //  3. Old code fired BOTH onNewBookingForNurse AND onBookingStatusForClient on create,
 //     so the CLIENT got pushed for their own booking. Now one handler, direction by lastChangedBy:
@@ -176,46 +176,28 @@ function endMsOf(b) {
   return endMs;
 }
 async function phoneFor(b, who) {
-  // FIX 2026-12-13 (Problem 1): NEVER trust a phone that could be the other side's.
-  // Old bug: if nurseId was missing/wrong, or nurses/<nurseId> had no phone,
-  // the lookup fell through to users/<uid> / Auth and could return the CLIENT's
-  // phone - so the "New booking, accept it" SMS went to the client, not the nurse.
-  // New rule: nurse phone ONLY from nurse fields or nurses/<nurseId>.
-  // Client phone ONLY from client fields or clients/<clientId>.
-  // If the nurseId == clientId (bad booking), or the nurse has no phone on file,
-  // return '' and DO NOT send - a wrong-person SMS is worse than no SMS.
-  const nurseId = b.nurseId || b.nurseUid || '';
-  const clientId = b.clientId || b.clientUid || b.userId || '';
-  if (who === 'nurse' && nurseId && clientId && String(nurseId) === String(clientId)) {
-    console.log('SMS BLOCKED: nurseId == clientId, booking', b.bookingId || '', '- would have SMSed the client as nurse');
-    return '';
-  }
   const keys = who === 'nurse'
     ? ['nursePhone', 'nursePhoneNumber', 'nurseMobile', 'nursePhoneE164']
     : ['clientPhone', 'clientPhoneNumber', 'clientMobile', 'clientPhoneE164', 'phone'];
   for (const k of keys) { const v = normPhone(b[k]); if (v) return v; }
-  const uid = who === 'nurse' ? nurseId : clientId;
+  const uid = who === 'nurse' ? (b.nurseId || b.nurseUid) : (b.clientId || b.clientUid || b.userId);
   if (!uid) return '';
   const db = admin.database();
-  // Nurse: ONLY nurse-side nodes. Client: ONLY client-side nodes.
-  // No users/<uid>, no Auth fallback - that was the bug that SMSed the client.
-  // Registration phone is checked in every place registration can save it:
-  // nurses/<uid> (approved), nurse_registrations/<uid>, ceoRegistrationCenter/nurses/<uid>,
-  // pending_nurses/<uid>, nurseApplications/<uid> - all nurse-only, never client.
-  const bases = who === 'nurse'
-    ? ['nurses/' + uid, 'nurse_registrations/' + uid, 'ceoRegistrationCenter/nurses/' + uid, 'pending_nurses/' + uid, 'nurseApplications/' + uid, 'verified_nurses/' + uid]
-    : ['clients/' + uid, 'client_registrations/' + uid, 'ceoRegistrationCenter/clients/' + uid, 'pending_clients/' + uid, 'verified_clients/' + uid];
+  const bases = who === 'nurse' ? ['nurses/' + uid, 'users/' + uid] : ['clients/' + uid, 'users/' + uid];
   for (const p of bases) {
     try {
       const snap = await db.ref(p).get();
       if (snap.exists()) {
         const v = snap.val() || {};
-        const ph = normPhone(v.phone || v.phoneNumber || v.phoneE164 || v.mobile || v.mobileNumber || v.contact || v.telephone || v.whatsapp || v.whatsApp);
+        const ph = normPhone(v.phone || v.phoneNumber || v.phoneE164 || v.mobile);
         if (ph) return ph;
       }
     } catch (_) {}
   }
-  console.log('SMS skipped: no', who, 'phone on file for', uid, 'booking', b.bookingId || '');
+  try {
+    const u = await admin.auth().getUser(String(uid));
+    if (u.phoneNumber) return normPhone(u.phoneNumber);
+  } catch (_) {}
   return '';
 }
 function smsOptedOut(b, who) {
@@ -285,11 +267,11 @@ async function sendBookingPush(topic, title, body, data) {
   // CLOSED-APP FIX: topic alone fails when the other phone has not re-opened
   // the app since install / token refresh (topic subscription is lost).
   // So send to BOTH: the saved device token (works even when app is closed /
-  // killed, Android plays love_care_bell from the channel) AND the topic.
+  // killed, Android plays default from the channel) AND the topic.
   const msg = {
     notification: { title, body },
     data: { type: 'booking', bookingId: String(data.bookingId || ''), step: String(data.step || 0), to: data.to || '', status: data.status || '', url: data.url || '/love-care-global/#/nurse-dashboard' },
-    android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
+    android: { priority: 'high', notification: { channelId: 'love_care_alerts_v2', sound: 'default', defaultSound: true, visibility: 'public', priority: 'high' } },
     apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
     webpush: { notification: { title, body, icon: '/icons/Icon-192.png' }, fcmOptions: { link: data.url || '/love-care-global/#/nurse-dashboard' } },
   };
@@ -328,11 +310,7 @@ exports.onBookingChanged = onValueWritten(
     if (newStatus === 'arrived' && oldStatus !== 'arrived') {
       await sendSmsOnce(bookingId, after, 'smsArrivedSent', 'client', 'Love Care: ' + nurseName + ' has arrived. Booking ' + bookingId + '.');
     }
-    // Rating landed with NO status change (status already cash_confirmed/completed):
-    // do NOT return here - the Cash+Rated branch below must still fire once.
-    const _ratingJustLanded = (before ? (before.rated !== true && Number(before.rating || 0) <= 0) : false) && (after.rated === true || Number(after.rating || 0) > 0);
-    const _cashAlready = after.cash_confirmed === true || after.cashConfirmed === true || after.cash80Confirmed === true || after.cashReceived === true || after.cashPaid === true || newStatus === 'completed';
-    if (newStatus === oldStatus && !journeyChanged && !(_ratingJustLanded && _cashAlready)) return; // no step change, no push
+    if (newStatus === oldStatus && !journeyChanged) return; // no step change, no push
     // THE ONLY 7 SOUNDS. Nothing else rings. Direction is by STEP, not by who tapped.
     // 1 pending (client) -> NURSE | 2 accepted (nurse) -> CLIENT | 3 arrived (nurse) -> CLIENT
     // 4 in_progress / Start Work (nurse) -> CLIENT, confirm starts timer
@@ -346,33 +324,18 @@ exports.onBookingChanged = onValueWritten(
     const nurseName2 = after.nurseName || after.nurseFullName || 'Your nurse';
     const step = STEP[newStatus] ?? 0;
     const isRated = after.rated === true || Number(after.rating || 0) > 0;
-    // NEW RULE 2026-12-13 - merged into existing file, nothing else changed:
-    //   TO NURSE : ONLY Pending green + Cash+Rated green (BOTH together)
-    //   TO CLIENT: ONLY Accepted + Arrived + Start Work + Work Done green
-    //   Client OK -> nobody. Cash Confirmed ALONE -> nobody (wait for rating).
-    //   Completed without rating -> nobody. Completed WITH rating, after cash
-    //   -> nurse, because that is the moment the Cash+Rated ball turns green.
     const PUSH7 = {
       pending: { to: 'nurse', title: 'New Job Offer / Booking', body: clientName + ' sent you a booking - Tap to view' },
       accepted: { to: 'client', title: 'Booking Accepted', body: 'A nurse accepted your booking - Tap to view' },
       arrived: { to: 'client', title: 'Nurse Arrived', body: 'Your nurse has arrived - Tap to view' },
       in_progress: { to: 'client', title: 'Nurse Says Work Started', body: 'Confirm work started - timer starts - Tap to view' },
       work_done_by_nurse: { to: 'client', title: 'Nurse Says Work Done', body: 'Confirm work is done - Tap to view' },
-      completed: { to: 'nurse', title: 'Cash Paid + Rated', body: 'Client paid your cash and rated you - Cash + Rated marked green - Tap to view' },
+      cash_confirmed: { to: 'nurse', title: 'Cash Paid', body: 'Client says cash paid - confirm you received it - Tap to view' },
+      completed: { to: 'nurse', title: 'Client Rated You', body: 'Client rated you - rating marked green - Tap to view' },
     };
-    const nurseIdCheck = () => !!(after.nurseId || after.nurseUid);
-    const cashDone = after.cash_confirmed === true || after.cashConfirmed === true || after.cash80Confirmed === true || after.cashReceived === true || after.cashPaid === true || Number(after.cash80Paid || 0) > 0 || String(after.status || '').toLowerCase() === 'completed';
-    const ratedNow = before ? (before.rated !== true && Number(before.rating || 0) <= 0) : false;
-    // Rating landed while status was already cash_confirmed/completed (no status change):
-    // that is still the Cash+Rated ball turning green -> nurse gets this ONE push.
-    if (newStatus === oldStatus && !journeyChanged && ratedNow && isRated && cashDone && (newStatus === 'cash_confirmed' || newStatus === 'completed')) {
-      if (!nurseIdCheck()) return;
-      await sendBookingPush('user_' + (after.nurseId || after.nurseUid), 'Cash Paid + Rated', 'Client paid your cash and rated you - Cash + Rated marked green - Tap to view', { bookingId, step: 5, to: 'nurse', status: 'completed', url: '/love-care-global/#/nurse-dashboard' });
-      return;
-    }
     const rule = PUSH7[newStatus];
-    if (!rule) return; // any other status: silent. This now also silences cash_confirmed alone.
-    if (newStatus === 'completed' && (!isRated || !cashDone)) return; // completed without rating, or without cash = no nurse push yet
+    if (!rule) return; // any other status: silent
+    if (newStatus === 'completed' && !isRated) return; // completed without rating = no step-7 sound
     if (rule.to === 'nurse') {
       if (!nurseId) return;
       await sendBookingPush('user_' + nurseId, rule.title, rule.body, { bookingId, step, to: 'nurse', status: newStatus, url: '/love-care-global/#/nurse-dashboard' });
@@ -440,7 +403,7 @@ exports.onNewChatMessage = onValueCreated(
         topic: 'user_' + toId,
         notification: { title, body },
         data: { type: 'message', url: '/love-care-global/#/chat-room' },
-        android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell' } },
+        android: { priority: 'high', notification: { channelId: 'love_care_alerts_v2', sound: 'default', defaultSound: true, visibility: 'public', priority: 'high' } },
         webpush: { notification: { title, body, icon: '/icons/Icon-192.png' } },
       });
     } catch (e) { console.error('Chat push failed:', e); }
@@ -839,8 +802,8 @@ exports.verifySmsOtp = onCall({ region: 'us-central1', secrets: ALL_SMS_SECRETS 
 // This version defines NOTHING new. It reuses what is already in this file:
 //   onValueCreated (imported at top), ALL_SMS_SECRETS (Secret Manager),
 //   getSmsSecrets() / sendSmsWorldwide() (Arkesel for +233, Twilio otherwise),
-//   sendBookingPush() style: topic user_<uid>, channel love_care_alerts,
-//   sound love_care_bell - the channel the app actually creates.
+//   sendBookingPush() style: topic user_<uid>, channel love_care_alerts_v2,
+//   sound default - the channel the app actually creates.
 // So: no .env file needed, no GitHub Secret -> .env step needed in Actions.
 // The secrets only need to exist in Secret Manager (where your OTP ones are).
 exports.onStepAlert = onValueCreated(
@@ -848,55 +811,15 @@ exports.onStepAlert = onValueCreated(
   async (event) => {
     const q = event.data ? event.data.val() : null;
     if (!q) return null;
-    // FIX 2026-12-13 (Problem 1): NEVER trust q.toUid / q.toPhone.
-    // The app was writing the CLIENT's phone into pushQueue for every step,
-    // so Arkesel sent "Client confirmed work done", "Cash confirmed" etc
-    // to the client. Now the recipient is re-derived from bookings/<bookingId>
-    // + the stage routing table (same as onBookingChanged). A queued entry
-    // for the wrong person is corrected, not forwarded.
-    // FIX 2026-12-13 v4 (nurse screenshot): q.toUid / q.toPhone are NEVER trusted.
-    // The nurse's phone writes the pushQueue entry for Accepted/Arrived/Start Work
-    // and puts HIS OWN phone in toPhone - old code forwarded it, so the nurse got
-    // the client's messages back. Now: recipient comes ONLY from bookings/<bookingId>.
-    // If the booking cannot be found, or the wanted side has no UID, ABORT the
-    // whole entry - send nothing to nobody. A skipped message is fixable in logs;
-    // a message to the wrong person is not.
-    let toUid = '';
-    let toPhone = '';
-    let _resolved = false;
-    const _stageTo = { pending: 'nurse', accepted: 'client', arrived: 'client', in_progress: 'client', work_done_by_nurse: 'client', completed: 'nurse' };
-    const _wanted = _stageTo[q.status || ''] || '';
-    if (_wanted && bookingId) {
-      try {
-        const _bs = await admin.database().ref('bookings/' + bookingId).get();
-        if (_bs.exists()) {
-          const _b = { ..._bs.val(), bookingId };
-          toUid = _wanted === 'nurse' ? (_b.nurseId || _b.nurseUid || '') : (_b.clientId || _b.clientUid || _b.userId || '');
-          if (toUid) {
-            toPhone = await phoneFor(_b, _wanted); // '' if that side has no phone - SMS skipped, never sent to other side
-            _resolved = true;
-          }
-        }
-      } catch (_) {}
-    }
-    if (!_resolved) {
-      try { await event.data.ref.update({ status: 'skipped_no_booking_recipient', sentAt: Date.now(), wanted: _wanted || '', bookingId: bookingId || '' }); } catch (_) {}
-      console.log('StepAlert ABORTED: no booking recipient for', q.status, 'booking', bookingId, '- q.toUid/q.toPhone ignored on purpose');
-      return null;
-    }
+    const toUid = q.toUid || '';
+    const toPhone = q.toPhone || '';
     const bookingId = q.bookingId || '';
     const status = q.status || '';
     // Whitelist: only the 7 steps ring. pushQueue entries for on_the_way,
     // client_confirmed_finished, cancel, rejected etc are dropped silently.
     // (App side already filters too - this is the server backstop.)
-    // NEW RULE 2026-12-13: cash_confirmed REMOVED - Cash alone must NOT notify the nurse.
-    // Cash+Rated together is sent by onBookingChanged (completed + rated + cash).
-    if (!['pending','accepted','arrived','in_progress','work_done_by_nurse','completed'].includes(status)) {
+    if (!['pending','accepted','arrived','in_progress','work_done_by_nurse','cash_confirmed','completed'].includes(status)) {
       try { await event.data.ref.update({ status: 'skipped_not_a_sound_step', sentAt: Date.now() }); } catch (_) {}
-      return null;
-    }
-    if (status === 'completed' && q.rated === false) {
-      try { await event.data.ref.update({ status: 'skipped_not_rated_yet', sentAt: Date.now() }); } catch (_) {}
       return null;
     }
     const title = q.title || 'Love Care Global';
@@ -909,20 +832,18 @@ exports.onStepAlert = onValueCreated(
           topic: 'user_' + toUid,
           notification: { title: title, body: body },
           data: { type: 'booking', bookingId: String(bookingId), status: String(status), url: '/love-care-global/#/client-dashboard' },
-          android: { priority: 'high', notification: { channelId: 'love_care_alerts', sound: 'love_care_bell', tag: String(bookingId) } },
-          apns: { payload: { aps: { sound: 'love_care_bell.wav', 'content-available': 1 } } },
+          android: { priority: 'high', notification: { channelId: 'love_care_alerts_v2', sound: 'default', defaultSound: true, visibility: 'public', priority: 'high' } },
+          apns: { payload: { aps: { sound: 'default', 'content-available': 1 } } },
           webpush: { notification: { title: title, body: body, icon: '/icons/Icon-192.png' } },
         });
       } catch (e) { console.log('StepAlert FCM failed', e.message); }
     }
-    // SMS: reuse sendSmsWorldwide - it already picks Arkesel for +233.
-    // If phoneFor() returned '' (no phone for the right side), skip SMS entirely.
-    // Never fall back to q.toPhone here - that was the bug.
+    // SMS: reuse sendSmsWorldwide - it already picks Arkesel for +233
     // from the Secret Manager secrets, and Twilio for the rest of the world.
     // No defineString / defineSecret here, so deploy never asks for a value.
-    if (toPhone && _wanted) {
-      try { await sendSmsWorldwide(toPhone, ((body && body.startsWith(title)) ? body : (title + ' - ' + body)) + ' (Booking ' + bookingId + ')'); } catch (e) { console.log('StepAlert Arkesel failed', e.message); }
-    } else if (!toPhone) { console.log('StepAlert SMS skipped: no phone for', _wanted, 'booking', bookingId); }
+    if (toPhone) {
+      try { await sendSmsWorldwide(toPhone, title + ' - ' + body + ' (Booking ' + bookingId + ')'); } catch (e) { console.log('StepAlert Arkesel failed', e.message); }
+    }
     try { await event.data.ref.update({ status: 'sent', sentAt: Date.now() }); } catch (_) {}
     return null;
   }
