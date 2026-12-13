@@ -1413,8 +1413,10 @@ class _AutoNurseProfileSheetState extends State<_AutoNurseProfileSheet> {
         if (widget.photo.isNotEmpty) ClipRRect(borderRadius: BorderRadius.circular(14), child: Image.network(widget.photo, height: 220, width: double.infinity, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox())),
         const SizedBox(height: 12),
         if (_ctrl != null && _ctrl!.value.isInitialized) AspectRatio(aspectRatio: _ctrl!.value.aspectRatio, child: VideoPlayer(_ctrl!)),
+        // Collection if-else-if-else: ONE chain, comma ONLY after the final else branch.
+        // (A comma after the middle branch ends the chain - that stray comma was the build error.)
         if (_ctrl != null) Padding(padding: const EdgeInsets.only(top: 8), child: ElevatedButton.icon(onPressed: () { if (_ctrl!.value.isPlaying) { _ctrl!.pause(); } else { _ctrl!.play(); } setState(() {}); }, icon: Icon(_ctrl!.value.isPlaying ? Icons.pause : Icons.play_arrow), label: Text(_ctrl!.value.isPlaying ? 'Pause Video' : 'Play Video')))
-        else if (widget.video.isNotEmpty) ElevatedButton.icon(onPressed: () async { final uri = Uri.parse(widget.video); if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication); }, icon: const Icon(Icons.play_arrow), label: const Text('Open Video Outside App')),
+        else if (widget.video.isNotEmpty) ElevatedButton.icon(onPressed: () async { final uri = Uri.parse(widget.video); if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication); }, icon: const Icon(Icons.play_arrow), label: const Text('Open Video Outside App'))
         else const Padding(padding: EdgeInsets.only(top: 4), child: Text('No video uploaded for this nurse yet - photo above is from registration.', style: TextStyle(color: Colors.white70, fontSize: 12))),
         const SizedBox(height: 20),
         SizedBox(width: double.infinity, child: ElevatedButton(onPressed: widget.onSelect, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E), padding: const EdgeInsets.symmetric(vertical: 16)), child: Text('Continue With Nurse ${widget.name.trim().split(RegExp(r'\s+')).firstWhere((e) => e.isNotEmpty, orElse: () => 'Nurse')}', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)))),
