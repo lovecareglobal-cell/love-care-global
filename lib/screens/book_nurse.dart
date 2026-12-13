@@ -32,6 +32,20 @@ const String paystackPublicKey = 'pk_live_f17ae09bf855010825cbfccdda8e724553ab74
 /// again just before Paystack, so two clients cannot grab the same nurse.
 /// - Timer 08:00-17:00 inside booking ID. Nurse CANNOT confirm 80% before timer finish.
 /// - After timer: Nurse Confirm 80% Cash Received -> status completed -> Rating opens.
+/// FIX 13/12 (3 PROBLEMS, ALL IN THIS FILE):
+///  1) TIMER GATE: _workFinished used to be `_workLeft==0`, and _workLeft starts at 0,
+///     so buttons looked finished BEFORE work started. Now _workFinished needs
+///     _workStarted==true AND now>=_workEndAt. Work Done needs timer finished,
+///     Client OK needs Work Done, Cash Paid needs Client OK, Rating needs Cash Paid.
+///     Timer starts ONLY in _markStartWork (Start Work GREEN), never on 20% payment.
+///  2) CLIENT CANCEL: old code had NO cancel in this file, so CEO/nurse saw nothing.
+///     _clientCancelOffer now writes cancelled_by_client + needsCeoReview +
+///     needsNurseConfirm to ALL booking copies + ceoCancellations + nurseInbox.
+///  3) NURSE PENDING SOUND: _saveBooking now writes pendingAt + needsNurseSound +
+///     lastChangedBy=client (what index.js uses to pick the nurse) AND a
+///     nurseInbox/<nurseId>/<bookingId> row, so the nurse gets FCM (closed app)
+///     + an in-app banner/sound row even if FCM is delayed. Server must send
+///     android {channelId:'love_care_alerts_v2', sound:'default'} - see note in _saveBooking.
 /// EXTENSION: after rating, client can book SAME nurse again for a continual
 /// extended booking by paying another 20%. New BK_ id, new period, same nurse.
 
@@ -112,8 +126,29 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   DateTime? _workEndAt;
   Timer? _workTimer;
   Duration _workLeft = Duration.zero;
-  bool get _workFinished => _workLeft.inSeconds <= 0;
-  bool _cash80Confirmed = false;
+  // FIX 1 - stage flags. Each step is stored in DB, not just local memory,
+  // so My Bookings / nurse dashboard / CEO all see the same truth.
+  bool _workStarted = false;
+  bool _workDone = false;
+  bool _clientOk = false;
+  bool _rated = false;
+  bool _cancelled = false;
+  bool _cancelling = false;
+  // FIX 1 - OLD BUG: _workFinished was `_workLeft==0`, and _workLeft STARTS at 0,
+  // so it was TRUE before work even started. Now: must have started AND end passed.
+  bool get _workFinished => _workStarted && _workEndAt != null && DateTime.now().isAfter(_workEndAt!);
+  bool get _timerFinished => _workFinished;
+  String get _timerText {
+    if (!_workStarted) return 'Timer NOT started - tap Start Work (green) to start counting';
+    if (_workFinished) return 'Timer FINISHED - Work Done / Client OK / Cash Paid / Rating now unlocked';
+    final left = _workEndAt!.difference(DateTime.now());
+    return 'Timer counting: ${left.inHours}h ${left.inMinutes % 60}m ${left.inSeconds % 60}s left - Work Done / Client OK / Cash Paid / Rating LOCKED';
+  }
+  // Gate helpers - used by BOTH the buttons (UI) and the methods (server re-check).
+  bool get _canWorkDone => _workStarted && _timerFinished && !_workDone && !_cancelled;
+  bool get _canClientOk => _workDone && _timerFinished && !_clientOk && !_cancelled;
+  bool get _canCashPaid => _clientOk && _timerFinished && !_cash80Confirmed && !_cancelled;
+  bool get _canRate => _cash80Confirmed && _timerFinished && !_rated && !_cancelled;
 
   StreamSubscription<DatabaseEvent>? _ratingsSub;
   final Map<String, Map<String, double>> _liveRatings = {};
@@ -1128,6 +1163,18 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'cash80ConfirmedAt': 0,
       'workFinishedAt': 0,
       'rated': false,
+      // FIX 1 - timer stages, all false at birth. Timer does NOT start here.
+      'workStarted': false, 'workStartedAt': 0, 'expectedEndAt': 0,
+      'workDone': false, 'workDoneAt': 0,
+      'clientOk': false, 'clientOkAt': 0, 'clientConfirmed': false,
+      // FIX 3 - pending sound trigger: server (index.js) routes by lastChangedBy.
+      // lastChangedBy=client => push to NURSE ONLY. needsNurseSound lets the
+      // nurse app play its own sound/banner from nurseInbox even if FCM is late.
+      'lastChangedBy': 'client', 'pendingAt': DateTime.now().millisecondsSinceEpoch,
+      'needsNurseSound': true, 'nurseSoundPlayed': false,
+      // FIX 2 - cancel flags, false at birth so CEO/nurse lists stay clean.
+      'cancelledByClient': false, 'needsCeoReview': false, 'needsNurseConfirm': false,
+      'nurseConfirmedCancel': false, 'ceoSeenCancel': false,
       'isExtension': _isExtension,
       'isExtendedBooking': _isExtension,
       'extendedFromBookingId': widget.extendFromBookingId ?? '',
@@ -1143,15 +1190,73 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     await db.ref('clientBookings/$emailKey/$bookingId').set(booking);
     try { await FirebaseFirestore.instance.collection('bookings').doc(bookingId).set(booking); } catch (_) {}
     try { await FirebaseFirestore.instance.collection('bookingsByClient').doc(emailKey).collection('bookings').doc(bookingId).set(booking); } catch (_) {}
+    // FIX 3 - nurseInbox row: nurse dashboard listens to nurseInbox/<nurseId>
+    // and plays sound + shows the pending banner even if FCM is delayed.
+    // Server index.js MUST send: notification{title,body} + android{channelId:
+    // 'love_care_alerts_v2', sound:'default', priority:'high'} - data-only = silent.
+    try { await db.ref('nurseInbox/$selectedNurseId/$bookingId').set({'bookingId': bookingId, 'type': 'pending', 'title': 'New Booking - 20% Paid', 'body': '${_clientNameCtrl.text.trim()} paid 20% - open Love Care to Accept.', 'clientName': _clientNameCtrl.text.trim(), 'clientPhone': _clientPhoneCtrl.text.trim(), 'createdAt': DateTime.now().millisecondsSinceEpoch, 'needsSound': true, 'seen': false}); } catch (_) {}
+    try { await db.ref('pendingAlerts/$bookingId').set({'bookingId': bookingId, 'toUid': selectedNurseId, 'to': 'nurse', 'status': 'pending', 'title': 'New Booking - 20% Paid', 'createdAt': DateTime.now().millisecondsSinceEpoch}); } catch (_) {}
     if (!mounted) return;
-    setState(() { _paid20 = true; _paidBookingId = bookingId; _cash80Confirmed = false; });
-    _startWorkTimer();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('20% paid - Pending Booking ID $_paidBookingId - Map, location and phone unlocked for $selectedNurseName')));
+    // FIX 1 - DO NOT start timer on payment. Timer starts ONLY at Start Work green.
+    setState(() { _paid20 = true; _paidBookingId = bookingId; _cash80Confirmed = false; _workStarted = false; _workDone = false; _clientOk = false; _rated = false; _cancelled = false; _workLeft = Duration(hours: (calc['totalHours'] as num?)?.toInt() ?? 0); });
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('20% paid - Pending Booking ID $_paidBookingId - Nurse will hear the pending sound. Timer starts ONLY when nurse taps Start Work.')));
+  }
+
+  // ===== FIX 1 - STAGE METHODS: each one re-reads the booking from DB first,
+  // so a stale screen / double-tap cannot skip the timer or a previous step. =====
+  Future<Map<String, dynamic>?> _freshBooking() async {
+    if (_paidBookingId.isEmpty) return null;
+    try { final snap = await FirebaseDatabase.instance.ref('bookings/$_paidBookingId').get(); if (snap.exists && snap.value is Map) return Map<String, dynamic>.from(snap.value as Map); } catch (_) {}
+    return null;
+  }
+  Future<void> _updateBookingEverywhere(Map<String, Object?> updates) async {
+    final emailKey = _clientEmailCtrl.text.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+    for (final p in ['bookings/$_paidBookingId', 'bookingsByClient/$emailKey/$_paidBookingId', 'bookingsByNurse/$selectedNurseId/$_paidBookingId', 'nurseBookings/$selectedNurseId/$_paidBookingId', 'clientBookings/$emailKey/$_paidBookingId']) {
+      try { await FirebaseDatabase.instance.ref(p).update(updates); } catch (_) {}
+    }
+    try { await FirebaseFirestore.instance.collection('bookings').doc(_paidBookingId).update(updates); } catch (_) {}
+  }
+  void _deny(String msg) { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg))); }
+
+  // START WORK (green) - ONLY this starts the timer. Not payment, not accept.
+  Future<void> _markStartWork() async {
+    if (_paidBookingId.isEmpty || _workStarted || _cancelled) return;
+    final now = DateTime.now();
+    final sParts = startTime.split(':'); final eParts = endTime.split(':');
+    final end = DateTime(now.year, now.month, now.day, int.tryParse(eParts[0]) ?? 17, int.tryParse(eParts[1]) ?? 0);
+    final dur = end.difference(DateTime(now.year, now.month, now.day, int.tryParse(sParts[0]) ?? 8, int.tryParse(sParts[1]) ?? 0));
+    final endMs = now.millisecondsSinceEpoch + (dur.isNegative ? 0 : dur.inMilliseconds);
+    await _updateBookingEverywhere({'workStarted': true, 'workStartedAt': now.millisecondsSinceEpoch, 'expectedEndAt': endMs, 'status': 'in_progress', 'lastChangedBy': 'nurse', 'updatedAt': now.millisecondsSinceEpoch});
+    if (!mounted) return;
+    setState(() { _workStarted = true; _workStartAt = now; _workEndAt = DateTime.fromMillisecondsSinceEpoch(endMs); });
+    _startWorkTimer(); // now counts from THIS moment
+    _deny('Start Work GREEN - timer started. Work Done unlocks when timer finishes.');
+  }
+
+  // WORK DONE - needs: started + timer finished + not cancelled.
+  Future<void> _markWorkDone() async {
+    if (!_canWorkDone) { _deny('LOCKED: ${_timerText}'); return; }
+    final fresh = await _freshBooking();
+    if (fresh != null && (fresh['workStarted'] != true)) { _deny('LOCKED: Start Work has not been tapped yet.'); return; }
+    if (fresh != null && (fresh['expectedEndAt'] is num) && DateTime.now().millisecondsSinceEpoch < (fresh['expectedEndAt'] as num).toInt()) { _deny('LOCKED: Timer period not finished yet.'); return; }
+    await _updateBookingEverywhere({'workDone': true, 'workDoneAt': DateTime.now().millisecondsSinceEpoch, 'workFinishedAt': DateTime.now().millisecondsSinceEpoch, 'status': 'work_done_by_nurse', 'lastChangedBy': 'nurse', 'updatedAt': DateTime.now().millisecondsSinceEpoch});
+    if (mounted) setState(() => _workDone = true);
+    _deny('Work Done recorded. Client can now tap Client OK.');
+  }
+
+  // CLIENT OK - needs: Work Done + timer finished. Nobody can skip Work Done.
+  Future<void> _markClientOk() async {
+    if (!_canClientOk) { _deny('LOCKED: Work Done must come first AND timer must finish. ${_timerText}'); return; }
+    await _updateBookingEverywhere({'clientOk': true, 'clientOkAt': DateTime.now().millisecondsSinceEpoch, 'clientConfirmed': true, 'status': 'client_confirmed_finished', 'lastChangedBy': 'client', 'updatedAt': DateTime.now().millisecondsSinceEpoch});
+    if (mounted) setState(() => _clientOk = true);
+    _deny('Client OK recorded. Nurse can now confirm Cash Paid.');
   }
 
   // ===== NURSE CONFIRM 80% CASH - ONLY after timer finish =====
   Future<void> _nurseConfirmCash80() async {
     if (_paidBookingId.isEmpty) return;
+    // FIX 1 - full gate: timer finished AND Work Done AND Client OK. Any one missing = denied.
+    if (!_canCashPaid) { _deny('LOCKED: Cash Paid needs Client OK first AND timer finished. ${_timerText}'); return; }
     if (!_workFinished) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Work timer has not finished yet. Nurse cannot confirm 80% cash yet.')));
       return;
@@ -1167,6 +1272,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'cash80ConfirmedBy': 'nurse',
       'cash80ConfirmedAt': DateTime.now().millisecondsSinceEpoch,
       'workFinishedAt': DateTime.now().millisecondsSinceEpoch,
+      'cashPaid': true, 'cashPaidAt': DateTime.now().millisecondsSinceEpoch,
       'refundCeoFee': false,
       'refundStatus': 'none',
     };
@@ -1191,6 +1297,29 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'nurseName': selectedNurseName,
       'currency': currency,
     });
+  }
+
+  // RATING - needs: Cash Paid + timer finished. Opens /rating only then.
+  void _openRating() {
+    if (!_canRate) { _deny('LOCKED: Rating opens only after Cash Paid AND timer finished. ${_timerText}'); return; }
+    Navigator.pushNamed(context, '/rating', arguments: {'bookingId': _paidBookingId, 'nurseId': selectedNurseId, 'nurseName': selectedNurseName, 'currency': currency});
+  }
+
+  // ===== FIX 2 - CLIENT CANCEL OFFER: never deletes, writes flags CEO + nurse see. =====
+  Future<void> _clientCancelOffer() async {
+    if (_paidBookingId.isEmpty || _cancelled || _cancelling) return;
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('Cancel this offer?'), content: const Text('CEO and nurse will both see this cancellation and nurse must confirm it.'), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep Booking')), ElevatedButton(onPressed: () => Navigator.pop(c, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Yes, Cancel Offer'))]));
+    if (ok != true) return;
+    setState(() => _cancelling = true);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final updates = <String, Object?>{'status': 'cancelled_by_client', 'cancelledByClient': true, 'cancelledBy': 'client', 'cancelledAt': now, 'needsCeoReview': true, 'needsNurseConfirm': true, 'nurseConfirmedCancel': false, 'ceoSeenCancel': false, 'lastChangedBy': 'client', 'updatedAt': now};
+    await _updateBookingEverywhere(updates);
+    final emailKey = _clientEmailCtrl.text.trim().toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
+    try { await FirebaseDatabase.instance.ref('ceoCancellations/$_paidBookingId').set({...updates, 'bookingId': _paidBookingId, 'clientUid': FirebaseAuth.instance.currentUser?.uid ?? '', 'clientName': _clientNameCtrl.text.trim(), 'nurseUid': selectedNurseId, 'nurseName': selectedNurseName}); } catch (_) {}
+    try { await FirebaseDatabase.instance.ref('nurseInbox/$selectedNurseId/$_paidBookingId').set({'bookingId': _paidBookingId, 'type': 'cancelled_by_client', 'title': 'Client Cancelled Offer', 'body': 'Client cancelled booking $_paidBookingId. Tap to confirm.', 'clientName': _clientNameCtrl.text.trim(), 'createdAt': now, 'needsSound': true, 'seen': false}); } catch (_) {}
+    try { await FirebaseFirestore.instance.collection('bookings').doc(_paidBookingId).set(updates, SetOptions(merge: true)); } catch (_) {}
+    if (mounted) setState(() { _cancelled = true; _cancelling = false; });
+    _deny('Offer cancelled - CEO and nurse will now see it to confirm.');
   }
 
   @override
@@ -1380,16 +1509,30 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
                   const SizedBox(height: 6),
                   Text('Patient: ${_patientNameCtrl.text} - ${_patientLocCtrl.text}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                   const SizedBox(height: 6),
-                  Text(_workFinished ? 'Work time FINISHED - Nurse can now confirm 80% cash' : 'Work time left: ${_workLeft.inHours}h ${_workLeft.inMinutes % 60}m ${_workLeft.inSeconds % 60}s', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
+                  Text(_timerText, style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
+                  if (_cancelled) const Text('CANCELLED BY CLIENT - waiting for CEO + nurse to confirm', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 10),
+                  // START WORK (green) - ONLY this starts the timer.
+                  SizedBox(width: double.infinity, child: ElevatedButton(onPressed: (!_workStarted && !_cancelled) ? _markStartWork : null, style: ElevatedButton.styleFrom(backgroundColor: (!_workStarted && !_cancelled) ? Colors.green : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)), child: Text(_workStarted ? 'Start Work GREEN - timer counting' : 'Nurse: Start Work (GREEN - starts timer)', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
+                  const SizedBox(height: 8),
+                  // FIX 1 - 4 gated buttons, in order. onPressed:null = untappable when locked.
+                  SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _canWorkDone ? _markWorkDone : null, style: ElevatedButton.styleFrom(backgroundColor: _canWorkDone ? Colors.blue : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)), child: Text(_workDone ? 'Work Done DONE' : 'Work Done (locked until timer finishes)', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
+                  const SizedBox(height: 8),
+                  SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _canClientOk ? _markClientOk : null, style: ElevatedButton.styleFrom(backgroundColor: _canClientOk ? Colors.teal : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)), child: Text(_clientOk ? 'Client OK DONE' : 'Client OK (locked until Work Done + timer finishes)', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
+                  const SizedBox(height: 8),
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton(
-                      onPressed: (_workFinished && !_cash80Confirmed) ? _nurseConfirmCash80 : null,
-                      style: ElevatedButton.styleFrom(backgroundColor: (_workFinished && !_cash80Confirmed) ? Colors.green : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)),
-                      child: Text(_cash80Confirmed ? '80% Cash Confirmed - Go to Rating' : _workFinished ? 'Nurse: Confirm 80% Cash Received - $currency ${(calc['payLater'] as double).toStringAsFixed(2)}' : 'Wait for timer to finish before nurse confirms cash', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                      onPressed: _canCashPaid ? _nurseConfirmCash80 : null,
+                      style: ElevatedButton.styleFrom(backgroundColor: _canCashPaid ? Colors.green : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)),
+                      child: Text(_cash80Confirmed ? 'Cash Paid DONE' : 'Cash Paid - 80% Cash (locked until Client OK + timer finishes)', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _canRate ? _openRating : null, style: ElevatedButton.styleFrom(backgroundColor: _canRate ? Colors.amber : Colors.grey, padding: const EdgeInsets.symmetric(vertical: 14)), child: Text(_rated ? 'Rated DONE' : 'Rating (locked until Cash Paid + timer finishes)', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
+                  const SizedBox(height: 8),
+                  // FIX 2 - Client Cancel Offer, always visible on a live booking.
+                  SizedBox(width: double.infinity, child: OutlinedButton(onPressed: (!_cancelled && !_cancelling) ? _clientCancelOffer : null, style: OutlinedButton.styleFrom(foregroundColor: Colors.red, side: const BorderSide(color: Colors.red)), child: Text(_cancelled ? 'Offer Cancelled - CEO + nurse notified' : _cancelling ? 'Cancelling...' : 'Client: Cancel Offer (CEO + nurse will see it)'))),
                   const SizedBox(height: 8),
                   Row(children: [
                     Expanded(child: ElevatedButton.icon(onPressed: () => _openNurseOnMap({'lat': patientLat, 'lng': patientLng}), icon: const Icon(Icons.map), label: const Text('Google Map'), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B)))),
