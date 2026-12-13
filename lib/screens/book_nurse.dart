@@ -50,6 +50,11 @@ class BookNurseScreen extends StatefulWidget {
 class _BookNurseScreenState extends State<BookNurseScreen> {
   final _clientNameCtrl = TextEditingController();
   String _clientPhotoUrl = ''; // client's own photo - shown on top of Book a Nurse
+  // CLIENT LOCATION CHOICE: 'gps' = Lively current GPS, 'registration' = location saved at registration.
+  String _clientLocationMode = 'gps';
+  String _regLocText = '';
+  double? _regLat;
+  double? _regLng;
   final _clientPhoneCtrl = TextEditingController();
   final _clientEmailCtrl = TextEditingController();
   final _clientLocCtrl = TextEditingController();
@@ -352,8 +357,46 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           }
         } catch (_) {}
       }
-      _clientPhoneCtrl.text = prefs.getString('clientPhone') ?? user?.phoneNumber ?? '';
-      _clientEmailCtrl.text = prefs.getString('clientEmail') ?? user?.email ?? '';
+      // PHONE FROM REGISTRATION: prefs may hold '' (empty string is NOT null, so ?? never
+      // fell through) and Auth phoneNumber may be empty too. Registration record is truth.
+      // Same for location: registration location is kept separately so the client can
+      // CHOOSE it vs Live GPS, instead of one overwriting the other.
+      String regPhone = '', regName = '', regEmail = '', regLoc = '';
+      double? regLat, regLng;
+      if (user != null) {
+        try {
+          final snap = await FirebaseDatabase.instance.ref('clients/${user.uid}').get();
+          if (snap.exists && snap.value is Map) {
+            final m = _asMap(snap.value);
+            String pick(List<String> keys) { for (final k in keys) { final v = (m[k] ?? '').toString().trim(); if (v.isNotEmpty) return v; } return ''; }
+            regPhone = pick(['phone', 'phoneNumber', 'mobile', 'contact', 'telephone', 'clientPhone']);
+            regName = pick(['name', 'fullName', 'clientName', 'username']);
+            regEmail = pick(['email', 'clientEmail']);
+            regLoc = pick(['location', 'locationText', 'clientLocationText', 'clientLocation', 'address', 'homeAddress', 'residence', 'area', 'city', 'clientLoc']);
+            regLat = _asDouble(m['lat'] ?? m['latitude'] ?? m['clientLat'] ?? m['locationLat'] ?? m['latitute']);
+            regLng = _asDouble(m['lng'] ?? m['longitude'] ?? m['clientLng'] ?? m['locationLng'] ?? m['long']);
+          }
+        } catch (_) {}
+        try {
+          final doc = await FirebaseFirestore.instance.collection('clients').doc(user.uid).get();
+          final d = doc.data() ?? {};
+          String pickF(List<String> keys) { for (final k in keys) { final v = (d[k] ?? '').toString().trim(); if (v.isNotEmpty) return v; } return ''; }
+          if (regPhone.isEmpty) regPhone = pickF(['phone', 'phoneNumber', 'mobile', 'contact', 'telephone', 'clientPhone']);
+          if (regName.isEmpty) regName = pickF(['name', 'fullName', 'clientName', 'username']);
+          if (regEmail.isEmpty) regEmail = pickF(['email', 'clientEmail']);
+          if (regLoc.isEmpty) regLoc = pickF(['location', 'locationText', 'clientLocationText', 'clientLocation', 'address', 'homeAddress', 'residence', 'area', 'city', 'clientLoc']);
+          if ((regLat ?? 0) == 0) { final v = _asDouble(d['lat'] ?? d['latitude'] ?? d['clientLat']); if (v != 0) regLat = v; }
+          if ((regLng ?? 0) == 0) { final v = _asDouble(d['lng'] ?? d['longitude'] ?? d['clientLng']); if (v != 0) regLng = v; }
+        } catch (_) {}
+      }
+      _clientNameCtrl.text = regName.isNotEmpty ? regName : (prefs.getString('clientName') ?? user?.displayName ?? '');
+      // Registration phone wins. Empty prefs '' must NOT block it.
+      _clientPhoneCtrl.text = regPhone.isNotEmpty ? regPhone : ((prefs.getString('clientPhone') ?? '').trim().isNotEmpty ? prefs.getString('clientPhone')! : (user?.phoneNumber ?? ''));
+      _clientEmailCtrl.text = regEmail.isNotEmpty ? regEmail : (prefs.getString('clientEmail') ?? user?.email ?? '');
+      _regLocText = regLoc.isNotEmpty ? regLoc : (prefs.getString('clientLoc') ?? '');
+      _regLat = (regLat ?? 0) != 0 ? regLat : null;
+      _regLng = (regLng ?? 0) != 0 ? regLng : null;
+      _clientLocationMode = prefs.getString('clientLocationMode') ?? 'gps';
       _clientLocCtrl.text = prefs.getString('clientLoc') ?? '';
       _use24Hour = prefs.getBool('timeFormat24') ?? false;
       _patientNameCtrl.text = _clientNameCtrl.text;
@@ -380,7 +423,27 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         if (pre['patientLng'] is num) patientLng = (pre['patientLng'] as num).toDouble();
       }
       if (mounted) setState(() {});
+      // Apply saved choice AFTER everything else loaded, so registration choice is not overwritten by GPS.
+      if (_clientLocationMode == 'registration') _applyClientLocationMode('registration', save: false);
     } catch (_) {}
+  }
+
+  // CLIENT LOCATION CHOICE - GPS vs REGISTRATION. Called from the two chips below the location field.
+  Future<void> _applyClientLocationMode(String mode, {bool save = true}) async {
+    _clientLocationMode = mode;
+    if (save) { try { final prefs = await SharedPreferences.getInstance(); await prefs.setString('clientLocationMode', mode); } catch (_) {} }
+    if (mode == 'registration') {
+      // Use the location saved when the client registered - text + coords if registration saved any.
+      if (mounted) setState(() {
+        _clientLocCtrl.text = _regLocText;
+        if (_regLat != null && _regLng != null) { clientLat = _regLat; clientLng = _regLng; if (sameLocation) { patientLat = _regLat; patientLng = _regLng; _patientLocCtrl.text = _regLocText; } }
+      });
+      if (_regLat != null) _loadNurses();
+    } else {
+      // Lively current GPS - re-read live position now.
+      await _getGPS();
+    }
+    if (mounted) setState(() {});
   }
 
   // ===== CEO LIVE RATES - GENERIC, NO CONVERSION =====
@@ -455,9 +518,11 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       }
       final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 10));
       if (_disposed || !mounted) return;
+      if (_clientLocationMode == 'registration') return; // client chose registration location - GPS must not overwrite it
       setState(() {
         clientLat = pos.latitude;
         clientLng = pos.longitude;
+        _clientLocCtrl.text = 'Live GPS: ${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}';
         // If patient = client, patient GPS = client GPS
         if (sameLocation) {
           patientLat = pos.latitude;
@@ -1263,6 +1328,14 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           TextField(controller: _clientEmailCtrl, decoration: const InputDecoration(labelText: 'Client Email', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 8),
           TextField(controller: _clientLocCtrl, decoration: const InputDecoration(labelText: 'Client Location Text (optional)', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
+          const SizedBox(height: 8),
+          // CLIENT LOCATION CHOICE: Lively current GPS OR registration location - tap one, it auto-fills above.
+          Wrap(spacing: 8, children: [
+            ChoiceChip(label: const Text('Live GPS (Current)'), selected: _clientLocationMode == 'gps', onSelected: (_) => _applyClientLocationMode('gps'), selectedColor: const Color(0xFFC2185B), labelStyle: const TextStyle(color: Colors.white)),
+            ChoiceChip(label: const Text('Registration Location'), selected: _clientLocationMode == 'registration', onSelected: (_) => _applyClientLocationMode('registration'), selectedColor: const Color(0xFFC2185B), labelStyle: const TextStyle(color: Colors.white)),
+          ]),
+          const SizedBox(height: 4),
+          Text(_clientLocationMode == 'gps' ? 'Using your lively current GPS position.' : (_regLocText.isEmpty ? 'No registration location saved - type it above or use Live GPS.' : 'Using your registration location: $_regLocText'), style: const TextStyle(color: Colors.white70, fontSize: 11)),
           const SizedBox(height: 16),
           _sectionTitle('PATIENT - Booking for someone? Type patient location'),
           TextField(controller: _patientNameCtrl, decoration: const InputDecoration(labelText: 'Patient Name', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
