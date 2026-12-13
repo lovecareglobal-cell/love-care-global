@@ -526,150 +526,55 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return true;
   }
 
+  // ===== RECEIVER-ONLY: Book Nurse does NOT search / filter nurses =====
+// ARCHITECTURE: Client Dashboard reads the online toggle, captures online
+// nurses, auto-picks ONE, and hands her to Book Nurse. Book Nurse MUST accept
+// exactly what the dashboard chose - id + name - and only fetch THAT nurse's
+// profile/photo to display her. It must NOT re-scan onlineNurses / nurses /
+// nurseLocations, re-check online status, distance, radius, or busy flags,
+// and must NOT pick a different nurse. The ONLY safety check kept is the
+// busy-lock at PAY time (_checkNurseStillFree), not at load time.
   Future<void> _loadNurses() async {
-    if (clientLat == null || clientLng == null) return;
+    if (!_preselectedLoaded && !_isExtension) return; // initState() calls too early - wait for dashboard handover
+    final String targetId = _isExtension ? (widget.extendNurseId ?? '') : (_preselectedNurseId ?? '');
+    final String targetName = _isExtension ? (widget.extendNurseName ?? '') : _preselectedNurseName;
+    if (targetId.isEmpty) {
+      if (mounted) setState(() { onlineNurses = []; _loadError = 'No nurse was selected. Go back to Client Dashboard, tap a nurse on the map, then come back here to continue booking.'; });
+      return;
+    }
     try {
-      final snap = await FirebaseDatabase.instance.ref('onlineNurses').get();
-      final nurseSnap = await FirebaseDatabase.instance.ref('nurses').get();
-      final locSnap = await FirebaseDatabase.instance.ref('nurseLocations').get();
-      final Set<String> busyNurseIds = {};
-      try {
-        final bSnap = await FirebaseDatabase.instance.ref('bookings').get();
-        if (bSnap.exists && bSnap.value is Map) {
-          for (final e in (bSnap.value as Map).entries) {
-            if (e.value is! Map) continue;
-            final m = Map<String, dynamic>.from(e.value as Map);
-            final bid = (m['bookingId'] ?? m['id'] ?? e.key ?? '').toString();
-            if (bid.isNotEmpty && bid == (widget.extendFromBookingId ?? '')) continue;
-            final nid = (m['nurseId'] ?? m['nurseUid'] ?? '').toString();
-            if (nid.isNotEmpty && _lockLocksNurse(m)) busyNurseIds.add(nid);
-          }
-        }
-      } catch (_) {}
+      // Fetch ONLY the handed-over nurse, to show her photo/name.
+      Map<String, dynamic> merged = {};
+      try { final s = await FirebaseDatabase.instance.ref('nurses/$targetId').get(); if (s.exists && s.value is Map) merged.addAll(_asMap(s.value)); } catch (_) {}
+      try { final s = await FirebaseDatabase.instance.ref('onlineNurses/$targetId').get(); if (s.exists && s.value is Map) merged.addAll(_asMap(s.value)); } catch (_) {}
+      try { final s = await FirebaseDatabase.instance.ref('nurseLocations/$targetId').get(); if (s.exists && s.value is Map) { final loc = _asMap(s.value); if ((merged['lat'] ?? '').toString().isEmpty) merged['lat'] = loc['lat'] ?? loc['latitude']; if ((merged['lng'] ?? '').toString().isEmpty) merged['lng'] = loc['lng'] ?? loc['longitude']; } } catch (_) {}
+      if (merged.isEmpty) { try { final d = await FirebaseFirestore.instance.collection('approved_nurses').doc(targetId).get(); if (d.exists && d.data() != null) merged.addAll(d.data()!); } catch (_) {} }
+      if ((merged['name'] ?? '').toString().isEmpty) merged['name'] = targetName.isNotEmpty ? targetName : _preselectedNurseName;
+      double nLat = _asDouble(merged['lat'] ?? merged['latitude']);
+      double nLng = _asDouble(merged['lng'] ?? merged['longitude']);
+      final double refLat = patientLat ?? clientLat ?? 0;
+      final double refLng = patientLng ?? clientLng ?? 0;
+      double dist = 0;
+      if (nLat != 0 && nLng != 0 && refLat != 0) { dist = _haversine(refLat, refLng, nLat, nLng); } else { nLat = refLat; nLng = refLng; dist = 0; }
+      merged['uid'] = targetId; merged['lat'] = nLat; merged['lng'] = nLng; merged['distance'] = dist;
       if (_disposed || !mounted) return;
-      // FIX 2 - ROOT CAUSE: dashboard iterates onlineNurses entries and takes lat/lng
-      // from the ONLINE entry first (her live GPS). Old Book Nurse iterated `nurses`
-      // and took lat/lng from nurseLocations/nurses only, IGNORING onlineNurses lat/lng.
-      // Test Nurse's live GPS lives in onlineNurses, so old code saw lat=0,lng=0 and
-      // dropped her -> "0 nurses" even though dashboard showed 1 and Selected: Test Nurse.
-      // Now Book Nurse uses the EXACT dashboard logic: onlineNurses + nurses merged.
-      final onlineMap = _asMap(snap.exists ? snap.value : null);
-      final nursesMap = _asMap(nurseSnap.exists ? nurseSnap.value : null);
-      final locMap = _asMap(locSnap.exists ? locSnap.value : null);
-      List<Map> list = [];
-      final searchLat = patientLat ?? clientLat!;
-      final searchLng = patientLng ?? clientLng!;
-      void addNurse(String uid, Map online, Map nurse, Map loc) {
-        final isExtNurse = _isExtension && uid == widget.extendNurseId;
-        final isPreNurse = (_preselectedNurseId ?? '').isNotEmpty && uid == _preselectedNurseId;
-        if (busyNurseIds.contains(uid) && !isExtNurse) return;
-        if (!isExtNurse && !isPreNurse) {
-          final isOnline = online['isOnline'] == true || online['online'] == true || online['availability'] == 'Available';
-          if (!isOnline) return;
-          if (online['isBusy'] == true || online['hasActiveBooking'] == true || (online['currentBookingId'] ?? '').toString().isNotEmpty) return;
-          if ((online['status'] ?? '').toString().toLowerCase() == 'busy') return;
-        }
-        final merged = <String, dynamic>{...online, ...nurse};
-        final flagBusy = merged['isBusy'] == true || merged['isBusy'] == 1 || (merged['status'] ?? '').toString().toLowerCase() == 'busy' || (merged['availability'] ?? '').toString().toLowerCase() == 'busy';
-        if (flagBusy && !isExtNurse && !isPreNurse) return;
-        // Lat priority: online live GPS -> nurseLocations -> nurses (dashboard order)
-        double nLat = _asDouble(online['lat'] ?? online['latitude']);
-        double nLng = _asDouble(online['lng'] ?? online['longitude']);
-        if (nLat == 0 || nLng == 0) {
-          if (loc is Map && loc.isNotEmpty) { nLat = _asDouble(loc['lat'] ?? loc['latitude']); nLng = _asDouble(loc['lng'] ?? loc['longitude']); }
-        }
-        if (nLat == 0 || nLng == 0) { nLat = _asDouble(nurse['lat'] ?? nurse['latitude']); nLng = _asDouble(nurse['lng'] ?? nurse['longitude']); }
-        if (nLat == 0 && nLng == 0) return;
-        final dist = _haversine(searchLat, searchLng, nLat, nLng);
-        if (!isPreNurse && dist > searchRadius) return;
-        merged['uid'] = uid; merged['lat'] = nLat; merged['lng'] = nLng; merged['distance'] = dist;
-        if (merged['name'] == null || merged['name'].toString().isEmpty) merged['name'] = nurse['name'] ?? nurse['fullName'] ?? online['name'] ?? '';
-        list.add(merged);
-      }
-      // 1) Every online nurse (dashboard source of truth)
-      onlineMap.forEach((k, v) {
-        final uid = k.toString();
-        final online = v is Map ? Map<String, dynamic>.from(v as Map) : <String, dynamic>{};
-        final nurse = nursesMap[uid] is Map ? Map<String, dynamic>.from(nursesMap[uid] as Map) : <String, dynamic>{};
-        final loc = locMap[uid] is Map ? Map<String, dynamic>.from(locMap[uid] as Map) : <String, dynamic>{};
-        addNurse(uid, online, nurse, loc);
-      });
-      // 2) Pre-selected / extension nurse even if her online entry is missing/stale:
-      // fetch her directly so she can NEVER vanish from her own booking screen.
-      final mustHave = _isExtension ? widget.extendNurseId : _preselectedNurseId;
-      if ((mustHave ?? '').isNotEmpty && !list.any((e) => e['uid']?.toString() == mustHave)) {
-        final uid = mustHave!;
-        final nurse = nursesMap[uid] is Map ? Map<String, dynamic>.from(nursesMap[uid] as Map) : <String, dynamic>{};
-        final online = onlineMap[uid] is Map ? Map<String, dynamic>.from(onlineMap[uid] as Map) : <String, dynamic>{};
-        final loc = locMap[uid] is Map ? Map<String, dynamic>.from(locMap[uid] as Map) : <String, dynamic>{};
-        // Last resort: Firestore approved_nurses (where CEO-approved nurses live)
-        if (nurse.isEmpty) { try { final doc = await FirebaseFirestore.instance.collection('approved_nurses').doc(uid).get(); if (doc.exists && doc.data() != null) nurse.addAll(doc.data()!); } catch (_) {} }
-        if (nurse.isNotEmpty || online.isNotEmpty || loc.isNotEmpty) {
-          // Bypass busy/location filters for the pre-selected nurse ONLY if she is not
-          // locked by an unfinished booking (already checked above via busyNurseIds).
-          double nLat = _asDouble(online['lat'] ?? online['latitude']);
-          double nLng = _asDouble(online['lng'] ?? online['longitude']);
-          if (nLat == 0 || nLng == 0) { nLat = _asDouble(loc['lat'] ?? loc['latitude']); nLng = _asDouble(loc['lng'] ?? loc['longitude']); }
-          if (nLat == 0 || nLng == 0) { nLat = _asDouble(nurse['lat'] ?? nurse['latitude']); nLng = _asDouble(nurse['lng'] ?? nurse['longitude']); }
-          if (nLat != 0 || nLng != 0) {
-            final dist = (nLat == 0 && nLng == 0) ? 0.0 : _haversine(searchLat, searchLng, nLat, nLng);
-            final merged = <String, dynamic>{...online, ...nurse, 'uid': uid, 'lat': nLat, 'lng': nLng, 'distance': dist};
-            if ((merged['name'] ?? '').toString().isEmpty) merged['name'] = _preselectedNurseName.isNotEmpty ? _preselectedNurseName : (widget.extendNurseName ?? '');
-            list.add(merged);
-          }
-        }
-      }
-      list.sort((a, b) => _asDouble(a['distance']).compareTo(_asDouble(b['distance'])));
-      setState(() {
-        onlineNurses = list;
-        _loadError = list.isEmpty ? 'No online nurse within ${searchRadius.toInt()}km of patient location yet. Try again.' : '';
-        if ((_preselectedNurseId ?? '').isNotEmpty) {
-          final pre = list.where((e) => e['uid']?.toString() == _preselectedNurseId).toList();
-          if (pre.isNotEmpty) { selectedNurseId = _preselectedNurseId; selectedNurseName = (pre.first['name'] ?? _preselectedNurseName).toString(); selectedNursePhone = (pre.first['phone'] ?? '').toString(); _loadError = ''; }
-        }
-        if (_isExtension) {
-          final ext = list.where((e) => e['uid']?.toString() == widget.extendNurseId).toList();
-          if (ext.isNotEmpty) { selectedNurseId = widget.extendNurseId; selectedNurseName = (ext.first['name'] ?? widget.extendNurseName ?? '').toString(); selectedNursePhone = (ext.first['phone'] ?? '').toString(); }
-        } else if (list.isNotEmpty && selectedNurseId == null) {
-          selectedNurseId = list.first['uid']?.toString(); selectedNurseName = (list.first['name'] ?? '').toString(); selectedNursePhone = (list.first['phone'] ?? '').toString();
-        }
-        // _autoPickedNurse is a getter over onlineNurses, so it follows the list automatically.
-      });
+      setState(() { onlineNurses = [merged]; _loadError = ''; selectedNurseId = targetId; selectedNurseName = (merged['name'] ?? targetName).toString(); selectedNursePhone = (merged['phone'] ?? '').toString(); });
     } catch (e) {
-      if (mounted) setState(() => _loadError = 'Failed to load nurses: $e');
+      if (mounted) setState(() { onlineNurses = [{'uid': targetId, 'name': targetName.isNotEmpty ? targetName : _preselectedNurseName, 'lat': patientLat ?? clientLat ?? 0, 'lng': patientLng ?? clientLng ?? 0, 'distance': 0.0}]; _loadError = ''; selectedNurseId = targetId; if (targetName.isNotEmpty) selectedNurseName = targetName; });
     }
   }
 
 Future<void> _openSystemPick() async {
+    // RECEIVER-ONLY: picking happens on Client Dashboard only. No map re-pick here.
+    if (selectedNurseId == null) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No nurse selected - go back to Client Dashboard and tap a nurse'))); return; }
     if (!_paid20) { _requirePayment(); return; }
-    // Use patient location for map - if booking for someone else, map go point to patient
-    final mapLat = patientLat ?? clientLat;
-    final mapLng = patientLng ?? clientLng;
-    if (mapLat == null || mapLng == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Still waiting for GPS. Try again.')));
-      return;
-    }
-    final selected = await Navigator.push<Map<String, dynamic>>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          backgroundColor: const Color(0xFF2B0718),
-          appBar: AppBar(title: const Text('Pick Nurse On Map', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white), titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
-          body: SingleChildScrollView(child: LiveNurseMap(patientLat: mapLat, patientLng: mapLng, clientLat: clientLat, clientLng: clientLng, searchRadiusKm: 20, autoPickNearest: true)),
-        ),
-      ),
-    );
-    if (selected != null && mounted) {
-      setState(() {
-        selectedNurseId = (selected['id'] ?? selected['uid'])?.toString();
-        selectedNurseName = (selected['name'] ?? selected['fullName'] ?? '').toString();
-        selectedNursePhone = (selected['phone'] ?? '').toString();
-      });
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('You chose $selectedNurseName - Now pay 20% CEO fee to confirm')));
-    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Continuing with $selectedNurseName - chosen for you on Client Dashboard')));
   }
 
-  void _pickAnotherOne() {
+void _pickAnotherOne() {
+    // RECEIVER-ONLY: Book Nurse holds exactly the dashboard's nurse.
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('To change nurse, go back to Client Dashboard and tap another nurse')));
+    return;
     if (onlineNurses.length < 2) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No other nurse available')));
       return;
@@ -1086,14 +991,14 @@ Future<void> _openSystemPick() async {
                 Expanded(child: Text(sameLocation ? 'Patient = Client (Same Location)' : patientLat != null ? 'Patient Location: ${patientLat!.toStringAsFixed(5)}, ${patientLng!.toStringAsFixed(5)} - ${_patientLocCtrl.text}' : 'Patient Location: Type address below - Map go use patient location', style: const TextStyle(color: Colors.white, fontSize: 12))),
               ])),
           const SizedBox(height: 12),
-          _sectionTitle('ONLINE Nurses within ${searchRadius.toInt()}km of PATIENT - Only online show - ${onlineNurses.length} nurses'),
+          _sectionTitle('Nurse selected for you on Client Dashboard - ${onlineNurses.length} nurse'),
           if (onlineNurses.isNotEmpty && _autoPickedNurse != null)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.5))),
               child: Column(children: [
-                const Text('System picked the nearest nurse for you', textAlign: TextAlign.center, style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13)),
+                const Text('Nurse chosen for you on Client Dashboard', textAlign: TextAlign.center, style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13)),
                 const SizedBox(height: 8),
                 Row(children: [
                   CircleAvatar(radius: 30, backgroundImage: ((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo'] ?? '').toString().isNotEmpty) ? NetworkImage((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo']).toString()) : null, child: ((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo'] ?? '').toString().isEmpty) ? const Text('') : null),
@@ -1104,7 +1009,7 @@ Future<void> _openSystemPick() async {
                 Row(children: [
                   Expanded(child: ElevatedButton(onPressed: () { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Continue With $selectedNurseName - Scroll down to pay 20% and confirm'))); }, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF22C55E)), child: Text('Continue With Nurse ${_firstName(selectedNurseName)}', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)))),
                   const SizedBox(width: 8),
-                  Expanded(child: OutlinedButton(onPressed: _pickAnotherOne, style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)), child: const Text('Look at Another Nurse'))),
+                  Expanded(child: OutlinedButton(onPressed: _pickAnotherOne, style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)), child: const Text('Change Nurse on Dashboard'))),
                 ]),
                 const SizedBox(height: 10),
               ]),
@@ -1118,7 +1023,7 @@ Future<void> _openSystemPick() async {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: const Color(0xFFC2185B).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFC2185B).withOpacity(0.4))),
               child: Column(children: [
-                SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _openSystemPick, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text(_paid20 ? 'System picks the nearest nurse' : 'System picks the nearest nurse - Pay 20% to open map', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)))),
+                SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _openSystemPick, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text(_paid20 ? 'Continue With Dashboard Nurse' : 'Continue With Dashboard Nurse - Pay 20%', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)))),
                 if (selectedNurseId != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Selected: $selectedNurseName', textAlign: TextAlign.center, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
               ])),
           const SizedBox(height: 16),
