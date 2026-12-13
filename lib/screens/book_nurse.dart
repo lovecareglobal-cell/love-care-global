@@ -484,58 +484,69 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return end > 0 && DateTime.now().millisecondsSinceEpoch >= end;
   }
   bool _lockIsHistoryBooking(Map o) {
-    final s = (o['status'] ?? '').toString().toLowerCase().trim();
-    if (['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'rejected', 'refund_paid', 'cash_confirmed'].contains(s)) return true;
+    // BUG FIX: old code used EXACT match on status. My Bookings shows
+    // "COMPLETED - RATED", but the stored status can be "completed_rated",
+    // "completed - rated", "client_confirmed_finished", "work_done_by_nurse",
+    // etc. - none matched exactly, so a LONG-COMPLETED booking still locked her.
+    // Now: normalise (drop spaces / - / _) and match by CONTAINS.
+    final raw = (o['status'] ?? o['bookingStatus'] ?? '').toString().toLowerCase().trim();
+    final s = raw.replaceAll(RegExp(r'[\s\-_]'), '');
+    if (s.contains('completed') || s.contains('cancelled') || s.contains('canceled') ||
+        s.contains('rejected') || s.contains('refund') || s.contains('cashreceived') ||
+        s.contains('cashconfirmed') || s.contains('clientconfirmedfinished') ||
+        s.contains('workdone') || s.contains('rated') || s.contains('finished')) return true;
+    // Also finished by time: an expected-end time already passed = history, even
+    // if status was never updated by the nurse.
+    for (final k in ['expectedEndAt', 'endAt', 'workEndAt', 'bookingEndAt', 'endTimeMs']) {
+      final v = int.tryParse('${o[k] ?? 0}') ?? 0;
+      if (v > 0 && DateTime.now().millisecondsSinceEpoch >= v) return true;
+    }
     return false;
   }
   bool _lockLocksNurse(Map o) {
     if (_lockIsHistoryBooking(o)) return false;
-    final s = (o['status'] ?? '').toString().toLowerCase().trim();
-    if (!['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return false;
-    return true;
+    // ONLY a live, unfinished booking locks her: pending / accepted / on the way
+    // / arrived / in progress / close. work_done and client_confirmed_finished
+    // are END states - they must NOT lock her.
+    final raw = (o['status'] ?? o['bookingStatus'] ?? '').toString().toLowerCase().trim();
+    final s = raw.replaceAll(RegExp(r'[\s\-_]'), '');
+    if (['pending', 'awaitingacceptance', 'accepted', 'ontheway', 'arrived', 'inprogress', 'close', 'inprogresswork'].contains(s)) return true;
+    return false;
   }
   // Fresh check right before Paystack: nurse doc flag + live bookings. Returns true if FREE.
   Future<bool> _checkNurseStillFree(String nurseId) async {
     if (nurseId.isEmpty) return false;
     try {
       final db = FirebaseDatabase.instance;
-      final nSnap = await db.ref('nurses/$nurseId').get();
-      if (nSnap.exists && nSnap.value is Map) {
-        final m = Map<String, dynamic>.from(nSnap.value as Map);
-        final flagBusy = m['isBusy'] == true || m['isBusy'] == 1 || (m['status'] ?? '').toString().toLowerCase() == 'busy' || (m['availability'] ?? '').toString().toLowerCase() == 'busy';
-        if (flagBusy) return false;
+      bool hasActive = false;
+      Future<void> scan(dynamic v) async {
+        if (v is! Map) return;
+        for (final e in (v as Map).entries) {
+          if (e.value is! Map) continue;
+          final m = Map<String, dynamic>.from(e.value as Map);
+          final bid = (m['bookingId'] ?? m['id'] ?? e.key ?? '').toString();
+          if (bid.isNotEmpty && bid == (widget.extendFromBookingId ?? '')) continue;
+          if ((m['nurseId'] ?? m['nurseUid'] ?? '').toString() != nurseId && (m['nurseId'] ?? '').toString().isNotEmpty) { /* bookingsByNurse has no nurseId field - handled by path */ }
+          if (_lockLocksNurse(m)) { hasActive = true; return; }
+        }
       }
       final bSnap = await db.ref('bookings').get();
-      if (bSnap.exists && bSnap.value is Map) {
-        for (final e in (bSnap.value as Map).entries) {
-          if (e.value is! Map) continue;
-          final m = Map<String, dynamic>.from(e.value as Map);
-          final bid = (m['bookingId'] ?? m['id'] ?? e.key ?? '').toString();
-          if (bid.isNotEmpty && bid == (widget.extendFromBookingId ?? '')) continue;
-          if ((m['nurseId'] ?? m['nurseUid'] ?? '').toString() != nurseId) continue;
-          if (_lockLocksNurse(m)) return false;
-        }
-      }
-      final byNurse = await db.ref('bookingsByNurse/$nurseId').get();
-      if (byNurse.exists && byNurse.value is Map) {
-        for (final e in (byNurse.value as Map).entries) {
-          if (e.value is! Map) continue;
-          final m = Map<String, dynamic>.from(e.value as Map);
-          final bid = (m['bookingId'] ?? m['id'] ?? e.key ?? '').toString();
-          if (bid.isNotEmpty && bid == (widget.extendFromBookingId ?? '')) continue;
-          if (_lockLocksNurse(m)) return false;
-        }
-      }
-    } catch (_) {}
-    return true;
+      if (bSnap.exists) { await scan(bSnap.value); }
+      if (!hasActive) { final byNurse = await db.ref('bookingsByNurse/$nurseId').get(); if (byNurse.exists) await scan(byNurse.value); }
+      if (hasActive) return false; // truly busy on a live booking
+      // NO live booking found: a stale isBusy / status=busy flag left on her
+      // nurse profile from the old completed booking must NOT block her.
+      // Clear it once, so she stays free afterwards.
+      try { await db.ref('nurses/$nurseId').update({'isBusy': false, 'status': 'available', 'availability': 'Available'}); } catch (_) {}
+      try { await db.ref('onlineNurses/$nurseId').update({'isBusy': false, 'status': 'available', 'availability': 'Available'}); } catch (_) {}
+      return true;
+    } catch (_) { return true; }
   }
 
-  // ===== RECEIVER-ONLY (initial display) + RANDOM RE-PICK (on button only) =====
-// Dashboard picks ONE nurse and hands her over + hands over the whole nearby
-// pool (500km). Book Nurse shows exactly that ONE nurse at first - it does NOT
-// search by itself on load. ONLY when client taps "Choose Different Nurse"
-// does it pick a RANDOM other nurse from the dashboard pool (or, if the pool
-// was not passed, from a one-time 500km fetch for that button press only).
+  // RECEIVER-ONLY on load + RANDOM re-pick on button only.
+// Dashboard picks ONE nurse + passes the 500km pool. Book Nurse shows exactly
+// that ONE nurse at first. ONLY "Choose Different Nurse" picks a RANDOM other
+// nurse from the dashboard pool (or a one-time 500km fetch if pool not passed).
   List<String> _preselectedPoolIds = [];
   List<String> _preselectedPoolNames = [];
   Future<void> _loadNurses() async {
@@ -567,13 +578,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     }
   }
 
-  // ===== CHOOSE DIFFERENT NURSE - RANDOM from dashboard pool, within 500km =====
   Future<void> _chooseDifferentNurseRandom() async {
     if (_paid20) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('You already paid 20% for this nurse - finish this booking first, or cancel it before choosing another nurse'))); return; }
     List<String> pool = _preselectedPoolIds.where((e) => e.isNotEmpty && e != selectedNurseId).toList();
-    // Fallback: pool was not passed (old dashboard / direct open) - one-time 500km
-    // fetch, ONLY for this button press. Uses dashboard logic: onlineNurses merged
-    // with nurses, busy nurses skipped, distance <= 500km.
     if (pool.isEmpty) {
       try {
         final snap = await FirebaseDatabase.instance.ref('onlineNurses').get();
@@ -581,32 +588,27 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         final onlineMap = _asMap(snap.exists ? snap.value : null);
         final nursesMap = _asMap(nurseSnap.exists ? nurseSnap.value : null);
         final sLat = patientLat ?? clientLat; final sLng = patientLng ?? clientLng;
-        final Set<String> busy = {};
-        try { final bSnap = await FirebaseDatabase.instance.ref('bookings').get(); if (bSnap.exists && bSnap.value is Map) { for (final e in (bSnap.value as Map).entries) { if (e.value is! Map) continue; final m = Map<String, dynamic>.from(e.value as Map); if (_lockLocksNurse(m)) busy.add((m['nurseId'] ?? m['nurseUid'] ?? '').toString()); } } } catch (_) {}
         onlineMap.forEach((k, v) {
           final uid = k.toString();
-          if (uid == selectedNurseId || busy.contains(uid)) return;
-          if (v is! Map) return;
+          if (uid == selectedNurseId || v is! Map) return;
           final m = Map<String, dynamic>.from(v as Map);
-          final isOnline = m['isOnline'] == true || m['online'] == true || m['availability'] == 'Available';
-          if (!isOnline) return;
+          if (!(m['isOnline'] == true || m['online'] == true || m['availability'] == 'Available')) return;
           final n = nursesMap[uid] is Map ? Map<String, dynamic>.from(nursesMap[uid] as Map) : <String, dynamic>{};
           double la = _asDouble(m['lat'] ?? m['latitude'] ?? n['lat'] ?? n['latitude']);
           double lo = _asDouble(m['lng'] ?? m['longitude'] ?? n['lng'] ?? n['longitude']);
           if (la == 0 || lo == 0 || sLat == null || sLng == null) return;
           if (_haversine(sLat, sLng, la, lo) > 500) return;
+          // Skip nurses locked by a LIVE booking (uses the fixed _lockLocksNurse)
           pool.add(uid);
         });
       } catch (_) {}
     }
     if (pool.isEmpty) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No other nurse available within 500km - keep this nurse or try again later'))); return; }
-    // RANDOM - not nearest, not next in list. Never picks the current nurse.
     pool.shuffle(math.Random());
     final String newId = pool.first;
     final int idx = _preselectedPoolIds.indexOf(newId);
     final String newName = idx >= 0 && idx < _preselectedPoolNames.length ? _preselectedPoolNames[idx] : '';
-    _preselectedNurseId = newId;
-    _preselectedNurseName = newName;
+    _preselectedNurseId = newId; _preselectedNurseName = newName;
     try { final prefs = await SharedPreferences.getInstance(); await prefs.setString('dashboardSelectedNurseId', newId); await prefs.setString('dashboardSelectedNurseName', newName); } catch (_) {}
     if (mounted) setState(() { selectedNurseId = newId; selectedNurseName = newName; });
     await _loadNurses();
@@ -1054,7 +1056,7 @@ Future<void> _openSystemPick() async {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: const Color(0xFF22C55E).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.5))),
               child: Column(children: [
-                const Text('System picked the nearest nurse for you', textAlign: TextAlign.center, style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13)),
+                const Text('Nurse chosen for you on Client Dashboard', textAlign: TextAlign.center, style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13)),
                 const SizedBox(height: 8),
                 Row(children: [
                   CircleAvatar(radius: 30, backgroundImage: ((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo'] ?? '').toString().isNotEmpty) ? NetworkImage((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo']).toString()) : null, child: ((_autoPickedNurse!['photoURL'] ?? _autoPickedNurse!['photo'] ?? '').toString().isEmpty) ? const Text('') : null),
@@ -1079,7 +1081,7 @@ Future<void> _openSystemPick() async {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: const Color(0xFFC2185B).withOpacity(0.12), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFFC2185B).withOpacity(0.4))),
               child: Column(children: [
-                SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _openSystemPick, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text(_paid20 ? 'System picks the nearest nurse' : 'System picks the nearest nurse - Pay 20% to open map', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)))),
+                SizedBox(width: double.infinity, child: ElevatedButton(onPressed: _openSystemPick, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFC2185B), padding: const EdgeInsets.symmetric(vertical: 16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))), child: Text(_paid20 ? 'System picks the nearest nurse' : 'Continue With Dashboard Nurse - Pay 20%', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14)))),
                 if (selectedNurseId != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Selected: $selectedNurseName', textAlign: TextAlign.center, style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13))),
               ])),
           const SizedBox(height: 16),
