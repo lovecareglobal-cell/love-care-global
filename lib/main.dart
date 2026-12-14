@@ -83,6 +83,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       description: 'Booking alerts that ring even when app is closed',
       importance: Importance.max,
       playSound: true,
+      sound: RawResourceAndroidNotificationSound('love_care_bell'),
     );
     await plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.createNotificationChannel(channel);
     final title = (message.data['title'] ?? message.notification?.title ?? 'Love Care Global').toString();
@@ -95,6 +96,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         importance: Importance.max,
         priority: Priority.high,
         playSound: true,
+        sound: RawResourceAndroidNotificationSound('love_care_bell'),
         enableVibration: true,
       ),
     );
@@ -158,7 +160,7 @@ Future<void> _setupFCM() async {
     if (uidNow != null) await _subscribeUserTopic(uidNow);
     FirebaseAuth.instance.authStateChanges().listen((u) async { if (u != null && u.uid.isNotEmpty) await _subscribeUserTopic(u.uid); });
     messaging.onTokenRefresh.listen((token) async { final uid = await _currentFcmUid(); if (uid != null) await _saveFcmTokenForUid(uid, token); });
-    FirebaseMessaging.onMessage.listen((RemoteMessage msg) { SoundService.playCustomSound('push'); });
+    FirebaseMessaging.onMessage.listen((RemoteMessage msg) { /* FOREGROUND = SILENT: NO voice in app. Only show in-app UI. */ });
     final token = await messaging.getToken(vapidKey: null);
     debugPrint('FCM TOKEN: $token');
     if (token != null && uidNow != null) await _saveFcmTokenForUid(uidNow, token);
