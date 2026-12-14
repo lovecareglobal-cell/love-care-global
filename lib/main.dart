@@ -43,7 +43,7 @@ import 'screens/force_delete.dart';
 import 'screens/sound_settings.dart';
 import 'screens/dashboard_alerts.dart';
 import 'screens/apk_alerts.dart';
-import 'services/push_service.dart'; // WAKE-UP SOUND: creates love_care_alerts_v2 channel
+import 'services/push_service.dart'; // WAKE-UP SOUND: creates love_care_alerts_v3 channel
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -67,7 +67,7 @@ import 'screens/sos.dart';
 // FIX: Background + Closed-app handler - MUST stay top-level, outside any class.
 // Old version was empty and relied on Android alone, so Firebase Console
 // (Notification Message) played only default ding and ran no code.
-// This version shows the alert itself from message.data, on love_care_alerts_v2.
+// This version shows the alert itself from message.data, on love_care_alerts_v3.
 // Server (index.js) MUST send DATA-ONLY (no notification:{title,body}) for this to run.
 // ===== PATCHED: Background + Closed-app handler - MUST stay top-level =====
 // FIX: Registered ONLY ONCE in main(), FIRST, before PushService.init().
@@ -80,8 +80,9 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   try {
     final plugin = FlutterLocalNotificationsPlugin();
+    await plugin.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
     const channel = AndroidNotificationChannel(
-      'love_care_alerts_v2',
+      'love_care_alerts_v3',
       'Love Care Alerts',
       description: 'Booking alerts that ring even when app is closed',
       importance: Importance.max,
@@ -100,7 +101,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       body,
       const NotificationDetails(
         android: AndroidNotificationDetails(
-          'love_care_alerts_v2',
+          'love_care_alerts_v3',
           'Love Care Alerts',
           channelDescription: 'Booking alerts that ring even when app is closed',
           importance: Importance.max,
@@ -176,7 +177,7 @@ Future<void> _setupFCM() async {
     if (uidNow != null) await _subscribeUserTopic(uidNow);
     FirebaseAuth.instance.authStateChanges().listen((u) async { if (u != null && u.uid.isNotEmpty) await _subscribeUserTopic(u.uid); });
     messaging.onTokenRefresh.listen((token) async { final uid = await _currentFcmUid(); if (uid != null) await _saveFcmTokenForUid(uid, token); });
-    FirebaseMessaging.onMessage.listen((RemoteMessage msg) { /* FOREGROUND = SILENT: NO voice in app. Only show in-app UI. */ });
+    FirebaseMessaging.onMessage.listen((RemoteMessage msg) { /* FOREGROUND = SILENT BY CHOICE: No in-app sound at all. Wake-up only when closed. */ });
     final token = await messaging.getToken(vapidKey: null);
     debugPrint('FCM TOKEN: $token');
     if (token != null && uidNow != null) await _saveFcmTokenForUid(uidNow, token);
@@ -273,11 +274,11 @@ void main() async {
   } catch (e) {
     debugPrint('Firebase init failed (web/demo mode): $e');
   }
-  // WAKE-UP SOUND (Messenger style): create love_care_alerts_v2 channel NOW,
+  // WAKE-UP SOUND (Messenger style): create love_care_alerts_v3 channel NOW,
   // ask notification permission, show foreground pushes with sound.
   // Everything else below (CEO ring, FCM topics, ApkAlerts, LoveCareApp) is UNCHANGED.
   await PushService.init();
-  _setupCeoAutoRing();
+    _setupCeoAutoRing();
   await _setupFCM();
   await ApkAlerts.init();
   runApp(const LoveCareApp());
@@ -577,7 +578,7 @@ class CEOPasswordGate extends StatefulWidget {
 class _CEOPasswordGateState extends State<CEOPasswordGate> {
   final TextEditingController _passController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
-  bool _obscure = true;
+    bool _obscure = true;
   String _error = '';
   Future<void> _login() async {
     final email = _emailController.text.trim();
@@ -877,7 +878,7 @@ class _LoveCareDrawer extends StatelessWidget {
       trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: Color(0xFF880E4F)),
       onTap: onTap,
     );
-  }
+      }
 }
 // ================= CEO ANNOUNCEMENT BANNER =================
 class _CeoAnnouncementBanner extends StatefulWidget {
