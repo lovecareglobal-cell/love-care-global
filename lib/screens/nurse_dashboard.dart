@@ -166,7 +166,10 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   // PATCHED: Client phone is PRIVATE until booking is successful - mirrors My Bookings (client gets nurse phone).
   // Successful = work done + cash confirmed/received + completed. Before that, no phone, no Call button.
   bool _isSuccessfulBooking(Map o) {
-    return ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_normStatus(o));
+    // ACCEPTED = successful booking. Phone unlocks at Accepted and stays unlocked
+    // for the whole active booking so nurse can call client while coming / at home.
+    // Only Pending / Cancelled / Rejected stay hidden.
+    return !['pending', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'rejected', 'refund_paid', ''].contains(_normStatus(o));
   }
   String _clientPhone(Map o) {
     return (o['clientPhone'] ?? o['client_phone'] ?? o['phone'] ?? '').toString().trim();
@@ -189,7 +192,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
       builder: (_) => AlertDialog(
         backgroundColor: cardBg,
         title: Text('Call $client?', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-        content: Text('Client phone:\n$phone\n\nThis number is shown only because this booking was successful.', style: const TextStyle(color: Colors.white70)),
+        content: Text('Client phone:\n$phone\n\nThis number is shown because this booking was accepted.', style: const TextStyle(color: Colors.white70)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel', style: TextStyle(color: Colors.white70))),
           TextButton(
@@ -972,7 +975,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                             if (_isSuccessfulBooking(o) && _clientPhone(o).isNotEmpty)
                                               Padding(padding: const EdgeInsets.only(top: 4), child: Text('Client Phone: ${_clientPhone(o)}', style: const TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold))),
                                             if (!_isSuccessfulBooking(o))
-                                              const Padding(padding: EdgeInsets.only(top: 4), child: Text('Client phone will show after successful booking', style: TextStyle(color: Colors.white38, fontSize: 11))),
+                                              const Padding(padding: EdgeInsets.only(top: 4), child: Text('Client phone will show once booking is accepted', style: TextStyle(color: Colors.white38, fontSize: 11))),
                                             Text('Date: ${_date(o['createdAt'])}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                                             if (o['address'] != null) Text('Address: ${o['address']}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                                             if (_showsCountdown(o)) Padding(padding: const EdgeInsets.only(top: 6), child: Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.black.withOpacity(0.35), borderRadius: BorderRadius.circular(10)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_periodDone(o) ? 'TIME REACHED - Work Done now open - Nurse still LOCKED until cash' : 'TIME LEFT: ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold, fontSize: 15)), if (_periodEndMs(o) > 0) Padding(padding: const EdgeInsets.only(top: 2), child: Text('Period ends: ${_date(_periodEndMs(o))} - Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.white70, fontSize: 11)))]))),
