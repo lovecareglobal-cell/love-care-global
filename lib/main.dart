@@ -45,6 +45,7 @@ import 'screens/dashboard_alerts.dart';
 import 'screens/apk_alerts.dart';
 import 'services/push_service.dart'; // WAKE-UP SOUND: creates love_care_alerts_v2 channel
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:firebase_database/firebase_database.dart';
 // ALL SCREENS
 // NEW 20/80 RULE: 50% DELETED, Increase Payment DELETED, Nurse Withdrawal DELETED.
@@ -63,11 +64,42 @@ import 'screens/refund_query.dart';
 import 'screens/sos.dart';
 // NO HARDCODED CEO PASSWORD HERE - Play Store safe.
 // CEO login uses Firebase Auth (email + password typed by CEO) + Firestore ceoAccess check.
+// FIX: Background + Closed-app handler - MUST stay top-level, outside any class.
+// Old version was empty and relied on Android alone, so Firebase Console
+// (Notification Message) played only default ding and ran no code.
+// This version shows the alert itself from message.data, on love_care_alerts_v2.
+// Server (index.js) MUST send DATA-ONLY (no notification:{title,body}) for this to run.
+@pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  // Closed-app sound is played by Android itself from the FCM message:
-  // index.js sends android { channelId: 'love_care_alerts_v2', sound: 'default', priority: 'high' }.
-  // PushService.init() in main() creates that channel (Importance.max + sound) - without it, no ring.
+  try {
+    final plugin = FlutterLocalNotificationsPlugin();
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    await plugin.initialize(const InitializationSettings(android: androidInit));
+    // Re-create same channel PushService.init() creates in foreground.
+    const channel = AndroidNotificationChannel(
+      'love_care_alerts_v2',
+      'Love Care Alerts',
+      description: 'Booking alerts that ring even when app is closed',
+      importance: Importance.max,
+      playSound: true,
+    );
+    await plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.createNotificationChannel(channel);
+    final title = (message.data['title'] ?? message.notification?.title ?? 'Love Care Global').toString();
+    final body = (message.data['body'] ?? message.notification?.body ?? 'You have a new booking offer').toString();
+    const details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        'love_care_alerts_v2',
+        'Love Care Alerts',
+        channelDescription: 'Booking alerts that ring even when app is closed',
+        importance: Importance.max,
+        priority: Priority.high,
+        playSound: true,
+        enableVibration: true,
+      ),
+    );
+    await plugin.show(message.hashCode, title, body, details, payload: message.data['type']?.toString());
+  } catch (_) {}
 }
 int _ceoNurseCount = -1;
 int _ceoClientCount = -1;
