@@ -58,7 +58,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void initState() {
     super.initState();
     _collectIdentities().then((_) { _loadAllFromFirestoreNurse(); if (myUids.isNotEmpty) PushService.init(myUids.first); });
-    SharedPreferences.getInstance().then((p) { _soundOn = p.getBool('soundEnabled') ?? p.getBool('soundOn') ?? true; });
+    // Sound Settings button removed - in-app sound is always ON.
+    // Closed-app attention is the 2 Arkesel voice calls, SMS is OFF.
+    _soundOn = true;
     // Re-read every 10 sec like Uber - so journey updates show live
     _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) _loadAllFromFirestoreNurse(silent: true);
@@ -297,7 +299,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
 
   void _playStageSound([int? step]) {
     if (!_soundOn) return;
-    // SAME as nurse side: play the sound picked in Sound Settings (2nd settings),
+    // In-app sound - always ON now that the Sound Settings button is removed.
     // NOT the generic SystemSound.alert beep.
     try { SoundService.playCustomSound(step == null ? 'booking-step-alert' : 'booking-step-$step'); } catch (_) {
       try { SystemSound.play(SystemSoundType.alert); } catch (_) {}
@@ -892,7 +894,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         ListTile(leading: const Icon(Icons.book, color: Colors.white), title: const Text('Book a Nurse', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/book-nurse'); }),
         ListTile(leading: const Icon(Icons.list_alt, color: Colors.white), title: const Text('My Bookings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _toast('You are on My Bookings'); }),
         ListTile(leading: const Icon(Icons.settings, color: Colors.white), title: const Text('Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _openSettings(); }),
-        ListTile(leading: const Icon(Icons.volume_up, color: Colors.white), title: const Text('Sound Settings', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); try { Navigator.pushNamed(context, '/sound-settings'); } catch (_) { _toast('Add route /sound-settings in main.dart'); } }),
         ListTile(leading: const Icon(Icons.notifications, color: Colors.white), title: const Text('Notifications', style: TextStyle(color: Colors.white)), onTap: () { Navigator.pop(context); _openNotifications(); }),
         const Divider(color: Colors.white24),
         ListTile(leading: const Icon(Icons.logout, color: Colors.white), title: const Text('Logout', style: TextStyle(color: Colors.white)), onTap: () async { Navigator.pop(context); await FirebaseAuth.instance.signOut(); if (mounted) Navigator.pushNamedAndRemoveUntil(context, '/login', (r) => false); }),
