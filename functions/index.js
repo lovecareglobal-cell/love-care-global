@@ -1,23 +1,41 @@
-// ===== APPEND THIS TO THE END OF YOUR DEPLOYED functions/index.js =====
-// DO NOT replace the whole index.js with this - append it, then deploy.
-// VOICE ONLY: Call 1 = new offer -> NURSE. Call 2 = arrived -> CLIENT. SMS stays OFF.
+// ===== LOVE CARE GLOBAL - functions/index.js =====
+// FCM ONLY. No Arkesel, No Twilio, No Voice Call, No SMS.
+// Voice ONLY when app is closed = Android notification sound
+// (love_care_bell.mp3) played by main.dart background handler.
 //
-// WHY THE LAST TEST HAD NO CALL:
-// 1. The voice files before were SNIPPETS, never a complete deployed trigger.
-//    Your deployed index_wakeup.js has ZERO voice code, so Firebase never called Arkesel.
-// 2. Battery unrestricted + Notifications allowed do NOT matter here.
-//    This is a real phone call placed by Arkesel server, not a push.
-// 3. Voice is billed from Arkesel MAIN BALANCE, not SMS credits. Main Balance must be > 0.
+// HOW IT WORKS:
+// - Booking created (pending) -> FCM DATA-ONLY -> NURSE
+// - cash&rated -> FCM DATA-ONLY -> NURSE (to accept)
+// - accepted / arrived / start work / work done -> FCM DATA-ONLY -> CLIENT
+// - Every other write: NOTHING.
+// - DATA-ONLY means: NO notification:{title,body} for Android.
+//   If you send notification message, Android plays default ding
+//   and will NOT play love_care_bell.
 //
-// BEFORE DEPLOY: Arkesel dashboard -> Voice API docs: copy EXACT Voice URL + field names
-// and paste over VOICE_URL below if yours differs. Check Main Balance > 0.
-// AFTER DEPLOY: test with a FRESH booking (old BK_179... will not re-call).
-// Then Firebase Console -> Functions -> Logs, search VOICE.
+// DEPLOY:
+//   firebase deploy --only functions
+// TEST:
+//   Fresh booking only. Old bookings will NOT re-notify.
+//   Firebase Console -> Functions -> Logs, search FCM.
+//
+// IF YOUR OLD index.js HAS OTHER FUNCTIONS (CEO, chat, etc):
+// DO NOT replace whole file with this one - copy only the
+// bookings FCM trigger below and append it to your old file.
 
-const VOICE_URL = 'https://sms.arkesel.com/api/v2/voice/send'; // REPLACE with exact URL from YOUR Arkesel Voice API docs if different
-const VOICE_SENDER_ID = 'Lovecare';
+const { onValueWritten } = require('firebase-functions/v2/database');
+const admin = require('firebase-admin');
 
-function _voiceNormPhone(p) {
+if (admin.apps.length === 0) {
+  admin.initializeApp();
+}
+
+const CHANNEL_ID = 'love_care_alerts_v2';
+
+function _normStatus(s) {
+  return String(s || '').toLowerCase().replace(/[\s\-_]/g, '');
+}
+
+function _normPhone(p) {
   let s = String(p || '').replace(/[^0-9+]/g, '');
   if (!s) return '';
   if (s.startsWith('+')) return s;
@@ -27,44 +45,105 @@ function _voiceNormPhone(p) {
   return '+' + s;
 }
 
-async function _sendArkeselVoiceCall(toPhone, message, tag) {
-  const to = _voiceNormPhone(toPhone);
-  if (!to) { console.log('VOICE BLOCKED', tag, 'no phone'); return false; }
-  const apiKey = process.env.ARKESEL_API_KEY || '';
-  if (!apiKey) { console.log('VOICE BLOCKED', tag, 'no ARKESEL_API_KEY secret'); return false; }
-  try {
-    const res = await fetch(VOICE_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', 'api-key': apiKey }, body: JSON.stringify({ sender: VOICE_SENDER_ID, message: message, recipients: [to] }) });
-    const text = await res.text().catch(() => '');
-    console.log('VOICE SENT', tag, '->', to, 'http', res.status, text.slice(0, 400));
-    try { const j = JSON.parse(text); if (String(j.code) === '1100') return true; console.log('VOICE FAILED', tag, 'Arkesel code', j.code, j.message || ''); return false; } catch (_) { return res.status >= 200 && res.status < 300; }
-  } catch (e) { console.log('VOICE FAILED', tag, '->', to, e.message); return false; }
+// Look for FCM token: 1) inside booking, 2) user nodes by uid
+async function _getFcmToken(uid, booking, tokenFields) {
+  // 1) Direct token fields in booking
+  for (const f of tokenFields) {
+    if (booking[f] && String(booking[f]).length > 20) return String(booking[f]);
+  }
+  // 2) Nested objects
+  for (const objKey of ['nurse', 'client']) {
+    const o = booking[objKey];
+    if (o && typeof o === 'object' && o.fcmToken && String(o.fcmToken).length > 20) return String(o.fcmToken);
+  }
+  // 3) Lookup by uid
+  if (!uid) return '';
+  const paths = [
+    'users/' + uid + '/fcmToken',
+    'nurses/' + uid + '/fcmToken',
+    'onlineNurses/' + uid + '/fcmToken',
+    'nurse_registrations/' + uid + '/fcmToken',
+    'clients/' + uid + '/fcmToken',
+    'ceoRegistrationCenter/nurses/' + uid + '/fcmToken',
+    'ceoRegistrationCenter/clients/' + uid + '/fcmToken',
+  ];
+  for (const path of paths) {
+    try {
+      const snap = await admin.database().ref(path).get();
+      if (snap.exists() && String(snap.val()).length > 20) return String(snap.val());
+    } catch (_) {}
+  }
+  return '';
 }
 
-const { onValueWritten } = require('firebase-functions/v2/database');
-exports.voiceCallsForBookings = onValueWritten({ ref: 'bookings/{bookingId}', secrets: ['ARKESEL_API_KEY'] }, async (event) => {
+async function _sendDataOnlyFcm(token, title, body, type, tag) {
+  if (!token) { console.log('FCM BLOCKED', tag, 'no FCM token'); return false; }
+  try {
+    const res = await admin.messaging().send({
+      token: token,
+      data: { title: title, body: body, type: type },
+      android: { priority: 'high', notification: { channelId: CHANNEL_ID } },
+      apns: { payload: { aps: { sound: 'default' } } },
+    });
+    console.log('FCM SENT', tag, '->', token.slice(0, 20) + '...', res);
+    return true;
+  } catch (e) {
+    console.log('FCM FAILED', tag, e.message);
+    return false;
+  }
+}
+
+exports.fcmForBookings = onValueWritten({ ref: 'bookings/{bookingId}' }, async (event) => {
   const bookingId = event.params.bookingId;
-  const after = event.data.after.val() || {}; const before = event.data.before.val() || {};
-  const status = String(after.status || after.bookingStatus || '').toLowerCase().replace(/[\s\-_]/g, '');
-  const beforeStatus = String(before.status || before.bookingStatus || '').toLowerCase().replace(/[\s\-_]/g, '');
+  const after = event.data.after.val() || {};
+  const before = event.data.before.val() || {};
   const isNew = !event.data.before.exists();
+
+  const status = _normStatus(after.status || after.bookingStatus);
+  const beforeStatus = _normStatus(before.status || before.bookingStatus);
+
+  // Ignore writes that did not change status (e.g. flag writes, chat, etc)
+  // except for brand-new bookings.
+  if (!isNew && status === beforeStatus) return;
+
+  // ---------- 1. NEW BOOKING (pending) -> NURSE ----------
   if (isNew && (status === 'pending' || status === '')) {
-    if (after.voicePendingSent === true) return;
-    const nursePhone = after.nursePhone || after.smsToNursePhone || after.smsPendingTo || '';
-    const clientPhone = after.clientPhone || after.client_phone || '';
-    if (!nursePhone) { console.log('VOICE 1 BLOCKED', bookingId, 'no nurse phone in booking - NOT calling client'); return; }
-    if (_voiceNormPhone(nursePhone) === _voiceNormPhone(clientPhone) && clientPhone) { console.log('VOICE 1 BLOCKED', bookingId, 'nurse phone == client phone'); return; }
-    const ok = await _sendArkeselVoiceCall(nursePhone, 'You have gotten a new offer from Love Care Global. Kindly open the app to accept or reject.', 'VOICE-1-NEW-OFFER');
-    if (ok) { try { await admin.database().ref('bookings/' + bookingId + '/voicePendingSent').set(true); } catch (_) {} }
+    const nurseId = after.nurseId || after.nurseUid || after.assignedNurseId || after.nurse_id || '';
+    const token = await _getFcmToken(nurseId, after, ['nurseFcmToken', 'nurseToken', 'fcmToken']);
+    const ok = await _sendDataOnlyFcm(
+      token,
+      'New Booking Offer',
+      'A client booked you. Open app to accept.',
+      'new_booking',
+      'FCM-1-NEW-OFFER-NURSE'
+    );
+    console.log('FCM-1', bookingId, 'nurseId', nurseId, 'sent', ok);
     return;
   }
-  if (status === 'arrived' && beforeStatus !== 'arrived') {
-    if (after.voiceArrivedSent === true) return;
-    const clientPhone = after.clientPhone || after.client_phone || ''; const nursePhone = after.nursePhone || '';
-    if (!clientPhone) { console.log('VOICE 2 BLOCKED', bookingId, 'no client phone in booking - NOT calling nurse'); return; }
-    if (_voiceNormPhone(clientPhone) === _voiceNormPhone(nursePhone) && nursePhone) { console.log('VOICE 2 BLOCKED', bookingId, 'client phone == nurse phone'); return; }
-    const ok = await _sendArkeselVoiceCall(clientPhone, 'Your Love Care Global nurse has arrived.', 'VOICE-2-NURSE-ARRIVED');
-    if (ok) { try { await admin.database().ref('bookings/' + bookingId + '/voiceArrivedSent').set(true); } catch (_) {} }
+
+  // ---------- 2. CASH & RATED -> NURSE (to accept) ----------
+  if (status === 'cashandrated' || status === 'cashrated') {
+    if (beforeStatus === status) return;
+    const nurseId = after.nurseId || after.nurseUid || after.assignedNurseId || '';
+    const token = await _getFcmToken(nurseId, after, ['nurseFcmToken', 'nurseToken', 'fcmToken']);
+    await _sendDataOnlyFcm(token, 'New Booking Offer', 'A client booked you - cash and rated. Open app to accept.', 'new_booking', 'FCM-CASH-RATED-NURSE');
     return;
   }
-  // Every other status: NOTHING. No SMS, no call.
+
+  // ---------- 3. ACCEPTED / ARRIVED / START WORK / WORK DONE -> CLIENT ----------
+  const toClient = ['accepted', 'arrived', 'startwork', 'workdone', 'workcompleted', 'completed'];
+  if (toClient.includes(status) && beforeStatus !== status) {
+    const clientId = after.clientId || after.clientUid || after.userId || after.ownerId || after.client_id || '';
+    const token = await _getFcmToken(clientId, after, ['clientFcmToken', 'clientToken', 'fcmToken']);
+    let body = '';
+    if (status === 'accepted') body = 'Your nurse accepted your booking.';
+    if (status === 'arrived') body = 'Your Love Care Global nurse has arrived.';
+    if (status === 'startwork') body = 'Your nurse has started work.';
+    if (status === 'workdone' || status === 'workcompleted' || status === 'completed') body = 'Work done. Please rate your nurse.';
+    await _sendDataOnlyFcm(token, 'Love Care Global', body, status, 'FCM-CLIENT-' + status.toUpperCase());
+    return;
+  }
+
+  // Every other status: NOTHING. No SMS, no call, no FCM.
+  console.log('FCM SKIP', bookingId, 'status', status, 'before', beforeStatus);
 });
