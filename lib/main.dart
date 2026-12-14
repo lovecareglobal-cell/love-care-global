@@ -69,14 +69,17 @@ import 'screens/sos.dart';
 // (Notification Message) played only default ding and ran no code.
 // This version shows the alert itself from message.data, on love_care_alerts_v2.
 // Server (index.js) MUST send DATA-ONLY (no notification:{title,body}) for this to run.
+// ===== PATCHED: Background + Closed-app handler - MUST stay top-level =====
+// FIX: Registered ONLY ONCE in main(), FIRST, before PushService.init().
+// FIX: No plugin.initialize() in background isolate - it fails and kills sound.
+// FIX: No catch(_){} swallow - errors now log.
+// FIX: Unique id, fullScreenIntent, category=call.
+// Server (index.js) MUST send DATA-ONLY (no notification:{title,body}) for this to run.
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   try {
     final plugin = FlutterLocalNotificationsPlugin();
-    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-    await plugin.initialize(const InitializationSettings(android: androidInit));
-    // Re-create same channel PushService.init() creates in foreground.
     const channel = AndroidNotificationChannel(
       'love_care_alerts_v2',
       'Love Care Alerts',
@@ -84,24 +87,37 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       importance: Importance.max,
       playSound: true,
       sound: RawResourceAndroidNotificationSound('love_care_bell'),
+      enableVibration: true,
     );
-    await plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.createNotificationChannel(channel);
+    final androidPlugin = plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    await androidPlugin?.createNotificationChannel(channel);
     final title = (message.data['title'] ?? message.notification?.title ?? 'Love Care Global').toString();
     final body = (message.data['body'] ?? message.notification?.body ?? 'You have a new booking offer').toString();
-    const details = NotificationDetails(
-      android: AndroidNotificationDetails(
-        'love_care_alerts_v2',
-        'Love Care Alerts',
-        channelDescription: 'Booking alerts that ring even when app is closed',
-        importance: Importance.max,
-        priority: Priority.high,
-        playSound: true,
-        sound: RawResourceAndroidNotificationSound('love_care_bell'),
-        enableVibration: true,
+    final int nid = DateTime.now().millisecondsSinceEpoch.remainder(100000);
+    await plugin.show(
+      nid,
+      title,
+      body,
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          'love_care_alerts_v2',
+          'Love Care Alerts',
+          channelDescription: 'Booking alerts that ring even when app is closed',
+          importance: Importance.max,
+          priority: Priority.high,
+          playSound: true,
+          sound: RawResourceAndroidNotificationSound('love_care_bell'),
+          enableVibration: true,
+          fullScreenIntent: true,
+          category: AndroidNotificationCategory.call,
+          visibility: NotificationVisibility.public,
+        ),
       ),
+      payload: message.data['type']?.toString(),
     );
-    await plugin.show(message.hashCode, title, body, details, payload: message.data['type']?.toString());
-  } catch (_) {}
+  } catch (e) {
+    debugPrint('BG HANDLER FAILED: $e');
+  }
 }
 int _ceoNurseCount = -1;
 int _ceoClientCount = -1;
@@ -151,7 +167,7 @@ Future<String?> _currentFcmUid() async {
 }
 Future<void> _setupFCM() async {
   try {
-    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+    // PATCHED: Do NOT register onBackgroundMessage here. Already registered once in main().
     final messaging = FirebaseMessaging.instance;
     final settings = await messaging.requestPermission(alert: true, badge: true, sound: true);
     debugPrint('FCM permission: ${settings.authorizationStatus}');
@@ -244,6 +260,8 @@ class SoundService {
 }
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // PATCHED: MUST BE FIRST, BEFORE PushService.init() AND BEFORE Firebase init. Only ONE registration in whole app.
+  FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
   try {
     await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
     try {
