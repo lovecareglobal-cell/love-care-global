@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'sound_settings.dart';
 import '../services/push_service.dart';
 import 'package:geocoding/geocoding.dart';
@@ -160,6 +161,53 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     // IN-APP = SILENT. Sound must ring ONLY outside, on the other person's
     // phone, via FCM (push_service background handler). Playing here is why
     // the sound was heard while the app was open.
+  }
+
+  // PATCHED: Client phone is PRIVATE until booking is successful - mirrors My Bookings (client gets nurse phone).
+  // Successful = work done + cash confirmed/received + completed. Before that, no phone, no Call button.
+  bool _isSuccessfulBooking(Map o) {
+    return ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_normStatus(o));
+  }
+  String _clientPhone(Map o) {
+    return (o['clientPhone'] ?? o['client_phone'] ?? o['phone'] ?? '').toString().trim();
+  }
+  String _telNumber(String raw) {
+    var d = raw.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (d.startsWith('+')) return d;
+    if (d.startsWith('233')) return '+$d';
+    if (d.startsWith('0')) return '+233${d.substring(1)}';
+    if (d.length == 9) return '+233$d';
+    return d;
+  }
+  Future<void> _callClient(Map o) async {
+    final phone = _clientPhone(o);
+    if (phone.isEmpty) { _toast('Client phone not available yet'); return; }
+    final client = (o['clientName'] ?? o['client_name'] ?? 'Client').toString();
+    final tel = _telNumber(phone);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: cardBg,
+        title: Text('Call $client?', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        content: Text('Client phone:\n$phone\n\nThis number is shown only because this booking was successful.', style: const TextStyle(color: Colors.white70)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel', style: TextStyle(color: Colors.white70))),
+          TextButton(
+            onPressed: () async { await Clipboard.setData(ClipboardData(text: phone)); if (mounted) Navigator.pop(context, false); _toast('Client phone copied'); },
+            child: const Text('Copy Number', style: TextStyle(color: Colors.white)),
+          ),
+          ElevatedButton(onPressed: () => Navigator.pop(context, true), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Call Now', style: TextStyle(color: Colors.white))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final uri = Uri.parse('tel:$tel');
+      if (await canLaunchUrl(uri)) { await launchUrl(uri); } else { await Clipboard.setData(ClipboardData(text: phone)); _toast('Could not open dialer - number copied'); }
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: phone));
+      _toast('Number copied - paste it in your dialer');
+    }
   }
 
   // ===== PERIOD / LOCK / HISTORY - BOTH-CONFIRM START =====
@@ -920,6 +968,11 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                             ),
                                             const SizedBox(height: 6),
                                             Text('Client: $client • ${_money(o['amount'] ?? o['price'])}', style: const TextStyle(color: Colors.white)),
+                                            // PATCHED: Client phone hidden until successful booking.
+                                            if (_isSuccessfulBooking(o) && _clientPhone(o).isNotEmpty)
+                                              Padding(padding: const EdgeInsets.only(top: 4), child: Text('Client Phone: ${_clientPhone(o)}', style: const TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold))),
+                                            if (!_isSuccessfulBooking(o))
+                                              const Padding(padding: EdgeInsets.only(top: 4), child: Text('Client phone will show after successful booking', style: TextStyle(color: Colors.white38, fontSize: 11))),
                                             Text('Date: ${_date(o['createdAt'])}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                                             if (o['address'] != null) Text('Address: ${o['address']}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                                             if (_showsCountdown(o)) Padding(padding: const EdgeInsets.only(top: 6), child: Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.black.withOpacity(0.35), borderRadius: BorderRadius.circular(10)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_periodDone(o) ? 'TIME REACHED - Work Done now open - Nurse still LOCKED until cash' : 'TIME LEFT: ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold, fontSize: 15)), if (_periodEndMs(o) > 0) Padding(padding: const EdgeInsets.only(top: 2), child: Text('Period ends: ${_date(_periodEndMs(o))} - Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.white70, fontSize: 11)))]))),
@@ -956,8 +1009,11 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                                 if (s == 'in_progress' || s == 'close') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'work_done_by_nurse') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Work Done' : 'Work Done LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
                                                 if (s == 'work_done_by_nurse') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'client_confirmed_finished') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.blue : Colors.grey), child: Text(_canFinishSteps(o) ? 'Client OK' : 'Client OK LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
                                                 if (s == 'client_confirmed_finished') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'cash_confirmed') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Cash + Rated' : 'Cash LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
+                                                // PATCHED: Call Client - ONLY after successful booking, ONLY this booking's client.
+                                                if (_isSuccessfulBooking(o) && _clientPhone(o).isNotEmpty)
+                                                  ElevatedButton.icon(onPressed: () => _callClient(o), icon: const Icon(Icons.call, color: Colors.white, size: 18), label: const Text('Call Client', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.green)),
                                                 ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
-                                                OutlinedButton(onPressed: () async { await SoundService.playCustomSound('test'); }, style: OutlinedButton.styleFrom(foregroundColor: Colors.white), child: const Text('Test Sound')),
+                                                // PATCHED: Test Sound button removed - all sound muted in dashboard.
                                                 if (_isHistory(o)) OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(o), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))),
                                               ],
                                             ),
