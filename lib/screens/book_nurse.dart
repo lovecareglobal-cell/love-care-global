@@ -158,6 +158,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   bool _rated = false;
   bool _cancelled = false;
   bool _cancelling = false;
+  bool _cash80Confirmed = false; // FIX BUILD: was used at lines 174,175,1284,1375,1591,1611 but never declared - this one line fixes all those errors
   // FIX 1 - OLD BUG: _workFinished was `_workLeft==0`, and _workLeft STARTS at 0,
   // so it was TRUE before work even started. Now: must have started AND end passed.
   bool get _workFinished => _workStarted && _workEndAt != null && DateTime.now().isAfter(_workEndAt!);
