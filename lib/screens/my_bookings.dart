@@ -291,8 +291,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   bool _isRated(Map b) => b['rated'] == true || b['rating'] != null;
   bool _canRate(Map b) =>
       !_isRated(b) &&
-      ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_status(b)) &&
-      _timerDone(b);
+      ['cash_received_by_nurse', 'completed'].contains(_status(b)) &&
+      _timerDone(b); // RATING GATE: only AFTER nurse confirms she received cash. Client paying alone (cash_confirmed) does NOT open rating.
   bool _canTrack(Map b) =>
       ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(_status(b)) ||
       (b['trackingAllowed'] == true || b['canClientTrack'] == true);
@@ -308,9 +308,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   // PATCHED: Nurse phone is PRIVATE until booking is successful.
   // Successful = work done + cash confirmed/received + completed. Before that, no phone, no Call button.
   bool _isSuccessfulBooking(Map b) {
-    // ACCEPTED = successful booking. Phone unlocks at Accepted and stays unlocked
-    // for the whole active booking so client can call nurse while she is coming / at home.
-    // Only Pending / Cancelled / Rejected stay hidden.
+    // ACCEPTED = phone unlocks. Only Pending / Cancelled / Rejected stay hidden.
     return !['pending', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid', ''].contains(_status(b));
   }
   String _nursePhone(Map b) {
@@ -334,7 +332,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       builder: (_) => AlertDialog(
         backgroundColor: cardBg,
         title: Text('Call $nurse?', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-        content: Text('Nurse phone:\n$phone\n\nThis number is shown because nurse accepted this booking.', style: const TextStyle(color: Colors.white70)),
+        content: Text('Nurse phone:\n$phone\n\nThis number is shown only because this booking was successful.', style: const TextStyle(color: Colors.white70)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel', style: TextStyle(color: Colors.white70))),
           TextButton(
@@ -727,7 +725,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       return;
     }
     if (!_canRate(b)) {
-      _toast('Rate only after cash + timer finish');
+      _toast('Wait - nurse must confirm she received cash before you rate');
       return;
     }
     int stars = 5;
@@ -804,7 +802,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (['on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return 'IN PROGRESS';
     if (s == 'work_done_by_nurse') return 'WORK DONE - CONFIRM';
     if (s == 'client_confirmed_finished') return 'YOU CONFIRMED';
-    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return _isRated(b) ? 'COMPLETED - RATED' : 'COMPLETED - RATE NURSE';
+    if (s == 'cash_confirmed') return 'CASH PAID - WAITING NURSE CONFIRM';
+    if (['cash_received_by_nurse', 'completed'].contains(s)) return _isRated(b) ? 'COMPLETED - RATED' : 'COMPLETED - RATE NURSE';
     if (s == 'rejected_by_nurse') return 'NURSE CANCELLED';
     if (['cancelled_by_client', 'cancelled'].contains(s)) return 'YOU CANCELLED';
     if (s == 'cancel_requested') return 'CANCEL REQUESTED';
@@ -1076,7 +1075,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         if (!_isSuccessfulBooking(b))
           const Padding(
             padding: EdgeInsets.only(top: 4),
-            child: Text('Nurse phone will show once nurse accepts booking', style: TextStyle(color: Colors.white38, fontSize: 11)),
+            child: Text('Nurse phone will show after successful booking', style: TextStyle(color: Colors.white38, fontSize: 11)),
           ),
         const SizedBox(height: 12),
         // ===== UBER BANNER - INSIDE CARD =====
@@ -1114,6 +1113,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           const Padding(padding: EdgeInsets.only(top: 8), child: Text('Both agree - Waiting CEO final approve', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.purple))),
         if (s == 'work_done_by_nurse')
           const Padding(padding: EdgeInsets.only(top: 8), child: Text('Nurse says work done - Confirm if true + pay cash', style: TextStyle(color: Colors.orange, fontSize: 12))),
+        if (s == 'cash_confirmed')
+          const Padding(padding: EdgeInsets.only(top: 8), child: Text('You paid cash - Waiting for nurse to confirm she received it. Rating opens after she confirms.', style: TextStyle(color: Colors.orange, fontSize: 12, fontWeight: FontWeight.bold))),
         if (s == 'cash_received_by_nurse')
           const Padding(padding: EdgeInsets.only(top: 8), child: Text('Cash received by nurse - Please rate nurse', style: TextStyle(color: Colors.green, fontSize: 12))),
         const SizedBox(height: 10),
@@ -1142,7 +1143,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           const SizedBox(width: 8),
           Expanded(child: ElevatedButton(onPressed: () => _rejectCancelRequest(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Reject - Continue', style: TextStyle(color: Colors.white)))),
         ]),
-        if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black)))),
+        if (['cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black)))),
         // PATCHED: Call Nurse - ONLY after successful booking, ONLY this booking's nurse.
         if (_isSuccessfulBooking(b) && _nursePhone(b).isNotEmpty)
           Padding(
