@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
-import 'sound_settings.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../services/push_service.dart';
 
 /// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT
@@ -46,7 +46,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final Map<String, int> _lastStep = {};
   bool _firstLoadDone = false;
-  bool _soundOn = true;
+  // PATCHED: ALL SOUND MUTED in My Bookings - no test sound, no stage sound, no beep, no vibration.
+  bool _soundOn = false;
   bool _journeyChecking = false;
 
   final Color darkPink = const Color(0xFF8E0038);
@@ -58,9 +59,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   void initState() {
     super.initState();
     _collectIdentities().then((_) { _loadAllFromFirestoreNurse(); if (myUids.isNotEmpty) PushService.init(myUids.first); });
-    // Sound Settings button removed - in-app sound is always ON.
+    // PATCHED: Sound Settings / test-sound button removed - sound is always OFF here.
     // Closed-app attention is the 2 Arkesel voice calls, SMS is OFF.
-    _soundOn = true;
+    _soundOn = false; // PATCHED: muted
     // Re-read every 10 sec like Uber - so journey updates show live
     _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) _loadAllFromFirestoreNurse(silent: true);
@@ -297,14 +298,62 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       (b['trackingAllowed'] == true || b['canClientTrack'] == true);
   double _myRating(Map b) => _num(b['rating'] ?? 0);
 
+  // PATCHED: Muted - no sound at all in My Bookings. Test-sound button removed.
+  // Kept as no-op so all existing callers (_alertIfAlreadyPastPending, _checkJourneyAndSound, etc.)
+  // keep working without playing anything.
   void _playStageSound([int? step]) {
-    if (!_soundOn) return;
-    // In-app sound - always ON now that the Sound Settings button is removed.
-    // NOT the generic SystemSound.alert beep.
-    try { SoundService.playCustomSound(step == null ? 'booking-step-alert' : 'booking-step-$step'); } catch (_) {
-      try { SystemSound.play(SystemSoundType.alert); } catch (_) {}
+    return;
+  }
+
+  // PATCHED: Nurse phone is PRIVATE until booking is successful.
+  // Successful = work done + cash confirmed/received + completed. Before that, no phone, no Call button.
+  bool _isSuccessfulBooking(Map b) {
+    return ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_status(b));
+  }
+  String _nursePhone(Map b) {
+    return (b['nursePhone'] ?? b['nurse_phone'] ?? b['phone'] ?? '').toString().trim();
+  }
+  String _telNumber(String raw) {
+    var d = raw.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (d.startsWith('+')) return d;
+    if (d.startsWith('233')) return '+$d';
+    if (d.startsWith('0')) return '+233${d.substring(1)}';
+    if (d.length == 9) return '+233$d';
+    return d;
+  }
+  Future<void> _callNurse(Map b) async {
+    final phone = _nursePhone(b);
+    if (phone.isEmpty) { _toast('Nurse phone not available yet'); return; }
+    final nurse = (b['nurseName'] ?? 'Nurse').toString();
+    final tel = _telNumber(phone);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: cardBg,
+        title: Text('Call $nurse?', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        content: Text('Nurse phone:\n$phone\n\nThis number is shown only because this booking was successful.', style: const TextStyle(color: Colors.white70)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel', style: TextStyle(color: Colors.white70))),
+          TextButton(
+            onPressed: () async { await Clipboard.setData(ClipboardData(text: phone)); if (mounted) Navigator.pop(context, false); _toast('Nurse phone copied'); },
+            child: const Text('Copy Number', style: TextStyle(color: Colors.white)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+            child: const Text('Call Now', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final uri = Uri.parse('tel:$tel');
+      if (await canLaunchUrl(uri)) { await launchUrl(uri); } else { await Clipboard.setData(ClipboardData(text: phone)); _toast('Could not open dialer - number copied'); }
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: phone));
+      _toast('Number copied - paste it in your dialer');
     }
-    try { HapticFeedback.vibrate(); } catch (_) {}
   }
   // Arkesel SMS: Flutter cannot send SMS directly. This queues one SMS per
   // step in RTDB arkeselQueue/ - your backend / Cloud Function with the
@@ -1014,7 +1063,18 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         const SizedBox(height: 6),
         Text('Service: ${b['serviceType'] ?? 'Daily'}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
         Text('Location: ${b['patientLocation'] ?? ''}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        Text('Nurse: ${b['nurseName'] ?? ''} - ${b['nursePhone'] ?? ''}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        Text('Nurse: ${b['nurseName'] ?? ''}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        // PATCHED: Phone hidden until successful. After success, show number + Call button below.
+        if (_isSuccessfulBooking(b) && _nursePhone(b).isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('Nurse Phone: ${_nursePhone(b)}', style: const TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)),
+          ),
+        if (!_isSuccessfulBooking(b))
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text('Nurse phone will show after successful booking', style: TextStyle(color: Colors.white38, fontSize: 11)),
+          ),
         const SizedBox(height: 12),
         // ===== UBER BANNER - INSIDE CARD =====
         _uberBanner(b),
@@ -1080,6 +1140,20 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           Expanded(child: ElevatedButton(onPressed: () => _rejectCancelRequest(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Reject - Continue', style: TextStyle(color: Colors.white)))),
         ]),
         if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black)))),
+        // PATCHED: Call Nurse - ONLY after successful booking, ONLY this booking's nurse.
+        if (_isSuccessfulBooking(b) && _nursePhone(b).isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () => _callNurse(b),
+                icon: const Icon(Icons.call, color: Colors.white, size: 18),
+                label: const Text('Call Nurse', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.green, padding: const EdgeInsets.all(14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+              ),
+            ),
+          ),
         if (_isRated(b)) Row(children: [
           const Icon(Icons.star, color: Colors.amber, size: 16),
           const SizedBox(width: 4),
