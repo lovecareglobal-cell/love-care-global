@@ -308,7 +308,10 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   // PATCHED: Nurse phone is PRIVATE until booking is successful.
   // Successful = work done + cash confirmed/received + completed. Before that, no phone, no Call button.
   bool _isSuccessfulBooking(Map b) {
-    return ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_status(b));
+    // ACCEPTED = successful booking. Phone unlocks at Accepted and stays unlocked
+    // for the whole active booking so client can call nurse while she is coming / at home.
+    // Only Pending / Cancelled / Rejected stay hidden.
+    return !['pending', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid', ''].contains(_status(b));
   }
   String _nursePhone(Map b) {
     return (b['nursePhone'] ?? b['nurse_phone'] ?? b['phone'] ?? '').toString().trim();
@@ -331,7 +334,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       builder: (_) => AlertDialog(
         backgroundColor: cardBg,
         title: Text('Call $nurse?', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-        content: Text('Nurse phone:\n$phone\n\nThis number is shown only because this booking was successful.', style: const TextStyle(color: Colors.white70)),
+        content: Text('Nurse phone:\n$phone\n\nThis number is shown because nurse accepted this booking.', style: const TextStyle(color: Colors.white70)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel', style: TextStyle(color: Colors.white70))),
           TextButton(
@@ -1073,7 +1076,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         if (!_isSuccessfulBooking(b))
           const Padding(
             padding: EdgeInsets.only(top: 4),
-            child: Text('Nurse phone will show after successful booking', style: TextStyle(color: Colors.white38, fontSize: 11)),
+            child: Text('Nurse phone will show once nurse accepts booking', style: TextStyle(color: Colors.white38, fontSize: 11)),
           ),
         const SizedBox(height: 12),
         // ===== UBER BANNER - INSIDE CARD =====
