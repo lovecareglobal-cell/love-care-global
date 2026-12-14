@@ -1,0 +1,122 @@
+LOVE CARE GLOBAL - FINAL NOTIFICATION SETUP
+Voice ONLY When App Is Closed - No Arkesel, No Twilio
+
+==================================================
+DECISION
+==================================================
+- NO Arkesel voice call
+- NO Twilio voice call
+- NO phone call at all
+- NO per-call charge, NO Main Balance, NO API key
+
+Only Firebase Cloud Messaging (FCM) + Android notification sound.
+
+==================================================
+HOW IT WORKS NOW
+==================================================
+1. APP OPEN (Foreground)
+   - SILENT. No voice, no sound, no TTS.
+   - Nurse only sees the offer on screen.
+
+2. APP CLOSED / KILLED (Background)
+   - Android wakes app small.
+   - Shows notification.
+   - Plays recorded voice file as notification sound:
+     "You have gotten a new offer from Love Care Global.
+      Kindly open the app to accept or reject."
+
+This is NOT a real phone call. It is a notification sound.
+If phone is on Silent / Do Not Disturb, it may not ring loud like a call.
+If phone is on normal Ring mode, it will play the voice.
+
+==================================================
+KEEP THESE
+==================================================
+1. main.dart - FIXED VERSION
+   - Foreground listener = SILENT (no SoundService, no TTS)
+   - Background handler = TOP-LEVEL, outside any class,
+     with @pragma('vm:entry-point')
+   - Background handler uses channel: love_care_alerts_v2
+   - Background handler uses sound: new_offer_voice
+
+2. pubspec.yaml - NO CHANGE NEEDED
+   - flutter_local_notifications: ^18.0.1 (already there)
+   - firebase_messaging: ^15.2.0 (already there)
+
+3. Voice file
+   - Record: "You have gotten a new offer from Love Care Global.
+     Kindly open the app to accept or reject."
+   - Save as: new_offer_voice.mp3
+   - Put here: android/app/src/main/res/raw/new_offer_voice.mp3
+   - If res/raw folder does not exist, create it.
+
+4. PushService.init() in main()
+   - Still creates love_care_alerts_v2 channel.
+   - Keep it. Do not delete.
+
+5. Server / index.js - FCM ONLY
+   - Send DATA-ONLY message for Android.
+   - Example:
+     {
+       token: nurseFcmToken,
+       data: {
+         title: "New Booking Offer",
+         body: "A client booked you. Open app to accept.",
+         type: "new_booking"
+       },
+       android: {
+         priority: "high",
+         notification: { channelId: "love_care_alerts_v2" }
+       }
+     }
+   - Do NOT send notification: { title, body } for Android.
+   - Do NOT test with Firebase Console > Cloud Messaging.
+     Console sends Notification Message - Android handles it itself,
+     it will NOT run your code, it will play default ding.
+
+==================================================
+DELETE / DO NOT USE
+==================================================
+1. DO NOT append voice_calls_fixed.js to index.js
+2. DO NOT deploy voiceCallsForBookings function
+3. If you already deployed it, delete that export from index.js,
+   then run: firebase deploy --only functions
+4. DO NOT use ARKESEL_API_KEY secret
+5. DO NOT use Arkesel Voice URL
+6. DO NOT use Twilio / Vonage / Africa's Talking
+7. DO NOT use love_care_voice.dart / flutter_tts for FCM foreground.
+   If nurse_dashboard.dart or my_bookings.dart still calls TTS
+   directly when app is open, remove those calls too -
+   otherwise voice will still talk inside app.
+
+==================================================
+BUILD + TEST STEPS
+==================================================
+1. Replace old main.dart with fixed main.dart
+2. Add new_offer_voice.mp3 to android/app/src/main/res/raw/
+3. Run: flutter pub get
+4. Run: flutter clean
+5. Run: flutter build apk --release
+6. UNINSTALL old Love Care app from nurse phone completely.
+   IMPORTANT: Android will NOT change channel sound after
+   channel is already created. Uninstall clears old channel.
+7. Install new APK on nurse phone
+8. Kill app completely - swipe it away
+9. Send a FRESH booking from client app
+10. Nurse phone (on normal Ring mode, app closed) should
+    play the recorded voice.
+
+==================================================
+IF IT STILL DOES NOT RING
+==================================================
+- Check phone is NOT on Silent / Do Not Disturb
+- Check Notifications Allowed for Love Care app
+- Check Battery = Unrestricted (you already set this)
+- Check you UNINSTALLED old app before installing new one
+- Check booking was FRESH, not old BK_... booking
+- Check index.js sent DATA-ONLY, not Notification Message
+- Check Firebase Console > Functions > Logs for FCM errors
+
+==================================================
+END
+==================================================
