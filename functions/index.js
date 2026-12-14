@@ -1,4 +1,6 @@
-// ===== LOVE CARE GLOBAL - functions/index.js =====
+// ===== LOVE CARE GLOBAL - functions/index.js - PATCHED =====
+// PATCH: ttl:0 + data{bookingId,channelId,sound} + removed useless android.notification.channelId.
+// Still DATA-ONLY. Still FCM ONLY. No Arkesel / Twilio / SMS / Voice Call.
 // FCM ONLY. No Arkesel, No Twilio, No Voice Call, No SMS.
 // Voice ONLY when app is closed = Android notification sound
 // (love_care_bell.mp3) played by main.dart background handler.
@@ -76,14 +78,37 @@ async function _getFcmToken(uid, booking, tokenFields) {
   return '';
 }
 
-async function _sendDataOnlyFcm(token, title, body, type, tag) {
+// PATCHED:
+// FIX 1: android.notification.channelId REMOVED - it does NOTHING for DATA-ONLY messages.
+//   Android ignores it because there is no notification:{} object. Channel/sound must be
+//   created by main.dart background handler from data.channelId / data.sound below.
+// FIX 2: ttl: 0 - deliver NOW. Without it Android/Doze delays data messages until app opens.
+//   That was why sound was only heard when app was opened.
+// FIX 3: data now carries bookingId + channelId + sound so main.dart knows what to play/show.
+async function _sendDataOnlyFcm(token, title, body, type, tag, bookingId) {
   if (!token) { console.log('FCM BLOCKED', tag, 'no FCM token'); return false; }
   try {
     const res = await admin.messaging().send({
       token: token,
-      data: { title: title, body: body, type: type },
-      android: { priority: 'high', notification: { channelId: CHANNEL_ID } },
-      apns: { payload: { aps: { sound: 'default' } } },
+      // DATA-ONLY - NO notification:{title,body} on purpose, so Android does NOT play default ding.
+      data: {
+        title: title,
+        body: body,
+        type: type,
+        bookingId: String(bookingId || ''),
+        channelId: CHANNEL_ID,
+        sound: 'love_care_bell', // file name WITHOUT .mp3 - must match main.dart
+        click_action: 'FLUTTER_NOTIFICATION_CLICK',
+      },
+      android: {
+        priority: 'high',
+        ttl: 0, // deliver NOW, do not queue until app opens
+        // NOTE: no android.notification here - background handler creates it
+      },
+      apns: {
+        headers: { 'apns-priority': '10', 'apns-push-type': 'background' },
+        payload: { aps: { 'content-available': 1, sound: 'default' } },
+      },
     });
     console.log('FCM SENT', tag, '->', token.slice(0, 20) + '...', res);
     return true;
@@ -115,7 +140,7 @@ exports.fcmForBookings = onValueWritten({ ref: 'bookings/{bookingId}' }, async (
       'New Booking Offer',
       'A client booked you. Open app to accept.',
       'new_booking',
-      'FCM-1-NEW-OFFER-NURSE'
+      'FCM-1-NEW-OFFER-NURSE', bookingId
     );
     console.log('FCM-1', bookingId, 'nurseId', nurseId, 'sent', ok);
     return;
@@ -126,7 +151,7 @@ exports.fcmForBookings = onValueWritten({ ref: 'bookings/{bookingId}' }, async (
     if (beforeStatus === status) return;
     const nurseId = after.nurseId || after.nurseUid || after.assignedNurseId || '';
     const token = await _getFcmToken(nurseId, after, ['nurseFcmToken', 'nurseToken', 'fcmToken']);
-    await _sendDataOnlyFcm(token, 'New Booking Offer', 'A client booked you - cash and rated. Open app to accept.', 'new_booking', 'FCM-CASH-RATED-NURSE');
+    await _sendDataOnlyFcm(token, 'New Booking Offer', 'A client booked you - cash and rated. Open app to accept.', 'new_booking', 'FCM-CASH-RATED-NURSE', bookingId);
     return;
   }
 
@@ -140,7 +165,7 @@ exports.fcmForBookings = onValueWritten({ ref: 'bookings/{bookingId}' }, async (
     if (status === 'arrived') body = 'Your Love Care Global nurse has arrived.';
     if (status === 'startwork') body = 'Your nurse has started work.';
     if (status === 'workdone' || status === 'workcompleted' || status === 'completed') body = 'Work done. Please rate your nurse.';
-    await _sendDataOnlyFcm(token, 'Love Care Global', body, status, 'FCM-CLIENT-' + status.toUpperCase());
+    await _sendDataOnlyFcm(token, 'Love Care Global', body, status, 'FCM-CLIENT-' + status.toUpperCase(), bookingId);
     return;
   }
 
