@@ -126,10 +126,11 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   String _id(Map o) => (o['__id'] ?? o['id'] ?? o['bookingId'] ?? '').toString();
 
   String _normStatus(Map o) {
-    // Cash / rating booleans win: if cash was confirmed in any field,
-    // the booking is cash_confirmed even when status text is stale.
-    if (o['cashConfirmed'] == true || o['cashPaidToNurse'] == true || o['nurseConfirmedCash'] == true || o['cash80Confirmed'] == true) return 'cash_confirmed';
-    if (o['cashReceivedByNurse'] == true) return 'cash_received_by_nurse';
+    // ORDER MATTERS: nurse-confirmed (received) MUST win over client-paid.
+    // Otherwise a booking the nurse already confirmed would still read as cash_confirmed and rating would never open.
+    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['cash80Confirmed'] == true) return 'cash_received_by_nurse';
+    // Client-paid only = cash_confirmed. Rating stays LOCKED until nurse confirms.
+    if (o['cashConfirmed'] == true || o['cashPaidToNurse'] == true) return 'cash_confirmed';
     var s = (o['status'] ?? o['state'] ?? 'pending').toString().toLowerCase().trim();
     s = s.replaceAll(' ', '_').replaceAll('-', '_');
     // camelCase variants that lowercasing alone does not fix.
@@ -144,7 +145,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
 
   // 7 BALLS: 0=Pending, 1=Accepted, 2=Arrived, 3=Start Work, 4=Work Done, 5=Client OK, 6=Cash+Rated
   int _step(Map o) {
-    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true || o['cashPaidToNurse'] == true) return 6;
+    if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true) return 6; // cashPaidToNurse alone is NOT step 6
     if (o['clientConfirmedFinished'] == true || o['clientOK'] == true) return 5;
     final s = _normStatus(o);
     if (s == 'pending') return 0;
@@ -303,7 +304,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     final s = _normStatus(o);
     // Nurse stays LOCKED through Work Done + Client OK until Cash is confirmed.
     // Period reaching zero does NOT free her - cash still has to complete.
-    if (!['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(s)) return false;
+    if (!['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cash_confirmed'].contains(s)) return false; // locked until nurse confirms cash received
     return true;
   }
   bool get _hasActiveBooking => _offers.any((e) => _locksNurse(e));
@@ -735,6 +736,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (status == 'work_done_by_nurse') update['workDoneAt'] = now;
     if (status == 'client_confirmed_finished') update['clientConfirmedAt'] = now;
     if (status == 'cash_confirmed') update['cashConfirmedAt'] = now;
+    if (status == 'cash_received_by_nurse') { update['cashReceivedAt'] = now; update['cashReceivedByNurse'] = true; update['nurseConfirmedCash'] = true; update['nurseConfirmedCashAt'] = now; }
     final clientUid = (o['clientId'] ?? o['clientUid'] ?? o['userId'] ?? '').toString();
     final clientEmail = (o['clientEmail'] ?? o['client_email'] ?? '').toString();
     final clientEmailKey = clientEmail.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
@@ -796,20 +798,10 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return 'GHS ${n.toStringAsFixed(0)}';
   }
 
-  // PAY VISIBILITY: nurse sees ONLY what client will pay HER in cash.
-  // Total paid by client / CEO fee / 20% are NEVER shown on nurse side.
-  // Formula mirrors My Bookings exactly, so nurse amount == client's "To Pay CASH to nurse".
-  double _numPay(dynamic x) {
-    if (x == null) return 0;
-    if (x is num) return x.toDouble();
-    return double.tryParse(x.toString()) ?? 0;
-  }
+  // PAY VISIBILITY: nurse sees ONLY what client will pay HER in cash. Total / CEO fee / 20% NEVER shown.
+  double _numPay(dynamic x) { if (x == null) return 0; if (x is num) return x.toDouble(); return double.tryParse(x.toString()) ?? 0; }
   double _totalForPay(Map o) => _numPay(o['totalAmount'] ?? o['total'] ?? o['amount'] ?? o['price']);
-  double _ceoFeeForPay(Map o) {
-    final v = _numPay(o['ceoFee'] ?? o['amountPaid']);
-    if (v > 0) return v;
-    return _totalForPay(o) * 0.20;
-  }
+  double _ceoFeeForPay(Map o) { final v = _numPay(o['ceoFee'] ?? o['amountPaid']); if (v > 0) return v; return _totalForPay(o) * 0.20; }
   double _nurseCashOnly(Map o) => _numPay(o['nurseCash'] ?? o['nurseCashAmount'] ?? o['payLater'] ?? (_totalForPay(o) - _ceoFeeForPay(o)));
 
   String _date(dynamic ms) {
@@ -838,10 +830,9 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   bool _isHistory(Map o) {
     final s = _normStatus(o);
     if (['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'rejected', 'refund_paid'].contains(s)) return true;
-    // CASH CONFIRMED = done. This was the screenshot bug: cash_confirmed
-    // was missing from this list, so BK_... stayed on the map with
-    // Active: 1 even with all 6 balls green. It must live in History only.
-    if (s == 'cash_confirmed') return true;
+    // cash_confirmed = client paid, NURSE HAS NOT CONFIRMED YET. NOT history — it stays
+    // active/visible until nurse taps Confirm Cash Received. Only cash_received_by_nurse is done.
+
     // Rated = cash already happened (rating only opens after cash).
     if (o['rated'] == true) return true;
     // Period finished + Work Done / Client OK -> History. Same rule as
@@ -1025,7 +1016,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                                 if (s == 'arrived') ElevatedButton(onPressed: () => _updateStatus(o, 'in_progress'), child: const Text('Start Work')),
                                                 if (s == 'in_progress' || s == 'close') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'work_done_by_nurse') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Work Done' : 'Work Done LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
                                                 if (s == 'work_done_by_nurse') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'client_confirmed_finished') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.blue : Colors.grey), child: Text(_canFinishSteps(o) ? 'Client OK' : 'Client OK LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
-                                                if (s == 'client_confirmed_finished') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'cash_confirmed') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Cash + Rated' : 'Cash LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
+                                                if (s == 'client_confirmed_finished') const Padding(padding: EdgeInsets.only(top: 6), child: Text('Work confirmed - Waiting for client to pay you cash. Do NOT tap anything yet.', style: TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                if (s == 'cash_confirmed') ElevatedButton(onPressed: () => _updateStatus(o, 'cash_received_by_nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Cash Received', style: TextStyle(color: Colors.white))),
                                                 // PATCHED: Call Client - ONLY after successful booking, ONLY this booking's client.
                                                 if (_isSuccessfulBooking(o) && _clientPhone(o).isNotEmpty)
                                                   ElevatedButton.icon(onPressed: () => _callClient(o), icon: const Icon(Icons.call, color: Colors.white, size: 18), label: const Text('Call Client', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.green)),
