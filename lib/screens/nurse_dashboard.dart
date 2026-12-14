@@ -830,7 +830,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
             ListTile(leading: const Icon(Icons.work, color: Color(0xFF880E4F)), title: const Text('My Job Offers'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/my-job-offers'); }),
             ListTile(leading: const Icon(Icons.history, color: Color(0xFF880E4F)), title: const Text('History'), onTap: _openHistory),
             ListTile(leading: const Icon(Icons.settings, color: Color(0xFF880E4F)), title: const Text('Nurse Settings'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-settings'); }),
-            ListTile(leading: const Icon(Icons.volume_up, color: Color(0xFF880E4F)), title: const Text('Sound Settings'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sound-settings'); }),
             ListTile(leading: const Icon(Icons.sos, color: Color(0xFF880E4F)), title: const Text('SOS'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/sos'); }),
             ListTile(leading: const Icon(Icons.chat, color: Color(0xFF880E4F)), title: const Text('Group Chat'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-group-chat'); }),
             ListTile(leading: const Icon(Icons.report, color: Color(0xFF880E4F)), title: const Text('Complaint'), onTap: () { Navigator.pop(context); Navigator.pushNamed(context, '/nurse-complaint'); }),
