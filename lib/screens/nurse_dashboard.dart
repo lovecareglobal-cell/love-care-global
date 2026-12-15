@@ -1,4 +1,4 @@
- import 'dart:async';
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -142,7 +142,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return s;
   }
 
-  // 6 BALLS: 0=Pending, 1=Accepted, 2=Arrived, 3=Start Work, 4=Work Done, 5=Cash Paid. NO Client OK ball.
+  // 7 BALLS: 0=Pending, 1=Accepted, 2=Arrived, 3=Start Work (GREEN ONLY after CLIENT confirms; nurse tap alone = ORANGE pending), 4=Work Done, 5=Client OK, 6=Cash+Rated
   int _step(Map o) {
     if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true || o['cashPaidToNurse'] == true) return 6;
     if (o['clientConfirmedFinished'] == true || o['clientOK'] == true) return 5;
@@ -1032,39 +1032,6 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                                 // PATCHED: Call Client - ONLY after successful booking, ONLY this booking's client.
                                                 if (_isSuccessfulBooking(o) && _clientPhone(o).isNotEmpty)
                                                   ElevatedButton.icon(onPressed: () => _callClient(o), icon: const Icon(Icons.call, color: Colors.white, size: 18), label: const Text('Call Client', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.green)),
-                                                ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
-                                                // PATCHED: Test Sound button removed - all sound muted in dashboard.
-                                                if (_isHistory(o)) OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(o), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))),
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                        ),
-                      if (_cardsHidden)
-                        Positioned(
-                          left: 12, right: 12, bottom: 12,
-                          child: Row(
-                            children: [
-                              Expanded(child: ElevatedButton(onPressed: () => setState(() => _hideCardsManual = !_hideCardsManual), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: Text(_hideCardsManual ? 'Show Cards' : 'Hide - Clear Map', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)))),
-                            ],
-                          ),
-                        ),
-                      Positioned(
-                        top: 10, right: 10,
-                        child: ElevatedButton(onPressed: () => setState(() => _hideCardsManual = !_hideCardsManual), style: ElevatedButton.styleFrom(backgroundColor: Colors.white), child: Text(_hideCardsManual ? 'Show Cards' : 'Hide - Clear Map', style: const TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold))),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-    );
-  }
-}                                         ElevatedButton.icon(onPressed: () => _callClient(o), icon: const Icon(Icons.call, color: Colors.white, size: 18), label: const Text('Call Client', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.green)),
                                                 ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
                                                 // PATCHED: Test Sound button removed - all sound muted in dashboard.
                                                 if (_isHistory(o)) OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(o), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))),
