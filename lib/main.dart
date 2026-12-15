@@ -75,6 +75,22 @@ import 'screens/sos.dart';
 // FIX: No catch(_){} swallow - errors now log.
 // FIX: Unique id, fullScreenIntent, category=call.
 // Server (index.js) MUST send DATA-ONLY (no notification:{title,body}) for this to run.
+// DELETE OLD CHANNELS - keep ONLY love_care_alerts_v3 (the one with love_care_bell).
+// Android locks a channel's sound at first creation, so the old channels
+// (same name 'Love Care Alerts', no bell) must be deleted, not overwritten.
+Future<void> _deleteOldLoveCareChannels(AndroidFlutterLocalNotificationsPlugin? androidPlugin) async {
+  if (androidPlugin == null) return;
+  for (final id in const <String>[
+    'love_care_alerts',
+    'love_care_alerts_v1',
+    'love_care_alerts_v2',
+    'high_importance_channel',
+    'fcm_default_channel',
+  ]) {
+    try { await androidPlugin.deleteNotificationChannel(id); } catch (_) {}
+  }
+}
+
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
@@ -91,6 +107,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       enableVibration: true,
     );
     final androidPlugin = plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    await _deleteOldLoveCareChannels(androidPlugin);
     await androidPlugin?.createNotificationChannel(channel);
     final title = (message.data['title'] ?? message.notification?.title ?? 'Love Care Global').toString();
     final body = (message.data['body'] ?? message.notification?.body ?? 'You have a new booking offer').toString();
@@ -277,6 +294,13 @@ void main() async {
   // WAKE-UP SOUND (Messenger style): create love_care_alerts_v3 channel NOW,
   // ask notification permission, show foreground pushes with sound.
   // Everything else below (CEO ring, FCM topics, ApkAlerts, LoveCareApp) is UNCHANGED.
+  // DELETE OLD CHANNELS: remove the duplicate old 'Love Care Alerts' channels
+  // (created without love_care_bell) so only love_care_alerts_v3 remains.
+  try {
+    final _cleanupPlugin = FlutterLocalNotificationsPlugin();
+    final _cleanupAndroid = _cleanupPlugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    await _deleteOldLoveCareChannels(_cleanupAndroid);
+  } catch (_) {}
   await PushService.init();
     _setupCeoAutoRing();
   await _setupFCM();
