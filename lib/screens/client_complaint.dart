@@ -330,7 +330,17 @@ class _ClientComplaintScreenState extends State<ClientComplaintScreen> {
             ],
             if (nurseId.isNotEmpty && nurseId != 'nurse_demo') ...[
               const SizedBox(height: 10),
-              Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.red.withOpacity(0.15), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.red.withOpacity(0.4))), child: Row(children: [_nurseAvatar({'photo': nursePhoto, 'name': nurseName}, r: 28), const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Reporting:', style: TextStyle(color: Colors.white60, fontSize: 10)), Text(nurseName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)), if (nurseSpecialty.isNotEmpty) Text(nurseSpecialty, style: const TextStyle(color: Colors.white60, fontSize: 11))])), IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => setState(() { nurseId = ''; nurseName = 'Nurse'; nursePhoto = ''; nursePhone = ''; nurseSpecialty = ''; }))])),
+              Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.red.withOpacity(0.15), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.red.withOpacity(0.4))), child: Row(children: [
+                _nurseAvatar({'photo': nursePhoto, 'name': nurseName}, r: 28),
+                const SizedBox(width: 10),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('Reporting:', style: TextStyle(color: Colors.white60, fontSize: 10)),
+                  Text(nurseName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                  if (nurseSpecialty.isNotEmpty) Text(nurseSpecialty, style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                ])),
+                IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => setState(() { nurseId = ''; nurseName = 'Nurse'; nursePhoto = ''; nursePhone = ''; nurseSpecialty = ''; })),
+              ])),
+            ],
           ])),
           const SizedBox(height: 12),
           Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF1C1238), borderRadius: BorderRadius.circular(20)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
