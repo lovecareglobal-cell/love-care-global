@@ -291,7 +291,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   bool _isRated(Map b) => b['rated'] == true || b['rating'] != null;
   bool _canRate(Map b) =>
       !_isRated(b) &&
-      ['cash_received_by_nurse', 'completed'].contains(_status(b)) && // RATING GATE: only AFTER nurse confirms receipt. Client paying (cash_confirmed) does NOT open rating.
+      ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_status(b)) &&
       _timerDone(b);
   bool _canTrack(Map b) =>
       ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(_status(b)) ||
@@ -308,8 +308,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   // PATCHED: Nurse phone is PRIVATE until booking is successful.
   // Successful = work done + cash confirmed/received + completed. Before that, no phone, no Call button.
   bool _isSuccessfulBooking(Map b) {
-    // ACCEPTED = phone unlocks. Only Pending / Cancelled / Rejected stay hidden.
-    return !['pending', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'refund_paid', ''].contains(_status(b));
+    return ['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_status(b));
   }
   String _nursePhone(Map b) {
     return (b['nursePhone'] ?? b['nurse_phone'] ?? b['phone'] ?? '').toString().trim();
@@ -725,7 +724,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       return;
     }
     if (!_canRate(b)) {
-      _toast('Wait - nurse must confirm she received cash before you rate');
+      _toast('Rate only after cash + timer finish');
       return;
     }
     int stars = 5;
@@ -779,8 +778,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   }
 
   // ===== UI - SAME DESIGN AS NURSE DASHBOARD =====
-  // 7 BALLS: 0 Pending, 1 Accepted, 2 Arrived, 3 Start Work (nurse tapped
-  // Start Work - timer still waits for client confirm), 4 Work Done,
+  // 7 BALLS: 0 Pending, 1 Accepted, 2 Arrived, 3 Start Work (GREEN ONLY after
+  // CLIENT confirms - nurse tapping Start Work alone = ORANGE pending, timer
+  // still waits for client confirm), 4 Work Done,
   // 5 Client OK, 6 Cash + Rated
   int _step(Map b) {
     final s = _status(b);
@@ -791,8 +791,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (['in_progress', 'close'].contains(s)) return _nurseStartedAt(b) > 0 ? 3 : 2;
     if (s == 'work_done_by_nurse') return 4;
     if (s == 'client_confirmed_finished') return 5;
-    if (s == 'cash_confirmed') return 5; // NOT 6: cash NOT marked paid until nurse confirms. Cash+Rated ball stays empty.
-    if (['cash_received_by_nurse', 'completed'].contains(s)) return 6;
+    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 6;
     return 0;
   }
 
@@ -803,8 +802,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (['on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return 'IN PROGRESS';
     if (s == 'work_done_by_nurse') return 'WORK DONE - CONFIRM';
     if (s == 'client_confirmed_finished') return 'YOU CONFIRMED';
-    if (s == 'cash_confirmed') return 'CASH PAID - WAITING NURSE CONFIRM';
-    if (['cash_received_by_nurse', 'completed'].contains(s)) return _isRated(b) ? 'COMPLETED - RATED' : 'COMPLETED - RATE NURSE';
+    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return _isRated(b) ? 'COMPLETED - RATED' : 'COMPLETED - RATE NURSE';
     if (s == 'rejected_by_nurse') return 'NURSE CANCELLED';
     if (['cancelled_by_client', 'cancelled'].contains(s)) return 'YOU CANCELLED';
     if (s == 'cancel_requested') return 'CANCEL REQUESTED';
@@ -820,27 +818,31 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (s == 'pending') return Colors.orange;
     if (['accepted', 'on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return Colors.blue;
     if (s == 'work_done_by_nurse') return Colors.blue;
-    if (s == 'cash_confirmed') return Colors.orange; // waiting nurse confirm — NOT green/paid yet
-    if (s == 'completed') return Colors.green;
+    if (['cash_confirmed', 'completed'].contains(s)) return Colors.green;
     if (['rejected_by_nurse', 'cancelled', 'cancelled_by_client'].contains(s)) return Colors.red;
     if (s == 'cancel_requested' || s == 'cancel_pending_ceo') return Colors.purple;
     if (s.startsWith('refund')) return Colors.purple;
     return Colors.grey;
   }
 
-  Widget _timelineDot(bool done) {
+  // FIX: Start Work ball has 3 states, not 2.
+  // done = client confirmed (green check). pending = nurse tapped Start Work
+  // but client has NOT confirmed yet (orange hourglass, NOT green).
+  // Before this fix, status 'in_progress' alone made the ball green, so it
+  // looked confirmed while the text correctly said "Waiting for you to confirm".
+  Widget _timelineDot(bool done, {bool pending = false}) {
     return Container(
       width: 26, height: 26,
-      decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : Colors.transparent, border: Border.all(color: Colors.white, width: 2)),
-      child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : null,
+      decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : (pending ? Colors.orange : Colors.transparent), border: Border.all(color: pending ? Colors.orange : Colors.white, width: 2)),
+      child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : (pending ? const Icon(Icons.hourglass_top, size: 16, color: Colors.white) : null),
     );
   }
 
-  Widget _timelineItem(String label, bool done) {
+  Widget _timelineItem(String label, bool done, {bool pending = false}) {
     return Column(children: [
-      _timelineDot(done),
+      _timelineDot(done, pending: pending),
       const SizedBox(height: 4),
-      Text(label, textAlign: TextAlign.center, style: TextStyle(color: done ? Colors.greenAccent : Colors.white70, fontSize: 9, fontWeight: done ? FontWeight.bold : FontWeight.normal)),
+      Text(label, textAlign: TextAlign.center, style: TextStyle(color: done ? Colors.greenAccent : (pending ? Colors.orangeAccent : Colors.white70), fontSize: 9, fontWeight: (done || pending) ? FontWeight.bold : FontWeight.normal)),
     ]);
   }
 
@@ -1086,7 +1088,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           Expanded(child: _timelineItem('Pending', step >= 0)),
           Expanded(child: _timelineItem('Accepted', step >= 1)),
           Expanded(child: _timelineItem('Arrived', step >= 2)),
-          Expanded(child: _timelineItem('Start Work', step >= 3)),
+          Expanded(child: _timelineItem('Start Work', _isWorkStartConfirmed(b), pending: step >= 3 && !_isWorkStartConfirmed(b))),
           Expanded(child: _timelineItem('Work Done', step >= 4)),
           Expanded(child: _timelineItem('Client OK', step >= 5)),
           Expanded(child: _timelineItem('Cash + Rated', step >= 6)),
@@ -1115,8 +1117,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           const Padding(padding: EdgeInsets.only(top: 8), child: Text('Both agree - Waiting CEO final approve', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.purple))),
         if (s == 'work_done_by_nurse')
           const Padding(padding: EdgeInsets.only(top: 8), child: Text('Nurse says work done - Confirm if true + pay cash', style: TextStyle(color: Colors.orange, fontSize: 12))),
-        if (s == 'cash_confirmed')
-          const Padding(padding: EdgeInsets.only(top: 8), child: Text('You paid cash - Waiting for nurse to confirm she received it. Rating opens after she confirms.', style: TextStyle(color: Colors.orange, fontSize: 12, fontWeight: FontWeight.bold))),
         if (s == 'cash_received_by_nurse')
           const Padding(padding: EdgeInsets.only(top: 8), child: Text('Cash received by nurse - Please rate nurse', style: TextStyle(color: Colors.green, fontSize: 12))),
         const SizedBox(height: 10),
@@ -1145,7 +1145,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
           const SizedBox(width: 8),
           Expanded(child: ElevatedButton(onPressed: () => _rejectCancelRequest(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Reject - Continue', style: TextStyle(color: Colors.white)))),
         ]),
-        if (['cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black)))),
+        if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s) && !_isRated(b)) SizedBox(width: double.infinity, child: ElevatedButton(onPressed: () => _rateNurse(b), style: ElevatedButton.styleFrom(backgroundColor: Colors.amber), child: const Text('Rate Nurse', style: TextStyle(color: Colors.black)))),
         // PATCHED: Call Nurse - ONLY after successful booking, ONLY this booking's nurse.
         if (_isSuccessfulBooking(b) && _nursePhone(b).isNotEmpty)
           Padding(
