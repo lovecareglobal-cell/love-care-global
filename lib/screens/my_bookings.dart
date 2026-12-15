@@ -291,8 +291,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   bool _isRated(Map b) => b['rated'] == true || b['rating'] != null;
   bool _canRate(Map b) =>
       !_isRated(b) &&
-      ['cash_received_by_nurse', 'completed'].contains(_status(b)) &&
-      _timerDone(b); // RATING GATE: only AFTER nurse confirms she received cash. Client paying alone (cash_confirmed) does NOT open rating.
+      ['cash_received_by_nurse', 'completed'].contains(_status(b)) && // RATING GATE: only AFTER nurse confirms receipt. Client paying (cash_confirmed) does NOT open rating.
+      _timerDone(b);
   bool _canTrack(Map b) =>
       ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished'].contains(_status(b)) ||
       (b['trackingAllowed'] == true || b['canClientTrack'] == true);
@@ -791,7 +791,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (['in_progress', 'close'].contains(s)) return _nurseStartedAt(b) > 0 ? 3 : 2;
     if (s == 'work_done_by_nurse') return 4;
     if (s == 'client_confirmed_finished') return 5;
-    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 6;
+    if (s == 'cash_confirmed') return 5; // NOT 6: cash NOT marked paid until nurse confirms. Cash+Rated ball stays empty.
+    if (['cash_received_by_nurse', 'completed'].contains(s)) return 6;
     return 0;
   }
 
@@ -819,7 +820,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     if (s == 'pending') return Colors.orange;
     if (['accepted', 'on_the_way', 'arrived', 'in_progress', 'close'].contains(s)) return Colors.blue;
     if (s == 'work_done_by_nurse') return Colors.blue;
-    if (['cash_confirmed', 'completed'].contains(s)) return Colors.green;
+    if (s == 'cash_confirmed') return Colors.orange; // waiting nurse confirm — NOT green/paid yet
+    if (s == 'completed') return Colors.green;
     if (['rejected_by_nurse', 'cancelled', 'cancelled_by_client'].contains(s)) return Colors.red;
     if (s == 'cancel_requested' || s == 'cancel_pending_ceo') return Colors.purple;
     if (s.startsWith('refund')) return Colors.purple;
