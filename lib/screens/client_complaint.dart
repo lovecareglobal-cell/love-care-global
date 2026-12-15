@@ -37,6 +37,14 @@ class _ClientComplaintScreenState extends State<ClientComplaintScreen> {
   List<Map> notices = [];
   bool showNotices = false;
   String checkedIds = '';
+  // NURSE PICKER: client searches + selects nurse by photo + name.
+  // nursePhone is collected for the CEO report ONLY — it is NEVER shown on the client screen (nurse phones stay private).
+  List<Map> allNurses = [];
+  String nurseSearch = '';
+  String nursePhoto = '';
+  String nursePhone = '';
+  String nurseSpecialty = '';
+  bool loadingNurses = false;
 
   final types = const [
     {'v': 'abuse', 'l': '😡 Abuse / Verbal Abuse'},
@@ -52,6 +60,7 @@ class _ClientComplaintScreenState extends State<ClientComplaintScreen> {
   void initState() {
     super.initState();
     if (widget.params != null) _applyParams(widget.params!);
+    _loadNurses();
     _loadNotices();
     _listenNewNotices();
   }
@@ -71,8 +80,82 @@ class _ClientComplaintScreenState extends State<ClientComplaintScreen> {
       clientName = (p['clientName'] ?? clientName).toString();
       clientId = (p['clientId'] ?? p['clientUid'] ?? clientId).toString();
       service = (p['service'] ?? p['serviceType'] ?? service).toString();
+      nursePhoto = (p['nursePhoto'] ?? p['photo'] ?? p['photoUrl'] ?? nursePhoto).toString();
+      nursePhone = (p['nursePhone'] ?? p['phone'] ?? nursePhone).toString();
+      nurseSpecialty = (p['nurseSpecialty'] ?? p['specialty'] ?? nurseSpecialty).toString();
       amount = (p['amount'] ?? amount).toString();
     });
+  }
+
+  // Load every nurse from the same nodes the app books from, so the client can
+  // search ANY nurse by name — not only the one on a booking.
+  Future<void> _loadNurses() async {
+    if (loadingNurses) return;
+    setState(() => loadingNurses = true);
+    final Map<String, Map> byId = {};
+    for (final path in ['nurses', 'onlineNurses', 'nurse_registrations', 'nurseRegistrations']) {
+      try {
+        final snap = await FirebaseDatabase.instance.ref(path).get();
+        if (!snap.exists || snap.value is! Map) continue;
+        (snap.value as Map).forEach((k, v) {
+          if (v is! Map) return;
+          final m = Map<String, dynamic>.from(v);
+          final id = (m['id'] ?? m['nurseId'] ?? m['uid'] ?? k).toString();
+          if (id.isEmpty) return;
+          final cur = byId[id] ?? {'id': id};
+          // First non-empty value wins per field, so merged nodes fill each other's gaps.
+          for (final e in m.entries) {
+            if ((cur[e.key] == null || cur[e.key].toString().isEmpty) && e.value != null) cur[e.key.toString()] = e.value;
+          }
+          cur['id'] = id;
+          byId[id] = cur;
+        });
+      } catch (_) {}
+    }
+    final list = byId.values.map((m) {
+      final name = (m['name'] ?? m['nurseName'] ?? m['fullName'] ?? m['username'] ?? 'Nurse').toString();
+      return {
+        'id': m['id'],
+        'name': name,
+        'photo': (m['photo'] ?? m['photoUrl'] ?? m['profilePhoto'] ?? m['profilePic'] ?? m['image'] ?? m['imageUrl'] ?? m['nursePhoto'] ?? '').toString(),
+        'phone': (m['phone'] ?? m['phoneNumber'] ?? m['nursePhone'] ?? m['mobile'] ?? '').toString(),
+        'specialty': (m['specialty'] ?? m['service'] ?? m['serviceType'] ?? m['category'] ?? '').toString(),
+        'email': (m['email'] ?? m['nurseEmail'] ?? '').toString(),
+        'verified': m['verified'] ?? m['isVerified'] ?? m['approved'] ?? false,
+      };
+    }).toList();
+    list.sort((a, b) => (a['name'] as String).toLowerCase().compareTo((b['name'] as String).toLowerCase()));
+    if (!mounted) return;
+    setState(() { allNurses = list; loadingNurses = false; });
+    // If a nurse was pre-passed (from a booking), fill her photo/phone/specialty from the loaded list.
+    if (nurseId.isNotEmpty && nurseId != 'nurse_demo') {
+      final match = list.where((n) => n['id'] == nurseId).toList();
+      if (match.isNotEmpty) _applySelectedNurse(match.first, silent: true);
+    }
+  }
+
+  void _applySelectedNurse(Map n, {bool silent = false}) {
+    setState(() {
+      nurseId = (n['id'] ?? nurseId).toString();
+      nurseName = (n['name'] ?? nurseName).toString();
+      nursePhoto = (n['photo'] ?? nursePhoto).toString();
+      nursePhone = (n['phone'] ?? nursePhone).toString();
+      nurseSpecialty = (n['specialty'] ?? nurseSpecialty).toString();
+    });
+    if (!silent) _toast('Selected nurse: $nurseName');
+  }
+
+  List<Map> get _filteredNurses {
+    final q = nurseSearch.trim().toLowerCase();
+    if (q.isEmpty) return allNurses;
+    return allNurses.where((n) => (n['name'] as String).toLowerCase().contains(q) || (n['specialty'] as String).toLowerCase().contains(q)).toList();
+  }
+
+  Widget _nurseAvatar(Map n, {double r = 24}) {
+    final photo = (n['photo'] ?? '').toString();
+    if (photo.isNotEmpty) return CircleAvatar(radius: r, backgroundImage: NetworkImage(photo), backgroundColor: Colors.white24);
+    final name = (n['name'] ?? 'N').toString();
+    return CircleAvatar(radius: r, backgroundColor: Colors.purple, child: Text(name.isNotEmpty ? name[0].toUpperCase() : 'N', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)));
   }
 
   void _toast(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
@@ -114,6 +197,7 @@ class _ClientComplaintScreenState extends State<ClientComplaintScreen> {
 
   Future<void> _submitComplaint() async {
     final text = _textCtrl.text.trim();
+    if (nurseId.isEmpty || nurseId == 'nurse_demo' || nurseName.isEmpty || nurseName == 'Nurse') { _toast('Search and select the nurse you are reporting first'); return; }
     if (complaintType.isEmpty) { _toast('Select complaint type'); return; }
     if (text.length < 20) { _toast('Type complaint text — At least 20 chars'); return; }
     final confirm = await showDialog<bool>(context: context, builder: (_) => AlertDialog(title: const Text('Submit Complaint?'), content: Text('Submit complaint about nurse $nurseName?'), actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Submit'))]));
@@ -128,12 +212,13 @@ class _ClientComplaintScreenState extends State<ClientComplaintScreen> {
       final prefs = await SharedPreferences.getInstance();
       final realClientId = clientId == 'client_demo' ? (prefs.getString('lcg_client_uid') ?? prefs.getString('clientUid') ?? clientId) : clientId;
       final realClientName = clientName == 'Client' ? (prefs.getString('clientName') ?? prefs.getString('fullName') ?? clientName) : clientName;
-      final data = {'complaintId': complaintId, 'bookingId': bookingId, 'nurseId': nurseId, 'nurseName': nurseName, 'clientId': realClientId, 'clientName': realClientName, 'service': service, 'amount': amount, 'complaintType': complaintType, 'complaintText': text, 'status': 'pending', 'createdAt': now, 'time': now, 'evidenceCount': evidenceUrls.length, 'evidenceFiles': evidenceUrls, 'hasAudio': audioBase64 != null, 'hasVideo': videoBase64 != null, 'type': 'client_complaint', 'from': 'client', 'to': 'nurse', 'reflectsOnCEO': true};
+      final data = {'complaintId': complaintId, 'bookingId': bookingId, 'nurseId': nurseId, 'nurseName': nurseName, 'nursePhoto': nursePhoto, 'nursePhone': nursePhone, 'nurseSpecialty': nurseSpecialty, 'nurseEmail': _filteredNurses.where((n) => n['id'] == nurseId).isNotEmpty ? _filteredNurses.firstWhere((n) => n['id'] == nurseId)['email'] : '', 'reportedNurse': {'id': nurseId, 'name': nurseName, 'photo': nursePhoto, 'phone': nursePhone, 'specialty': nurseSpecialty}, 'clientId': realClientId, 'clientName': realClientName, 'service': service, 'amount': amount, 'complaintType': complaintType, 'complaintText': text, 'status': 'pending', 'createdAt': now, 'time': now, 'evidenceCount': evidenceUrls.length, 'evidenceFiles': evidenceUrls, 'hasAudio': audioBase64 != null, 'hasVideo': videoBase64 != null, 'type': 'client_complaint', 'from': 'client', 'to': 'nurse', 'reflectsOnCEO': true};
       final db = FirebaseDatabase.instance;
       await db.ref('clientComplaints/$complaintId').set(data);
       await db.ref('allComplaints/$complaintId').set(data);
       await db.ref('ceoComplaints/$complaintId').set(data);
       await db.ref('complaintsByBooking/$bookingId/$complaintId').set(data);
+      await db.ref('complaintsByNurse/$nurseId/$complaintId').set(data); // CEO can also find it under the reported nurse
       _toast('✅ Client complaint submitted');
       await showDialog(context: context, builder: (_) => AlertDialog(title: const Text('✅ CLIENT COMPLAINT SUBMITTED!'), content: Text('ID: $complaintId\nNurse: $nurseName\n\nCEO sees it LIVE'), actions: [ElevatedButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))]));
       Future.delayed(const Duration(milliseconds: 1500), () { if (mounted) Navigator.pushNamed(context, '/my-bookings'); });
@@ -231,8 +316,21 @@ class _ClientComplaintScreenState extends State<ClientComplaintScreen> {
             const Text('📝 Client Complaint — About Nurse', style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             Text('Booking: $bookingId', style: const TextStyle(color: Colors.white60, fontSize: 11)),
-            Text('Nurse: $nurseName', style: const TextStyle(fontSize: 13)),
             Text('Client: $clientName • Service: $service • Amount: GHS $amount', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+            const SizedBox(height: 10),
+            const Text('🔍 Search + select the nurse you are reporting', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+            const SizedBox(height: 8),
+            TextField(decoration: InputDecoration(hintText: 'Type nurse name...', prefixIcon: const Icon(Icons.search), border: const OutlineInputBorder(), suffixIcon: nurseSearch.isNotEmpty ? IconButton(icon: const Icon(Icons.clear), onPressed: () => setState(() => nurseSearch = '')) : null), onChanged: (v) => setState(() => nurseSearch = v)),
+            const SizedBox(height: 8),
+            if (loadingNurses) const Text('Loading nurses...', style: TextStyle(color: Colors.white60, fontSize: 11)),
+            if (!loadingNurses && allNurses.isEmpty) const Text('No nurses found — try again later', style: TextStyle(color: Colors.white60, fontSize: 11)),
+            if (nurseSearch.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Container(constraints: const BoxConstraints(maxHeight: 220), decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(12)), child: _filteredNurses.isEmpty ? const Padding(padding: EdgeInsets.all(12), child: Text('No nurse matches that name', style: TextStyle(color: Colors.white60, fontSize: 12))) : ListView.builder(shrinkWrap: true, itemCount: _filteredNurses.length, itemBuilder: (_, i) { final n = _filteredNurses[i]; final selected = n['id'] == nurseId; return ListTile(leading: _nurseAvatar(n), title: Text(n['name'], style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)), subtitle: Text((n['specialty'] as String).isEmpty ? 'Nurse' : n['specialty'], style: const TextStyle(color: Colors.white60, fontSize: 11)), trailing: selected ? const Icon(Icons.check_circle, color: Colors.green) : null, selected: selected, onTap: () => _applySelectedNurse(n)); })),
+            ],
+            if (nurseId.isNotEmpty && nurseId != 'nurse_demo') ...[
+              const SizedBox(height: 10),
+              Container(padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.red.withOpacity(0.15), borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.red.withOpacity(0.4))), child: Row(children: [_nurseAvatar({'photo': nursePhoto, 'name': nurseName}, r: 28), const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Reporting:', style: TextStyle(color: Colors.white60, fontSize: 10)), Text(nurseName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)), if (nurseSpecialty.isNotEmpty) Text(nurseSpecialty, style: const TextStyle(color: Colors.white60, fontSize: 11))])), IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => setState(() { nurseId = ''; nurseName = 'Nurse'; nursePhoto = ''; nursePhone = ''; nurseSpecialty = ''; }))])),
           ])),
           const SizedBox(height: 12),
           Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: const Color(0xFF1C1238), borderRadius: BorderRadius.circular(20)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
