@@ -126,10 +126,11 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   String _id(Map o) => (o['__id'] ?? o['id'] ?? o['bookingId'] ?? '').toString();
 
   String _normStatus(Map o) {
-    // ORDER MATTERS: nurse-confirmed (received) MUST win over client-paid.
-    // Otherwise a booking the nurse already confirmed would still read as cash_confirmed and rating would never open.
+    // Cash / rating booleans win: if cash was confirmed in any field,
+    // the booking is cash_confirmed even when status text is stale.
+    // ORDER MATTERS: nurse-confirmed MUST win over client-paid.
     if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['cash80Confirmed'] == true) return 'cash_received_by_nurse';
-    // Client-paid only = cash_confirmed. Rating stays LOCKED until nurse confirms.
+    // Client-paid only = cash_confirmed. NOT marked paid until nurse confirms.
     if (o['cashConfirmed'] == true || o['cashPaidToNurse'] == true) return 'cash_confirmed';
     var s = (o['status'] ?? o['state'] ?? 'pending').toString().toLowerCase().trim();
     s = s.replaceAll(' ', '_').replaceAll('-', '_');
@@ -154,7 +155,8 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (['in_progress', 'close'].contains(s)) return _nurseStartedAt(o) > 0 ? 3 : 2;
     if (s == 'work_done_by_nurse') return 4;
     if (s == 'client_confirmed_finished') return 5;
-    if (['cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(s)) return 6;
+    if (s == 'cash_confirmed') return 5; // NOT 6: Cash+Rated ball stays empty until nurse confirms receipt.
+    if (['cash_received_by_nurse', 'completed'].contains(s)) return 6;
     return 0;
   }
 
@@ -798,7 +800,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return 'GHS ${n.toStringAsFixed(0)}';
   }
 
-  // PAY VISIBILITY: nurse sees ONLY what client will pay HER in cash. Total / CEO fee / 20% NEVER shown.
+  // PAY VISIBILITY: nurse sees ONLY what client will pay HER. Total / CEO fee / 20% NEVER shown.
   double _numPay(dynamic x) { if (x == null) return 0; if (x is num) return x.toDouble(); return double.tryParse(x.toString()) ?? 0; }
   double _totalForPay(Map o) => _numPay(o['totalAmount'] ?? o['total'] ?? o['amount'] ?? o['price']);
   double _ceoFeeForPay(Map o) { final v = _numPay(o['ceoFee'] ?? o['amountPaid']); if (v > 0) return v; return _totalForPay(o) * 0.20; }
@@ -830,9 +832,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   bool _isHistory(Map o) {
     final s = _normStatus(o);
     if (['completed', 'cash_received_by_nurse', 'cancelled', 'cancelled_by_client', 'rejected_by_nurse', 'rejected', 'refund_paid'].contains(s)) return true;
-    // cash_confirmed = client paid, NURSE HAS NOT CONFIRMED YET. NOT history — it stays
-    // active/visible until nurse taps Confirm Cash Received. Only cash_received_by_nurse is done.
-
+    // cash_confirmed = client paid, NURSE HAS NOT CONFIRMED YET. NOT history, NOT paid — stays active until nurse taps Confirm Cash Received.
     // Rated = cash already happened (rating only opens after cash).
     if (o['rated'] == true) return true;
     // Period finished + Work Done / Client OK -> History. Same rule as
@@ -971,7 +971,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                               children: [
                                                 Expanded(child: Text('$service • ${_id(o)}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14))),
-                                                Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)), child: Text(s.replaceAll('_', ' ').toUpperCase(), style: const TextStyle(color: Color(0xFF880E4F), fontSize: 10, fontWeight: FontWeight.bold))),
+                                                Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)), child: Text(s == 'cash_confirmed' ? 'CASH PAID - CONFIRM RECEIPT' : s.replaceAll('_', ' ').toUpperCase(), style: const TextStyle(color: Color(0xFF880E4F), fontSize: 10, fontWeight: FontWeight.bold))),
                                               ],
                                             ),
                                             const SizedBox(height: 6),
