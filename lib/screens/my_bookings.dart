@@ -254,6 +254,16 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     return 0;
   }
   bool _isWorkStartConfirmed(Map m) => _workStartConfirmedAt(m) > 0;
+  // 6 BALLS (Client OK ball REMOVED - it is not a step, it is the
+  // confirmation that turns Work Done green).
+  // Work Done: GREEN only after CLIENT confirms work done.
+  // YELLOW while nurse says work done but client has NOT confirmed.
+  bool _isWorkDoneConfirmed(Map m) => m['clientConfirmedFinished'] == true || m['clientOK'] == true || ['client_confirmed_finished', 'cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_status(m));
+  // Cash Paid: GREEN only after NURSE confirms cash received.
+  // YELLOW while client says paid but nurse has NOT confirmed receipt.
+  // cash_confirmed alone = client said paid, NOT nurse confirmed.
+  bool _isCashReceived(Map m) => m['cashReceivedByNurse'] == true || m['nurseConfirmedCash'] == true || m['rated'] == true || ['cash_received_by_nurse', 'completed'].contains(_status(m));
+  bool _isCashPending(Map m) => !_isCashReceived(m) && (['cash_confirmed'].contains(_status(m)) || m['cashPaidToNurse'] == true || m['cashConfirmedByClient'] == true);
   String _workStartWaitingText(Map m) {
     if (_nurseStartedAt(m) <= 0) return 'Work not started yet - period not reached';
     return 'Nurse says work started - Waiting for you to confirm - Timer not started yet';
@@ -781,7 +791,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   // 7 BALLS: 0 Pending, 1 Accepted, 2 Arrived, 3 Start Work (GREEN ONLY after
   // CLIENT confirms - nurse tapping Start Work alone = ORANGE pending, timer
   // still waits for client confirm), 4 Work Done,
-  // 5 Client OK, 6 Cash + Rated
+  // 5 Cash Paid (NO Client OK ball)
   int _step(Map b) {
     final s = _status(b);
     if (s == 'pending') return 0;
@@ -833,7 +843,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   Widget _timelineDot(bool done, {bool pending = false}) {
     return Container(
       width: 26, height: 26,
-      decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : (pending ? Colors.orange : Colors.transparent), border: Border.all(color: pending ? Colors.orange : Colors.white, width: 2)),
+      decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : (pending ? Colors.amber : Colors.transparent), border: Border.all(color: pending ? Colors.amber : Colors.white, width: 2)),
       child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : (pending ? const Icon(Icons.hourglass_top, size: 16, color: Colors.white) : null),
     );
   }
@@ -842,7 +852,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     return Column(children: [
       _timelineDot(done, pending: pending),
       const SizedBox(height: 4),
-      Text(label, textAlign: TextAlign.center, style: TextStyle(color: done ? Colors.greenAccent : (pending ? Colors.orangeAccent : Colors.white70), fontSize: 9, fontWeight: (done || pending) ? FontWeight.bold : FontWeight.normal)),
+      Text(label, textAlign: TextAlign.center, style: TextStyle(color: done ? Colors.greenAccent : (pending ? Colors.yellowAccent : Colors.white70), fontSize: 9, fontWeight: (done || pending) ? FontWeight.bold : FontWeight.normal)),
     ]);
   }
 
@@ -1084,14 +1094,18 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         const SizedBox(height: 12),
         // ===== UBER BANNER - INSIDE CARD =====
         _uberBanner(b),
+        // 6 BALLS: Pending, Accepted, Arrived, Start Work, Work Done, Cash Paid.
+        // NO Client OK ball - client confirming work done turns Work Done GREEN.
+        // Start Work: YELLOW while nurse says started, client not confirmed.
+        // Work Done: YELLOW while nurse says done, client not confirmed.
+        // Cash Paid: YELLOW while client says paid, nurse not confirmed receipt.
         Row(children: [
           Expanded(child: _timelineItem('Pending', step >= 0)),
           Expanded(child: _timelineItem('Accepted', step >= 1)),
           Expanded(child: _timelineItem('Arrived', step >= 2)),
-          Expanded(child: _timelineItem('Start Work', _isWorkStartConfirmed(b), pending: step >= 3 && !_isWorkStartConfirmed(b))),
-          Expanded(child: _timelineItem('Work Done', step >= 4)),
-          Expanded(child: _timelineItem('Client OK', step >= 5)),
-          Expanded(child: _timelineItem('Cash + Rated', step >= 6)),
+          Expanded(child: _timelineItem('Start Work', _isWorkStartConfirmed(b), pending: _nurseStartedAt(b) > 0 && !_isWorkStartConfirmed(b))),
+          Expanded(child: _timelineItem('Work Done', _isWorkDoneConfirmed(b), pending: _status(b) == 'work_done_by_nurse' && !_isWorkDoneConfirmed(b))),
+          Expanded(child: _timelineItem('Cash Paid', _isCashReceived(b), pending: _isCashPending(b))),
         ]),
         const SizedBox(height: 12),
         Container(
