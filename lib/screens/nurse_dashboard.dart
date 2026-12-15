@@ -1,4 +1,4 @@
-import 'dart:async';
+ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -142,7 +142,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     return s;
   }
 
-  // 7 BALLS: 0=Pending, 1=Accepted, 2=Arrived, 3=Start Work (GREEN ONLY after CLIENT confirms; nurse tap alone = ORANGE pending), 4=Work Done, 5=Client OK, 6=Cash+Rated
+  // 6 BALLS: 0=Pending, 1=Accepted, 2=Arrived, 3=Start Work, 4=Work Done, 5=Cash Paid. NO Client OK ball.
   int _step(Map o) {
     if (o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true || o['cashPaidToNurse'] == true) return 6;
     if (o['clientConfirmedFinished'] == true || o['clientOK'] == true) return 5;
@@ -219,6 +219,15 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   int _nurseStartedAt(Map o) => _num(o['nurseStartedWorkAt'] ?? o['workStartedAt'] ?? o['startWorkAt'] ?? o['startAt'] ?? 0).toInt();
   int _clientStartedAt(Map o) => _num(o['clientConfirmedWorkStartAt'] ?? o['clientConfirmedStartAt'] ?? o['clientStartedWorkAt'] ?? 0).toInt();
   bool _isWorkStartConfirmed(Map o) => _workStartConfirmedAt(o) > 0;
+  // 6 BALLS (Client OK ball REMOVED - it is not a step, it is the
+  // confirmation that turns Work Done green).
+  // Work Done: GREEN only after CLIENT confirms work done.
+  // YELLOW while nurse says work done but client has NOT confirmed.
+  bool _isWorkDoneConfirmed(Map o) => o['clientConfirmedFinished'] == true || o['clientOK'] == true || ['client_confirmed_finished', 'cash_confirmed', 'cash_received_by_nurse', 'completed'].contains(_normStatus(o));
+  // Cash Paid: GREEN only after NURSE confirms cash received.
+  // YELLOW while client says paid but nurse has NOT confirmed receipt.
+  bool _isCashReceived(Map o) => o['cashReceivedByNurse'] == true || o['nurseConfirmedCash'] == true || o['rated'] == true || ['cash_received_by_nurse', 'completed'].contains(_normStatus(o));
+  bool _isCashPending(Map o) => !_isCashReceived(o) && (['cash_confirmed'].contains(_normStatus(o)) || o['cashPaidToNurse'] == true || o['cashConfirmedByClient'] == true);
   int _workStartConfirmedAt(Map o) {
     final explicit = _num(o['workStartConfirmedAt'] ?? 0).toInt();
     if (explicit > 0) return explicit;
@@ -734,6 +743,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     if (status == 'work_done_by_nurse') update['workDoneAt'] = now;
     if (status == 'client_confirmed_finished') update['clientConfirmedAt'] = now;
     if (status == 'cash_confirmed') update['cashConfirmedAt'] = now;
+    if (status == 'cash_received_by_nurse') { update['cashReceivedByNurse'] = true; update['nurseConfirmedCash'] = true; update['cashReceivedAt'] = now; }
     final clientUid = (o['clientId'] ?? o['clientUid'] ?? o['userId'] ?? '').toString();
     final clientEmail = (o['clientEmail'] ?? o['client_email'] ?? '').toString();
     final clientEmailKey = clientEmail.toLowerCase().replaceAll(RegExp(r'[.#\$@\[\]]'), '_');
@@ -818,7 +828,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
   // (orange hourglass, NOT green). Before this fix, status 'in_progress'
   // alone made the ball green while the text said "Waiting for client".
   Widget _timelineDot(bool done, {bool pending = false}) {
-    return Container(width: 26, height: 26, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : (pending ? Colors.orange : Colors.transparent), border: Border.all(color: pending ? Colors.orange : Colors.white, width: 2)), child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : (pending ? const Icon(Icons.hourglass_top, size: 16, color: Colors.white) : null));
+    return Container(width: 26, height: 26, decoration: BoxDecoration(shape: BoxShape.circle, color: done ? Colors.green : (pending ? Colors.amber : Colors.transparent), border: Border.all(color: pending ? Colors.amber : Colors.white, width: 2)), child: done ? const Icon(Icons.check, size: 16, color: Colors.white) : (pending ? const Icon(Icons.hourglass_top, size: 16, color: Colors.white) : null));
   }
 
   void _toast(String m) { if (!mounted) return; ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m))); }
@@ -857,7 +867,7 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
     // Active = NOT History. cash_confirmed must NOT count as active -
     // that was why the top still said Active: 1 for a finished booking.
     final active = _offers.where((e) => !_isHistory(e) && ['accepted', 'on_the_way', 'arrived', 'in_progress', 'close', 'work_done_by_nurse', 'client_confirmed_finished', 'cancel_requested'].contains(_normStatus(e))).length;
-    final labels = ['Pending', 'Accepted', 'Arrived', 'Start Work', 'Work Done', 'Client OK', 'Cash + Rated'];
+    final labels = ['Pending', 'Accepted', 'Arrived', 'Start Work', 'Work Done', 'Cash Paid'];
 
     return Scaffold(
       key: _scaffoldKey,
@@ -981,12 +991,14 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                             if (o['address'] != null) Text('Address: ${o['address']}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
                                             if (_showsCountdown(o)) Padding(padding: const EdgeInsets.only(top: 6), child: Container(width: double.infinity, padding: const EdgeInsets.all(10), decoration: BoxDecoration(color: Colors.black.withOpacity(0.35), borderRadius: BorderRadius.circular(10)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_periodDone(o) ? 'TIME REACHED - Work Done now open - Nurse still LOCKED until cash' : 'TIME LEFT: ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold, fontSize: 15)), if (_periodEndMs(o) > 0) Padding(padding: const EdgeInsets.only(top: 2), child: Text('Period ends: ${_date(_periodEndMs(o))} - Work Done LOCKED until period reaches', style: const TextStyle(color: Colors.white70, fontSize: 11)))]))),
                                             const SizedBox(height: 10),
-                                            Row(children: List.generate(7, (idx) {
-                                              // idx 3 = Start Work: green ONLY after client confirms.
-                                              // Nurse tapped Start Work alone = orange pending.
-                                              final pending = idx == 3 && step >= 3 && !_isWorkStartConfirmed(o);
-                                              final done = idx == 3 ? _isWorkStartConfirmed(o) : idx <= step;
-                                              return Expanded(child: Column(children: [ _timelineDot(done, pending: pending), const SizedBox(height: 4), Text(labels[idx], textAlign: TextAlign.center, style: TextStyle(color: done ? Colors.greenAccent : (pending ? Colors.orangeAccent : Colors.white70), fontSize: 9, fontWeight: (done || pending) ? FontWeight.bold : FontWeight.normal)) ]));
+                                            // 6 BALLS: Pending, Accepted, Arrived, Start Work, Work Done, Cash Paid.
+                                            // NO Client OK ball - client confirming work done turns Work Done GREEN.
+                                            // Start Work / Work Done / Cash Paid: YELLOW while waiting for the
+                                            // other side, GREEN only after the other side confirms.
+                                            Row(children: List.generate(6, (idx) {
+                                              final pending = idx == 3 ? (_nurseStartedAt(o) > 0 && !_isWorkStartConfirmed(o)) : idx == 4 ? (_normStatus(o) == 'work_done_by_nurse' && !_isWorkDoneConfirmed(o)) : idx == 5 ? _isCashPending(o) : false;
+                                              final done = idx == 3 ? _isWorkStartConfirmed(o) : idx == 4 ? _isWorkDoneConfirmed(o) : idx == 5 ? _isCashReceived(o) : idx <= step;
+                                              return Expanded(child: Column(children: [ _timelineDot(done, pending: pending), const SizedBox(height: 4), Text(labels[idx], textAlign: TextAlign.center, style: TextStyle(color: done ? Colors.greenAccent : (pending ? Colors.yellowAccent : Colors.white70), fontSize: 9, fontWeight: (done || pending) ? FontWeight.bold : FontWeight.normal)) ]));
                                             })),
                                             const SizedBox(height: 10),
                                             Container(
@@ -1014,11 +1026,45 @@ class _NurseDashboardScreenState extends State<NurseDashboardScreen> {
                                                 if (s == 'on_the_way') ElevatedButton(onPressed: () => _updateStatus(o, 'arrived'), child: const Text('Arrived')),
                                                 if (s == 'arrived') ElevatedButton(onPressed: () => _updateStatus(o, 'in_progress'), child: const Text('Start Work')),
                                                 if (s == 'in_progress' || s == 'close') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'work_done_by_nurse') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Work Done' : 'Work Done LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
-                                                if (s == 'work_done_by_nurse') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'client_confirmed_finished') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.blue : Colors.grey), child: Text(_canFinishSteps(o) ? 'Client OK' : 'Client OK LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
-                                                if (s == 'client_confirmed_finished') ElevatedButton(onPressed: () => _canFinishSteps(o) ? _updateStatus(o, 'cash_confirmed') : _toastPeriodLocked(o), style: ElevatedButton.styleFrom(backgroundColor: _canFinishSteps(o) ? Colors.green : Colors.grey), child: Text(_canFinishSteps(o) ? 'Cash + Rated' : 'Cash LOCKED - ${_periodCountdownText(o)}', style: const TextStyle(color: Colors.white))),
+                                                if (s == 'work_done_by_nurse') const Padding(padding: EdgeInsets.only(top: 6), child: Text('You said Work Done - Work Done ball is YELLOW until CLIENT confirms. Wait for client.', style: TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                if (s == 'client_confirmed_finished') const Padding(padding: EdgeInsets.only(top: 6), child: Text('Work Done confirmed by client - Waiting for CLIENT to pay cash. Cash Paid ball stays empty until client pays.', style: TextStyle(color: Colors.yellow, fontWeight: FontWeight.bold))),
+                                                if (s == 'cash_confirmed') ElevatedButton(onPressed: () => _updateStatus(o, 'cash_received_by_nurse'), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: const Text('Confirm Cash Received', style: TextStyle(color: Colors.white))),
                                                 // PATCHED: Call Client - ONLY after successful booking, ONLY this booking's client.
                                                 if (_isSuccessfulBooking(o) && _clientPhone(o).isNotEmpty)
                                                   ElevatedButton.icon(onPressed: () => _callClient(o), icon: const Icon(Icons.call, color: Colors.white, size: 18), label: const Text('Call Client', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.green)),
+                                                ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
+                                                // PATCHED: Test Sound button removed - all sound muted in dashboard.
+                                                if (_isHistory(o)) OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(o), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                      if (_cardsHidden)
+                        Positioned(
+                          left: 12, right: 12, bottom: 12,
+                          child: Row(
+                            children: [
+                              Expanded(child: ElevatedButton(onPressed: () => setState(() => _hideCardsManual = !_hideCardsManual), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: Text(_hideCardsManual ? 'Show Cards' : 'Hide - Clear Map', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)))),
+                            ],
+                          ),
+                        ),
+                      Positioned(
+                        top: 10, right: 10,
+                        child: ElevatedButton(onPressed: () => setState(() => _hideCardsManual = !_hideCardsManual), style: ElevatedButton.styleFrom(backgroundColor: Colors.white), child: Text(_hideCardsManual ? 'Show Cards' : 'Hide - Clear Map', style: const TextStyle(color: Color(0xFF880E4F), fontWeight: FontWeight.bold))),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+}                                         ElevatedButton.icon(onPressed: () => _callClient(o), icon: const Icon(Icons.call, color: Colors.white, size: 18), label: const Text('Call Client', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), style: ElevatedButton.styleFrom(backgroundColor: Colors.green)),
                                                 ElevatedButton(onPressed: () => _openMaps(o), style: ElevatedButton.styleFrom(backgroundColor: yellowBtn), child: const Text('NAVIGATE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold))),
                                                 // PATCHED: Test Sound button removed - all sound muted in dashboard.
                                                 if (_isHistory(o)) OutlinedButton.icon(onPressed: () => _deleteHistoryBooking(o), icon: const Icon(Icons.delete, color: Colors.red), label: const Text('Delete', style: TextStyle(color: Colors.red)), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red))),
