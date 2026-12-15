@@ -15,7 +15,7 @@ class TermsAndConditionsPage extends StatelessWidget {
             _section('1. Acceptance'),
             _card('By using Love Care Global, you agree to these Terms, Privacy Policy, Community Guidelines, Refund Policy and Health Disclaimer. If you do not agree, do not use the app.'),
             _section('2. Who Can Use'),
-            _card('You must be 18 years or older. Nurses must upload real Photo, Video, Phone, ID and Nursing Certificate and wait for CEO approval. Clients must verify email before login. One person cannot be both Nurse and Client with same phone / email.'),
+            _card('You must be 18 years or older. Nurses must upload real Photo, Video, Phone, ID and Nursing Certificate and wait for CEO approval. Clients must verify phone number with OTP before login. One person cannot be both Nurse and Client with same phone number.'),
             _section('3. Emergency Disclaimer - IMPORTANT'),
             _card('Love Care Global does NOT provide emergency medical services. We do NOT provide ambulance. For emergencies, call Ambulance / 112 or go to nearest hospital immediately. See full Health Disclaimer page.'),
             _section('4. Nurses Are Independent, Not Employees'),
@@ -25,7 +25,7 @@ class TermsAndConditionsPage extends StatelessWidget {
             _section('6. Cancellations & Refunds'),
             _card('See Refund Policy page. Only the 20% booking fee is handled by Love Care. 80% paid to Nurse after work is between Client and Nurse, unless Nurse did not show up or did not work - then report for CEO review.'),
             _section('7. Your Account'),
-            _card('Keep password secret. You are responsible for all activity on your account. If your account is hacked, tell us immediately. We can suspend or delete accounts that break rules, use fake identity, or commit fraud.'),
+            _card('Keep your phone, OTP and password secret. You are responsible for all activity on your account. If your account is hacked, tell us immediately. We can suspend or delete accounts that break rules, use fake identity, or commit fraud.'),
             _section('8. Limitation of Liability'),
             _card('To the maximum allowed by Ghana law, Love Care Global is not liable for indirect loss, or for actions of independent Nurses / Clients. Our liability for any booking is limited to the 20% booking fee paid for that booking.'),
             _section('9. Governing Law'),
@@ -38,7 +38,26 @@ class TermsAndConditionsPage extends StatelessWidget {
       ),
     );
   }
-  static Widget _header(String t) => Container(width: double.infinity, padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)), child: Text(t, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))));
-  static Widget _section(String t) => Padding(padding: const EdgeInsets.only(top: 16, bottom: 6), child: Align(alignment: Alignment.centerLeft, child: Text(t, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF880E4F)))));
-  static Widget _card(String t) => Container(width: double.infinity, padding: const EdgeInsets.all(14), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)), child: Text(t, style: const TextStyle(fontSize: 13, height: 1.5, color: Color(0xFF333333))));
+
+  static Widget _header(String t) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+        child: Text(t, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
+      );
+
+  static Widget _section(String t) => Padding(
+        padding: const EdgeInsets.only(top: 16, bottom: 6),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(t, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
+        ),
+      );
+
+  static Widget _card(String t) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+        child: Text(t, style: const TextStyle(fontSize: 14, color: Colors.black87)),
+      );
 }
