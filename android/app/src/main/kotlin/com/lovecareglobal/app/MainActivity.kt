@@ -1,4 +1,4 @@
-package com.lovecareglobal.homenursing
+package com.ecareglobal.love_care_global
 
 import io.flutter.embedding.android.FlutterActivity
 
