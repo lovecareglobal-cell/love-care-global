@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.love_care_global"
+    namespace = "com.lovecareglobal.app"
     compileSdk = 35
     ndkVersion = "27.0.12077973"
 
@@ -21,7 +21,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.love_care_global"
+        applicationId = "com.lovecareglobal.app"
         minSdk = 23
         targetSdk = 35
         versionCode = flutterVersionCode.toInteger()
