@@ -1,4 +1,4 @@
-package com.example.love_care_global
+package com.lovecareglobal.app
 
 import io.flutter.embedding.android.FlutterActivity
 
