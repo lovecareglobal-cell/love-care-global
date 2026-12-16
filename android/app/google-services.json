@@ -8,44 +8,7 @@
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1062578660694:android:df04f104993d2ae6bce2f7",
-        "android_client_info": {
-          "package_name": "com.ecareglobal.love_care_global"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "1062578660694-42n9ahn6bg071muuggefg6bri9mao1nb.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "com.ecareglobal.love_care_global",
-            "certificate_hash": "d438e43816d0db840e621feb46a6962c7560d7ce"
-          }
-        },
-        {
-          "client_id": "1062578660694-0hsgkhhrpgiqlnb2s5s6o088d2241qba.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyCdIXFF9gHMEzH_ARBKCxTvE6Imd0qfzKQ"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "1062578660694-0hsgkhhrpgiqlnb2s5s6o088d2241qba.apps.googleusercontent.com",
-              "client_type": 3
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:1062578660694:android:b8f3cc536c8a9a45bce2f7",
+        "mobilesdk_app_id": "1:1062578660694:android:b0c18c08959aa8c1bce2f7",
         "android_client_info": {
           "package_name": "com.lovecareglobal.app"
         }
