@@ -109,7 +109,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     final androidPlugin = plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     await _deleteOldLoveCareChannels(androidPlugin);
     await androidPlugin?.createNotificationChannel(channel);
-    final title = (message.data['title'] ?? message.notification?.title ?? 'Love Care Global').toString();
+    final title = (message.data['title'] ?? message.notification?.title ?? 'Joppa').toString();
     final body = (message.data['body'] ?? message.notification?.body ?? 'You have a new booking offer').toString();
     final int nid = DateTime.now().millisecondsSinceEpoch.remainder(100000);
     await plugin.show(
@@ -332,7 +332,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-        title: 'Love Care Global',
+        title: 'Joppa',
         debugShowCheckedModeBanner: false,
         locale: const Locale('en'),
         theme: ThemeData(
@@ -728,14 +728,14 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('How Love Care Works', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('How Joppa Works', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold)),
         content: const SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               Text('WARNING:  EMERGENCY DISCLAIMER:', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
-              Text('This app does NOT provide emergency medical services. For emergencies, call Ambulance / 112 or go to nearest hospital immediately. Love Care Global is for non-emergency home care only.'),
+              Text('This app does NOT provide emergency medical services. For emergencies, call Ambulance / 112 or go to nearest hospital immediately. Joppa is for non-emergency home care only.'),
               SizedBox(height: 10),
               Text('1. NURSE:', style: TextStyle(fontWeight: FontWeight.bold)),
               Text('Registers with Photo + Video + Phone. Waits for CEO Approval. Cannot login until approved.'),
@@ -778,7 +778,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
                   children: [
                     GestureDetector(
                       onTap: _handleSecretTap,
-                      child: const Column(children: [Icon(Icons.favorite, color: Colors.white, size: 64), SizedBox(height: 8), Text('EMPOWERED BY LOVE CARE GLOBAL HOME NURSING', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))]),
+                      child: const Column(children: [Icon(Icons.favorite, color: Colors.white, size: 64), SizedBox(height: 8), Text('EMPOWERED BY JOPPA HOME NURSING', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))]),
                     ),
                     const SizedBox(height: 8),
                     const SizedBox(height: 8),
@@ -811,7 +811,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
                       ],
                     ),
                     const SizedBox(height: 10),
-                    const Text('(c) 2026 Love Care Global - Accra, Ghana', style: TextStyle(color: Colors.white60, fontSize: 11)),
+                    const Text('(c) 2026 Joppa - Accra, Ghana', style: TextStyle(color: Colors.white60, fontSize: 11)),
                     const SizedBox(height: 20),
                   ],
                 ),
@@ -862,7 +862,7 @@ class _LoveCareDrawer extends StatelessWidget {
               children: const [
                 Icon(Icons.favorite, color: Colors.white, size: 40),
                 SizedBox(height: 6),
-                Text('LOVE CARE GLOBAL HOME NURSING', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                Text('JOPPA HOME NURSING', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                 SizedBox(height: 4),
                 Text('Trusted Care, With Love\nAccra, Ghana', style: TextStyle(color: Colors.white70, fontSize: 12)),
               ],
@@ -889,7 +889,7 @@ class _LoveCareDrawer extends StatelessWidget {
           ),
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: Text('(c) 2026 Love Care Global\nlovecareglobal@gmail.com', style: TextStyle(color: Colors.grey, fontSize: 11)),
+            child: Text('(c) 2026 Joppa\nlovecareglobal@gmail.com', style: TextStyle(color: Colors.grey, fontSize: 11)),
           ),
         ],
       ),
