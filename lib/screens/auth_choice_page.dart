@@ -18,7 +18,7 @@ class AuthChoicePage extends StatelessWidget {
               const Icon(Icons.favorite, color: Colors.white, size: 80),
               const SizedBox(height: 16),
               const Text(
-                'Love Care Global',
+                'Joppa Love Care',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: Colors.white,
