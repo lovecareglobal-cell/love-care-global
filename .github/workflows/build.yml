@@ -163,7 +163,6 @@ jobs:
           t = p.read_text()
           key = "${{ secrets.GOOGLE_MAPS_API_KEY }}"
           if "com.google.android.geo.API_KEY" not in t:
-              # Insert meta-data right after opening <application ...> tag
               t = re.sub(r'(<application[^>]*>)', r'\1\n        <meta-data android:name="com.google.android.geo.API_KEY" android:value="' + key + '"/>', t, count=1)
           p.write_text(t)
           print("=== Manifest API_KEY lines (key hidden) ===")
@@ -191,9 +190,9 @@ jobs:
           PYEOF
           dart run flutter_launcher_icons
 
-      - name: Set App Name to Love Care Global
+      - name: Set App Name to Joppa Homecare
         run: |
-          sed -i 's/android:label="[^"]*"/android:label="Love Care Global"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="[^"]*"/android:label="Joppa Homecare"/' android/app/src/main/AndroidManifest.xml
           grep -n "android:label" android/app/src/main/AndroidManifest.xml
 
       - name: Restore PERMANENT Release Keystore
@@ -215,7 +214,6 @@ jobs:
           p = pathlib.Path("android/app/build.gradle.kts")
           t = p.read_text()
           if "keystoreProperties" not in t:
-              # Load key.properties at top
               t = "import java.util.Properties\nimport java.io.FileInputStream\n\n" + t
               t = t.replace("android {", """val keystoreProperties = Properties()
           val keystorePropertiesFile = rootProject.file("key.properties")
@@ -223,7 +221,6 @@ jobs:
               keystoreProperties.load(FileInputStream(keystorePropertiesFile))
           }
           android {""", 1)
-          # Add signingConfigs release
           if 'create("release")' not in t:
               t = t.replace("android {", """android {
               signingConfigs {
@@ -234,10 +231,8 @@ jobs:
                       storePassword = keystoreProperties["storePassword"] as String
                   }
               }""", 1)
-          # Use release signing in release buildType
           t = re.sub(r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)', 'signingConfig = signingConfigs.getByName("release")', t)
           if 'signingConfigs.getByName("release")' not in t:
-              # Insert inside release { } block
               t = re.sub(r'(release\s*\{)', r'\1\n            signingConfig = signingConfigs.getByName("release")', t, count=1)
           p.write_text(t)
           print(t)
