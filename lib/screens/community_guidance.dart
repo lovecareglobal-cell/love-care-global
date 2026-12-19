@@ -11,7 +11,7 @@ class CommunityGuidelinesPage extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            _header('💜 Love Care Global - Community Guidelines\nLast Updated: 23 Nov 2026'),
+            _header('💜 Joppa Homecare - Community Guidelines\nLast Updated: 19 Dec 2026'),
             _section('1. Be Honest'),
             _card('Nurses: Only upload your REAL photo, video, ID and certificate. No fake identity.\nClients: Use your real name and phone. Fake accounts will be banned.'),
             _section('2. Payment - 20/80 Rule (READ CAREFULLY)'),
@@ -27,7 +27,7 @@ class CommunityGuidelinesPage extends StatelessWidget {
             _section('7. How to Report / Block (User-Generated Content)'),
             _card('To REPORT a user, photo, video or message:\nChat > Tap user name > Report > Choose reason > Submit. CEO reviews within 24 hours.\nTo BLOCK a user:\nChat > Tap user name > Block. Blocked user cannot message you again.\nTo report serious abuse: Email lovecareglobal@gmail.com with screenshots.\nWe review all reports. Content that breaks these rules is removed.'),
             _section('8. No Sharing Personal Data in Chat'),
-            _card('Do not share bank PIN, OTP, password, or ID number in chat. CEO / Love Care will NEVER ask for your password or OTP.'),
+            _card('Do not share bank PIN, OTP, password, or ID number in chat. CEO / Joppa Homecare will NEVER ask for your password or OTP.'),
             const SizedBox(height: 20),
           ],
         ),
