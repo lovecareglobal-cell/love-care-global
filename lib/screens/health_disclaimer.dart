@@ -11,15 +11,15 @@ class HealthDisclaimerPage extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            _header('⚠️ Love Care Global - Health Disclaimer\nLast Updated: 23 Nov 2026'),
+            _header('⚠️ Joppa Homecare - Health Disclaimer\nLast Updated: 19 Dec 2026'),
             _section('NOT Emergency Service'),
-            _card('Love Care Global does NOT provide emergency medical services. We do NOT provide ambulance. We do NOT provide emergency hospital care.\nFor emergencies, call Ambulance / 112 or go to nearest hospital IMMEDIATELY. Do NOT wait for a Nurse in the app.'),
+            _card('Joppa Homecare does NOT provide emergency medical services. We do NOT provide ambulance. We do NOT provide emergency hospital care.\nFor emergencies, call Ambulance / 112 or go to nearest hospital IMMEDIATELY. Do NOT wait for a Nurse in the app.'),
             _section('Non-Emergency Home Care Only'),
             _card('Nurses in this app provide non-emergency home care only: companionship, bathing, feeding, medication reminders, wound care support, elderly care, post-hospital home support, as agreed with Client.'),
             _section('No Diagnosis, No Prescription'),
             _card('Nurses in this app do NOT diagnose diseases and do NOT prescribe medicine. Always follow your doctor\'s advice. If Nurse advice conflicts with your doctor, follow your doctor. If you are unsure, ask your doctor or go to hospital.'),
             _section('No Guarantee'),
-            _card('We do not guarantee cure, recovery, or any medical outcome. Every patient is different. Nurses are independent caregivers, not employees of Love Care Global.'),
+            _card('We do not guarantee cure, recovery, or any medical outcome. Every patient is different. Nurses are independent caregivers, not employees of Joppa Homecare.'),
             _section('If Condition Gets Worse'),
             _card('If patient condition gets worse - difficulty breathing, chest pain, heavy bleeding, unconscious, seizure - STOP home care, call 112 / Ambulance, go to hospital immediately.'),
             const SizedBox(height: 20),
