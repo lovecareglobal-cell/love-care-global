@@ -13,7 +13,8 @@ class PrivacyPolicyPage extends StatelessWidget {
       body: const SingleChildScrollView(
         padding: EdgeInsets.all(20),
         child: Text(
-          'LoveCare Global - Privacy Policy\n\n'
+          'Joppa Homecare - Privacy Policy\n\n'
+          'Last Updated: 19 December 2026\n\n'
           'We respect your privacy.\n\n'
           '1. What we collect: Name, phone, email, location for bookings, care needs.\n\n'
           '2. How we use it: To match you with nurses, manage bookings, payments, support.\n\n'
