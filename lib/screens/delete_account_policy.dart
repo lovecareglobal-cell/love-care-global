@@ -11,7 +11,7 @@ class DeleteAccountPolicyPage extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            _header('💜 Love Care Global - Delete Account Policy\nLast Updated: 23 Nov 2026'),
+            _header('💜 Joppa Homecare - Delete Account Policy\nLast Updated: 19 Dec 2026'),
             _section('What Happens When You Delete?'),
             _card('Your account is PERMANENTLY DELETED, not just deactivated.\n• Your profile, photo, video, phone, email, chats, bookings history are deleted within 30 days.\n• You will be logged out immediately and cannot login again with same account.\n• You will lose access to bookings, refunds in progress, and history.\n• Anonymous booking receipts may be kept for legal / tax only - no name, no phone, no photo.'),
             _section('Before You Delete'),
