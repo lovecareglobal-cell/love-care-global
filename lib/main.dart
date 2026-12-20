@@ -47,6 +47,8 @@ import 'services/push_service.dart'; // WAKE-UP SOUND: creates love_care_alerts_
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:firebase_database/firebase_database.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:geolocator/geolocator.dart';
 // ALL SCREENS
 // NEW 20/80 RULE: 50% DELETED, Increase Payment DELETED, Nurse Withdrawal DELETED.
 // Client pays 20% CEO fee in app. Nurse cash 80% paid CASH by client after work. CEO never pays nurse.
@@ -391,7 +393,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           '/delete-account': (context) => DeleteAccountPolicyPage(),
           '/terms': (context) => TermsAndConditionsPage(),
           '/health-disclaimer': (context) => HealthDisclaimerPage(),
-          '/home': (context) => LoveCareHomePage(),
+          '/home': (context) => const GuestMapHomePage(),
           '/lc-ceo-9x7k2q-2026': (context) => const CEOPasswordGate(),
           '/ceo-control': (context) => CeoControlPage(),
           '/ceo-complainant': (context) => CEOComplainantScreen(),
@@ -416,10 +418,10 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           '/chat-room': (context) => ChatRoomScreen(),
           '/nurse-group-chat': (context) => NurseGroupChatScreen(),
           '/alert-settings': (context) => AlertSettingsScreen(),
-          '/book-nurse': (context) => FirebaseAuth.instance.currentUser == null ? GuestBookingGatePage() : BookNurseScreen(),
-          '/client-dashboard': (context) => FirebaseAuth.instance.currentUser == null ? GuestBookingGatePage() : ClientDashboardScreen(),
+          '/book-nurse': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : BookNurseScreen(),
+          '/client-dashboard': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : ClientDashboardScreen(),
           '/client-settings': (context) => ClientSettingsScreen(),
-          '/my-bookings': (context) => FirebaseAuth.instance.currentUser == null ? GuestBookingGatePage() : MyBookingsScreen(),
+          '/my-bookings': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : MyBookingsScreen(),
           '/my-job-offer': (context) => MyJobOffersScreen(),
           '/my-job-offers': (context) => MyJobOffersScreen(),
           '/nurse-settings': (context) => NurseSettingsScreen(),
@@ -468,7 +470,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
               return null;
           }
         },
-        onUnknownRoute: (settings) => MaterialPageRoute(builder: (context) => LoveCareHomePage()),
+        onUnknownRoute: (settings) => MaterialPageRoute(builder: (context) => const GuestMapHomePage()),
     );
   }
 }
@@ -577,7 +579,7 @@ class StartupGate extends StatelessWidget {
   }
   // Cold launch: ALWAYS homepage. Never auto-jump to Login/Dashboard.
   Future<Widget> _decide() async {
-    return LoveCareHomePage();
+    return const GuestMapHomePage();
   }
   @override
   Widget build(BuildContext context) {
@@ -694,6 +696,133 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
     );
   }
 }
+
+// ================= GUEST MAP HOME (Uber style) =================
+// Opens straight to map + live nurses. No login to browse.
+// Book a Nurse: guest -> client registration/login, logged in -> client_dashboard.
+class GuestMapHomePage extends StatefulWidget {
+  const GuestMapHomePage({super.key});
+  @override State<GuestMapHomePage> createState() => _GuestMapHomePageState();
+}
+class _GuestMapHomePageState extends State<GuestMapHomePage> {
+  GoogleMapController? _map;
+  LatLng _center = const LatLng(5.6037, -0.1870); // Accra default
+  Map<String, Map<String, dynamic>> _locations = {};
+  Map<String, Map<String, dynamic>> _online = {};
+  int _secretTaps = 0;
+  DateTime _lastTap = DateTime.now();
+  @override void initState() {
+    super.initState();
+    _listen('nurse_locations', (m) => _locations = m);
+    _listen('onlineNurses', (m) => _online = m);
+    _myLocation();
+  }
+  void _listen(String node, void Function(Map<String, Map<String, dynamic>>) set) {
+    FirebaseDatabase.instance.ref(node).onValue.listen((e) {
+      final out = <String, Map<String, dynamic>>{};
+      if (e.snapshot.value is Map) {
+        (e.snapshot.value as Map).forEach((k, v) {
+          if (v is Map) out[k.toString()] = Map<String, dynamic>.from(v);
+        });
+      }
+      if (mounted) setState(() => set(out));
+    }, onError: (_) {});
+  }
+  Future<void> _myLocation() async {
+    try {
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
+      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
+      _center = LatLng(pos.latitude, pos.longitude);
+      _map?.animateCamera(CameraUpdate.newLatLngZoom(_center, 14));
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+  double _d(dynamic v) => double.tryParse('${v ?? 0}') ?? 0;
+  Set<Marker> get _markers {
+    final markers = <Marker>{};
+    final ids = {..._locations.keys, ..._online.keys};
+    for (final id in ids) {
+      final loc = _locations[id] ?? {};
+      final on = _online[id] ?? {};
+      final lat = _d(loc['lat'] ?? loc['latitude'] ?? on['lat'] ?? on['latitude']);
+      final lng = _d(loc['lng'] ?? loc['longitude'] ?? on['lng'] ?? on['longitude']);
+      if (lat == 0 && lng == 0) continue;
+      final status = '${on['status'] ?? on['availability'] ?? ''}'.toLowerCase();
+      if (status.contains('offline') || status.contains('busy')) continue;
+      if (on['isBusy'] == true) continue;
+      final name = '${on['name'] ?? on['fullName'] ?? on['nurseName'] ?? 'Nurse'}';
+      markers.add(Marker(
+        markerId: MarkerId(id),
+        position: LatLng(lat, lng),
+        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose),
+        infoWindow: InfoWindow(title: name, snippet: 'Available nurse - tap Book a Nurse'),
+        onTap: _bookNurse,
+      ));
+    }
+    return markers;
+  }
+  void _bookNurse() {
+    if (FirebaseAuth.instance.currentUser != null) {
+      Navigator.pushNamed(context, '/client-dashboard');
+    } else {
+      Navigator.pushNamed(context, '/client-login');
+    }
+  }
+  void _secret() {
+    final now = DateTime.now();
+    if (now.difference(_lastTap).inSeconds > 2) _secretTaps = 0;
+    _lastTap = now;
+    if (++_secretTaps >= 5) { _secretTaps = 0; Navigator.pushNamed(context, '/lc-ceo-9x7k2q-2026'); }
+  }
+  @override Widget build(BuildContext context) {
+    final count = _markers.length;
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white,
+        title: GestureDetector(onTap: _secret, child: const Text('JOPPA HOMECARE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18))),
+      ),
+      drawer: const _LoveCareDrawer(),
+      body: Stack(children: [
+        GoogleMap(
+          initialCameraPosition: CameraPosition(target: _center, zoom: 13),
+          onMapCreated: (c) => _map = c,
+          markers: _markers,
+          myLocationEnabled: true,
+          myLocationButtonEnabled: true,
+          zoomControlsEnabled: false,
+        ),
+        Positioned(left: 16, right: 16, bottom: 20, child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 12)]),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(count > 0 ? '$count nurse${count == 1 ? '' : 's'} live near you' : 'Live nurses will appear on the map', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
+            const SizedBox(height: 4),
+            StreamBuilder<DatabaseEvent>(
+              stream: FirebaseDatabase.instance.ref('config/rates').onValue,
+              builder: (context, snap) {
+                double rate = 0;
+                try {
+                  final v = snap.data?.snapshot.value;
+                  if (v is Map) {
+                    final g = v['GHS'] ?? v['ghs'];
+                    if (g is Map) rate = _d(g['hourly'] ?? g['rate']);
+                    if (rate <= 0) rate = _d(v['cedisPerHour'] ?? v['cedis'] ?? v['ghs']);
+                  }
+                } catch (_) {}
+                return Text(rate > 0 ? 'GHS ${rate.toStringAsFixed(rate % 1 == 0 ? 0 : 2)}/hour - price set by CEO, same as Book Nurse' : 'Price shown when you book', style: const TextStyle(color: Colors.black54, fontSize: 13));
+              },
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton(onPressed: _bookNurse, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: const Text('Book a Nurse', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17))),
+          ]),
+        )),
+      ]),
+    );
+  }
+}
+
 class LoveCareHomePage extends StatefulWidget {
   const LoveCareHomePage({super.key});
   @override
@@ -730,7 +859,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
     if (FirebaseAuth.instance.currentUser != null) {
       Navigator.pushNamed(context, '/client-dashboard');
     } else {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => GuestBookingGatePage(service: service)));
+      Navigator.pushNamed(context, '/client-login');
     }
   }
   void _showAboutPopup() {
@@ -1021,9 +1150,19 @@ class _LoveCareDrawer extends StatelessWidget {
               ],
             ),
           ),
-          _tile(context, Icons.home, 'Home', () => _go(context, '/home')),
-          _tile(context, Icons.medical_services, 'Book Now', () => _go(context, '/client-dashboard')),
-          _tile(context, Icons.login, 'Login / Register', () => _go(context, '/auth-choice')),
+          _tile(context, Icons.map, 'Home - Live Map', () => _go(context, '/home')),
+          _tile(context, Icons.medical_services, 'Book a Nurse', () {
+            Navigator.pop(context);
+            if (FirebaseAuth.instance.currentUser != null) {
+              Navigator.pushNamed(context, '/client-dashboard');
+            } else {
+              Navigator.pushNamed(context, '/client-login');
+            }
+          }),
+          _tile(context, Icons.person_add, 'Join as Nurse', () => _go(context, '/nurse-registration')),
+          _tile(context, Icons.login, 'Nurse Login', () => _go(context, '/nurse-login')),
+          _tile(context, Icons.person_add_alt, 'Client Registration', () => _go(context, '/client-registration')),
+          _tile(context, Icons.person, 'Client Login', () => _go(context, '/client-login')),
           _tile(context, Icons.sos, 'SOS / Emergency', () => _go(context, '/sos')),
           const Divider(),
           const Padding(
