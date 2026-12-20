@@ -49,6 +49,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:geocoding/geocoding.dart';
 // ALL SCREENS
 // NEW 20/80 RULE: 50% DELETED, Increase Payment DELETED, Nurse Withdrawal DELETED.
 // Client pays 20% CEO fee in app. Nurse cash 80% paid CASH by client after work. CEO never pays nurse.
@@ -706,9 +707,13 @@ class GuestMapHomePage extends StatefulWidget {
 }
 class _GuestMapHomePageState extends State<GuestMapHomePage> {
   GoogleMapController? _map;
-  LatLng _center = const LatLng(5.6037, -0.1870); // Accra default
+  LatLng _center = const LatLng(5.6037, -0.1870);
+  LatLng? _destination;
+  final _destCtrl = TextEditingController();
   Map<String, Map<String, dynamic>> _locations = {};
   Map<String, Map<String, dynamic>> _online = {};
+  int _durationHours = 1;
+  String _payment = 'Cash';
   int _secretTaps = 0;
   DateTime _lastTap = DateTime.now();
   @override void initState() {
@@ -735,35 +740,85 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
       if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
       final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
       _center = LatLng(pos.latitude, pos.longitude);
+      _destination ??= _center;
       _map?.animateCamera(CameraUpdate.newLatLngZoom(_center, 14));
       if (mounted) setState(() {});
     } catch (_) {}
   }
+  Future<void> _searchDestination() async {
+    final q = _destCtrl.text.trim();
+    if (q.isEmpty) return;
+    try {
+      final results = await locationFromAddress('$q, Ghana');
+      if (results.isNotEmpty) {
+        _destination = LatLng(results.first.latitude, results.first.longitude);
+        _map?.animateCamera(CameraUpdate.newLatLngZoom(_destination!, 14));
+      }
+    } catch (_) {
+      // GhanaPostGPS / unknown area: keep text as destination, ETA uses map centre.
+      _destination ??= _center;
+    }
+    if (mounted) setState(() {});
+  }
   double _d(dynamic v) => double.tryParse('${v ?? 0}') ?? 0;
-  Set<Marker> get _markers {
-    final markers = <Marker>{};
-    final ids = {..._locations.keys, ..._online.keys};
-    for (final id in ids) {
+  List<Map<String, dynamic>> get _nurses {
+    final out = <Map<String, dynamic>>[];
+    for (final id in {..._locations.keys, ..._online.keys}) {
       final loc = _locations[id] ?? {};
       final on = _online[id] ?? {};
       final lat = _d(loc['lat'] ?? loc['latitude'] ?? on['lat'] ?? on['latitude']);
       final lng = _d(loc['lng'] ?? loc['longitude'] ?? on['lng'] ?? on['longitude']);
       if (lat == 0 && lng == 0) continue;
       final status = '${on['status'] ?? on['availability'] ?? ''}'.toLowerCase();
-      if (status.contains('offline') || status.contains('busy')) continue;
-      if (on['isBusy'] == true) continue;
-      final name = '${on['name'] ?? on['fullName'] ?? on['nurseName'] ?? 'Nurse'}';
+      if (status.contains('offline') || status.contains('busy') || on['isBusy'] == true) continue;
+      out.add({'id': id, 'lat': lat, 'lng': lng, 'name': '${on['name'] ?? on['fullName'] ?? on['nurseName'] ?? 'Nurse'}'});
+    }
+    return out;
+  }
+  Map<String, dynamic>? get _nearest {
+    final dest = _destination ?? _center;
+    Map<String, dynamic>? best;
+    double bestM = double.infinity;
+    for (final n in _nurses) {
+      final m = Geolocator.distanceBetween(dest.latitude, dest.longitude, n['lat'] as double, n['lng'] as double);
+      if (m < bestM) { bestM = m; best = {...n, 'meters': m}; }
+    }
+    return best;
+  }
+  int get _etaMin {
+    final n = _nearest;
+    if (n == null) return 0;
+    final km = (n['meters'] as double) / 1000;
+    return (km / 30 * 60).ceil().clamp(1, 999); // approx 30 km/h in town
+  }
+  Set<Marker> get _markers {
+    final markers = <Marker>{};
+    for (final n in _nurses) {
       markers.add(Marker(
-        markerId: MarkerId(id),
-        position: LatLng(lat, lng),
+        markerId: MarkerId('${n['id']}'),
+        position: LatLng(n['lat'] as double, n['lng'] as double),
         icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose),
-        infoWindow: InfoWindow(title: name, snippet: 'Available nurse - tap Book a Nurse'),
+        infoWindow: InfoWindow(title: '${n['name']}', snippet: 'Available nurse'),
         onTap: _bookNurse,
       ));
     }
+    if (_destination != null) {
+      markers.add(Marker(markerId: const MarkerId('destination'), position: _destination!, icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure), infoWindow: InfoWindow(title: 'Where you need care', snippet: _destCtrl.text.trim())));
+    }
     return markers;
   }
-  void _bookNurse() {
+  Future<void> _bookNurse() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('pending_destination', _destCtrl.text.trim());
+    if (_destination != null) {
+      await prefs.setDouble('pending_dest_lat', _destination!.latitude);
+      await prefs.setDouble('pending_dest_lng', _destination!.longitude);
+    }
+    await prefs.setInt('pending_duration_hours', _durationHours);
+    await prefs.setString('pending_payment', _payment);
+    await prefs.setInt('pending_eta_min', _etaMin);
+    await prefs.setString('pending_nearest_nurse_id', '${_nearest?['id'] ?? ''}');
+    if (!mounted) return;
     if (FirebaseAuth.instance.currentUser != null) {
       Navigator.pushNamed(context, '/client-dashboard');
     } else {
@@ -776,29 +831,47 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
     _lastTap = now;
     if (++_secretTaps >= 5) { _secretTaps = 0; Navigator.pushNamed(context, '/lc-ceo-9x7k2q-2026'); }
   }
+  String _money(double v) => 'GHS ${v.toStringAsFixed(v % 1 == 0 ? 0 : 2)}';
   @override Widget build(BuildContext context) {
-    final count = _markers.length;
+    final nurses = _nurses;
+    final nearest = _nearest;
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white,
-        title: GestureDetector(onTap: _secret, child: const Text('JOPPA HOMECARE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18))),
-      ),
+      appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: GestureDetector(onTap: _secret, child: const Text('JOPPA HOMECARE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18))), actions: [IconButton(icon: const Icon(Icons.favorite, color: Colors.white), onPressed: _secret)]),
       drawer: const _LoveCareDrawer(),
       body: Stack(children: [
-        GoogleMap(
-          initialCameraPosition: CameraPosition(target: _center, zoom: 13),
-          onMapCreated: (c) => _map = c,
-          markers: _markers,
-          myLocationEnabled: true,
-          myLocationButtonEnabled: true,
-          zoomControlsEnabled: false,
-        ),
-        Positioned(left: 16, right: 16, bottom: 20, child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 12)]),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text(count > 0 ? '$count nurse${count == 1 ? '' : 's'} live near you' : 'Live nurses will appear on the map', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
-            const SizedBox(height: 4),
+        GoogleMap(initialCameraPosition: CameraPosition(target: _center, zoom: 13), onMapCreated: (c) => _map = c, markers: _markers, myLocationEnabled: true, myLocationButtonEnabled: true, zoomControlsEnabled: false),
+        Positioned(left: 16, right: 16, top: 16, child: Material(elevation: 6, borderRadius: BorderRadius.circular(16), child: TextField(
+          controller: _destCtrl,
+          textInputAction: TextInputAction.search,
+          onSubmitted: (_) => _searchDestination(),
+          decoration: InputDecoration(
+            hintText: 'Where do you need care?',
+            prefixIcon: const Icon(Icons.search, color: Color(0xFF880E4F)),
+            suffixIcon: IconButton(icon: const Icon(Icons.arrow_forward, color: Color(0xFF880E4F)), onPressed: _searchDestination),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+            filled: true, fillColor: Colors.white,
+          ),
+        ))),
+        // CEO ANNOUNCEMENTS: listens live to ceo_control_chat announcement nodes
+        const Positioned(left: 0, right: 0, top: 82, child: ConstrainedBox(constraints: BoxConstraints(maxHeight: 190), child: SingleChildScrollView(child: _CeoAnnouncementBanner()))),
+        DraggableScrollableSheet(
+          initialChildSize: 0.44, minChildSize: 0.10, maxChildSize: 0.70, snap: true, snapSizes: const [0.10, 0.44, 0.70],
+          builder: (context, scrollController) => Container(
+          margin: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          decoration: BoxDecoration(color: Colors.white, borderRadius: const BorderRadius.vertical(top: Radius.circular(20)), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 12)]),
+          child: SingleChildScrollView(controller: scrollController, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Center(child: Container(width: 44, height: 5, margin: const EdgeInsets.only(bottom: 12), decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(3)))),
+            Text(nearest != null ? '${nearest['name']} is $_etaMin min away' : 'Live nurses will appear on the map', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
+            Text('${nurses.length} nurse${nurses.length == 1 ? '' : 's'} live${_destCtrl.text.trim().isEmpty ? '' : ' - to ${_destCtrl.text.trim()}'}', style: const TextStyle(color: Colors.black54, fontSize: 13)),
+            const SizedBox(height: 10),
+            const Text('Duration', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, children: [
+              for (final h in const [1, 2, 4, 8, 12, 24])
+                ChoiceChip(label: Text('${h}h'), selected: _durationHours == h, selectedColor: const Color(0xFFF8BBD0), onSelected: (_) => setState(() => _durationHours = h)),
+            ]),
+            const SizedBox(height: 10),
             StreamBuilder<DatabaseEvent>(
               stream: FirebaseDatabase.instance.ref('config/rates').onValue,
               builder: (context, snap) {
@@ -811,12 +884,17 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
                     if (rate <= 0) rate = _d(v['cedisPerHour'] ?? v['cedis'] ?? v['ghs']);
                   }
                 } catch (_) {}
-                return Text(rate > 0 ? 'GHS ${rate.toStringAsFixed(rate % 1 == 0 ? 0 : 2)}/hour - price set by CEO, same as Book Nurse' : 'Price shown when you book', style: const TextStyle(color: Colors.black54, fontSize: 13));
+                return Text(rate > 0 ? '${_money(rate)}/hour x $_durationHours h = ${_money(rate * _durationHours)}' : 'Price set by CEO, shown when you book', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold));
               },
             ),
+            const SizedBox(height: 10),
+            Row(children: [
+              for (final pay in const ['Cash', 'MoMo', 'Card'])
+                Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3), child: ChoiceChip(label: Text(pay), selected: _payment == pay, selectedColor: const Color(0xFFF8BBD0), onSelected: (_) => setState(() => _payment = pay)))),
+            ]),
             const SizedBox(height: 12),
             ElevatedButton(onPressed: _bookNurse, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: const Text('Book a Nurse', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17))),
-          ]),
+          ])),
         )),
       ]),
     );
