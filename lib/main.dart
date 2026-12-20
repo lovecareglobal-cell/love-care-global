@@ -77,7 +77,7 @@ import 'screens/sos.dart';
 // Server (index.js) MUST send DATA-ONLY (no notification:{title,body}) for this to run.
 // DELETE OLD CHANNELS - keep ONLY love_care_alerts_v3 (the one with love_care_bell).
 // Android locks a channel's sound at first creation, so the old channels
-// (same name 'Love Care Alerts', no bell) must be deleted, not overwritten.
+// (same name 'Joppa Homecare Alerts', no bell) must be deleted, not overwritten.
 Future<void> _deleteOldLoveCareChannels(AndroidFlutterLocalNotificationsPlugin? androidPlugin) async {
   if (androidPlugin == null) return;
   for (final id in const <String>[
@@ -99,7 +99,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     await plugin.initialize(const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')));
     const channel = AndroidNotificationChannel(
       'love_care_alerts_v3',
-      'Love Care Alerts',
+      'Joppa Homecare Alerts',
       description: 'Booking alerts that ring even when app is closed',
       importance: Importance.max,
       playSound: true,
@@ -109,7 +109,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     final androidPlugin = plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     await _deleteOldLoveCareChannels(androidPlugin);
     await androidPlugin?.createNotificationChannel(channel);
-    final title = (message.data['title'] ?? message.notification?.title ?? 'Love Care Global').toString();
+    final title = (message.data['title'] ?? message.notification?.title ?? 'Joppa Homecare').toString();
     final body = (message.data['body'] ?? message.notification?.body ?? 'You have a new booking offer').toString();
     final int nid = DateTime.now().millisecondsSinceEpoch.remainder(100000);
     await plugin.show(
@@ -119,7 +119,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       const NotificationDetails(
         android: AndroidNotificationDetails(
           'love_care_alerts_v3',
-          'Love Care Alerts',
+          'Joppa Homecare Alerts',
           channelDescription: 'Booking alerts that ring even when app is closed',
           importance: Importance.max,
           priority: Priority.high,
@@ -332,7 +332,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-        title: 'Love Care Global',
+        title: 'Joppa Homecare',
         debugShowCheckedModeBanner: false,
         locale: const Locale('en'),
         theme: ThemeData(
@@ -416,10 +416,10 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           '/chat-room': (context) => ChatRoomScreen(),
           '/nurse-group-chat': (context) => NurseGroupChatScreen(),
           '/alert-settings': (context) => AlertSettingsScreen(),
-          '/book-nurse': (context) => FirebaseAuth.instance.currentUser == null ? const GuestBookingGatePage() : BookNurseScreen(),
-          '/client-dashboard': (context) => FirebaseAuth.instance.currentUser == null ? const GuestBookingGatePage() : ClientDashboardScreen(),
+          '/book-nurse': (context) => FirebaseAuth.instance.currentUser == null ? GuestBookingGatePage() : BookNurseScreen(),
+          '/client-dashboard': (context) => FirebaseAuth.instance.currentUser == null ? GuestBookingGatePage() : ClientDashboardScreen(),
           '/client-settings': (context) => ClientSettingsScreen(),
-          '/my-bookings': (context) => FirebaseAuth.instance.currentUser == null ? const GuestBookingGatePage() : MyBookingsScreen(),
+          '/my-bookings': (context) => FirebaseAuth.instance.currentUser == null ? GuestBookingGatePage() : MyBookingsScreen(),
           '/my-job-offer': (context) => MyJobOffersScreen(),
           '/my-job-offers': (context) => MyJobOffersScreen(),
           '/nurse-settings': (context) => NurseSettingsScreen(),
@@ -738,14 +738,14 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
       context: context,
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('How Love Care Works', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('How Joppa Homecare Works', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold)),
         content: const SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               Text('WARNING:  EMERGENCY DISCLAIMER:', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.red)),
-              Text('This app does NOT provide emergency medical services. For emergencies, call Ambulance / 112 or go to nearest hospital immediately. Love Care Global is for non-emergency home care only.'),
+              Text('This app does NOT provide emergency medical services. For emergencies, call Ambulance / 112 or go to nearest hospital immediately. Joppa Homecare is for non-emergency home care only.'),
               SizedBox(height: 10),
               Text('1. NURSE:', style: TextStyle(fontWeight: FontWeight.bold)),
               Text('Registers with Photo + Video + Phone. Waits for CEO Approval. Cannot login until approved.'),
@@ -788,7 +788,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
                   children: [
                     GestureDetector(
                       onTap: _handleSecretTap,
-                      child: const Column(children: [Icon(Icons.favorite, color: Colors.white, size: 64), SizedBox(height: 8), Text('EMPOWERED BY LOVE CARE GLOBAL HOME NURSING', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))]),
+                      child: const Column(children: [Icon(Icons.favorite, color: Colors.white, size: 64), SizedBox(height: 8), Text('JOPPA HOMECARE', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold))]),
                     ),
                     const SizedBox(height: 8),
                     const SizedBox(height: 8),
@@ -808,42 +808,23 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   const Text('Browse services - no account needed', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
-                  const Text('See services first. You only register/login when you tap Book Now. Price below is the live CEO hourly rate, same as Book Nurse. Total for your duration is shown before you confirm - no booking goes through without login.', style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4)),
+                  const Text('See services first. You only register/login when you tap Book Now. Exact price for your area and duration is shown before you confirm any booking - no booking goes through without login.', style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4)),
                   const SizedBox(height: 14),
-                  // LIVE CEO PRICE: same node CEO Control Pricing writes and Book Nurse reads.
-                  // config/rates/GHS/hourly (fallback keys rate/ghs/cedisPerHour)
-                  StreamBuilder<DatabaseEvent>(
-                    stream: FirebaseDatabase.instance.ref('config/rates').onValue,
-                    builder: (context, snap) {
-                      double rate = 0;
-                      try {
-                        final v = snap.data?.snapshot.value;
-                        if (v is Map) {
-                          final g = v['GHS'] ?? v['ghs'];
-                          if (g is Map) rate = double.tryParse('${g['hourly'] ?? g['rate'] ?? 0}') ?? 0;
-                          if (rate <= 0) rate = double.tryParse('${v['cedisPerHour'] ?? v['cedis'] ?? v['ghs'] ?? 0}') ?? 0;
-                        }
-                      } catch (_) {}
-                      final priceText = rate > 0 ? 'GHS ${rate.toStringAsFixed(rate % 1 == 0 ? 0 : 2)}/hour' : 'Price shown before booking';
-                      return Column(children: [
-                        for (final svc in const [
-                          ['Home Nursing', 'Wound care, injections, vitals, medication support at home'],
-                          ['Elderly Care', 'Daily care, companionship, bathing, mobility support'],
-                          ['Physiotherapy', 'Rehabilitation and mobility exercises at home'],
-                          ['Post-Surgery Care', 'Recovery monitoring and nursing care after discharge'],
-                          ['Mother & Baby Care', 'Postnatal support for mother and newborn'],
-                          ['Live-in Caregiver', 'Day, night, weekly and long-term home care'],
-                        ]) ...[
-                          _actionCard('🏠', svc[0], '${svc[1]}\n$priceText', () => _openBooking(svc[0])),
-                          const SizedBox(height: 10),
-                        ],
-                      ]);
-                    },
-                  ),
+                  for (final svc in const [
+                    ['Home Nursing', 'Wound care, injections, vitals, medication support at home'],
+                    ['Elderly Care', 'Daily care, companionship, bathing, mobility support'],
+                    ['Physiotherapy', 'Rehabilitation and mobility exercises at home'],
+                    ['Post-Surgery Care', 'Recovery monitoring and nursing care after discharge'],
+                    ['Mother & Baby Care', 'Postnatal support for mother and newborn'],
+                    ['Live-in Caregiver', 'Day, night, weekly and long-term home care'],
+                  ]) ...[
+                    _actionCard('🏠', svc[0], svc[1], () => _openBooking(svc[0])),
+                    const SizedBox(height: 10),
+                  ],
                   const SizedBox(height: 6),
                   const Text('About Joppa Homecare', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
-                  const Text('Joppa Homecare by Love Care Global connects you with verified nurses and caregivers near you. Browse freely, then register with your phone number only when you are ready to book. For emergencies call 112 - this is non-emergency home care.', style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4)),
+                  const Text('Joppa Homecare connects you with verified nurses and caregivers near you. Browse freely, then register with your phone number only when you are ready to book. For emergencies call 112 - this is non-emergency home care.', style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4)),
                   const SizedBox(height: 10),
                   TextButton(onPressed: () => Navigator.pushNamed(context, '/auth-choice'), child: const Text('Nurse / Staff / CEO login', style: TextStyle(color: Color(0xFFF8BBD0)))),
                 ]),
@@ -867,7 +848,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
                       ],
                     ),
                     const SizedBox(height: 10),
-                    const Text('(c) 2026 Love Care Global - Accra, Ghana', style: TextStyle(color: Colors.white60, fontSize: 11)),
+                    const Text('(c) 2026 Joppa Homecare - Accra, Ghana', style: TextStyle(color: Colors.white60, fontSize: 11)),
                     const SizedBox(height: 20),
                   ],
                 ),
@@ -896,6 +877,122 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
   }
 }
 // ================= DRAWER MENU =================
+
+// ================= GUEST BOOKING GATE: login only when booking =================
+class GuestBookingGatePage extends StatefulWidget {
+  final String service;
+  const GuestBookingGatePage({super.key, this.service = 'Home Nursing'});
+  @override State<GuestBookingGatePage> createState() => _GuestBookingGatePageState();
+}
+class _GuestBookingGatePageState extends State<GuestBookingGatePage> {
+  final _name = TextEditingController();
+  final _phone = TextEditingController();
+  final _gps = TextEditingController();
+  final _patient = TextEditingController();
+  final _otp = TextEditingController();
+  String _verificationId = '';
+  bool _otpSent = false;
+  bool _busy = false;
+  String _error = '';
+  String _intlPhone() {
+    var d = _phone.text.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (d.startsWith('+')) return d;
+    if (d.startsWith('233')) return '+$d';
+    if (d.startsWith('0')) d = d.substring(1);
+    return '+233$d';
+  }
+  bool _valid() {
+    if (_name.text.trim().length < 2) { setState(() => _error = 'Enter your full name'); return false; }
+    if (_phone.text.replaceAll(RegExp(r'[^0-9]'), '').length < 9) { setState(() => _error = 'Enter a valid phone number'); return false; }
+    if (_gps.text.trim().isEmpty) { setState(() => _error = 'Enter your location / GhanaPostGPS address'); return false; }
+    if (_patient.text.trim().isEmpty) { setState(() => _error = 'Enter patient details (name, age, condition)'); return false; }
+    return true;
+  }
+  Future<void> _sendOtp() async {
+    if (!_valid()) return;
+    setState(() { _busy = true; _error = ''; });
+    await FirebaseAuth.instance.verifyPhoneNumber(
+      phoneNumber: _intlPhone(),
+      timeout: const Duration(seconds: 60),
+      verificationCompleted: (cred) async { await _finish(cred); },
+      verificationFailed: (e) { if (mounted) setState(() { _busy = false; _error = e.message ?? 'OTP failed. Check number and try again.'; }); },
+      codeSent: (id, _) { if (mounted) setState(() { _busy = false; _otpSent = true; _verificationId = id; }); },
+      codeAutoRetrievalTimeout: (id) { _verificationId = id; },
+    );
+  }
+  Future<void> _verifyOtp() async {
+    if (_otp.text.trim().length < 6) { setState(() => _error = 'Enter the 6-digit OTP'); return; }
+    setState(() { _busy = true; _error = ''; });
+    try {
+      final cred = PhoneAuthProvider.credential(verificationId: _verificationId, smsCode: _otp.text.trim());
+      await _finish(cred);
+    } on FirebaseAuthException catch (e) {
+      if (mounted) setState(() { _busy = false; _error = e.message ?? 'Wrong OTP'; });
+    }
+  }
+  Future<void> _finish(PhoneAuthCredential cred) async {
+    try {
+      final res = await FirebaseAuth.instance.signInWithCredential(cred);
+      final uid = res.user?.uid ?? '';
+      if (uid.isEmpty) throw Exception('Login failed');
+      try { await res.user?.updateDisplayName(_name.text.trim()); } catch (_) {}
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('uid', uid);
+      await prefs.setString('name', _name.text.trim());
+      await prefs.setString('phone', _intlPhone());
+      await prefs.setString('gps', _gps.text.trim());
+      await prefs.setString('patient_details', _patient.text.trim());
+      await prefs.setString('pending_service', widget.service);
+      await prefs.setString('role', 'client');
+      final data = <String, dynamic>{
+        'uid': uid, 'name': _name.text.trim(), 'fullName': _name.text.trim(),
+        'phone': _intlPhone(), 'phoneVerified': true, 'role': 'client',
+        'gps': _gps.text.trim(), 'ghanaPostGps': _gps.text.trim(),
+        'patientDetails': _patient.text.trim(), 'pendingService': widget.service,
+      };
+      try { await FirebaseFirestore.instance.collection('clients').doc(uid).set({...data, 'updatedAt': FieldValue.serverTimestamp()}, SetOptions(merge: true)); } catch (_) {}
+      try { await FirebaseDatabase.instance.ref('clients/$uid').update({...data, 'updatedAt': ServerValue.timestamp}); } catch (_) {}
+      if (!mounted) return;
+      Navigator.pushReplacementNamed(context, '/client-dashboard');
+    } catch (e) {
+      if (mounted) setState(() { _busy = false; _error = 'Login failed: $e'; });
+    }
+  }
+  InputDecoration _dec(String label, IconData icon) => InputDecoration(labelText: label, prefixIcon: Icon(icon, color: const Color(0xFF880E4F)), border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)), filled: true, fillColor: Colors.white);
+  @override Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFFCE4EC),
+      appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: Text('Book ${widget.service}')),
+      body: SingleChildScrollView(padding: const EdgeInsets.all(20), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Register to order', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
+        const SizedBox(height: 6),
+        const Text('You browsed free. To book, verify your phone number with OTP. No booking goes through without login.', style: TextStyle(color: Colors.black54)),
+        const SizedBox(height: 18),
+        TextField(controller: _name, decoration: _dec('Full Name', Icons.person), textCapitalization: TextCapitalization.words),
+        const SizedBox(height: 12),
+        TextField(controller: _phone, decoration: _dec('Phone Number e.g. 024 000 0000', Icons.phone), keyboardType: TextInputType.phone),
+        const SizedBox(height: 12),
+        TextField(controller: _gps, decoration: _dec('Location / GhanaPostGPS e.g. GA-123-4567', Icons.location_on)),
+        const SizedBox(height: 12),
+        TextField(controller: _patient, decoration: _dec('Patient details: name, age, condition', Icons.medical_information), maxLines: 3),
+        if (_otpSent) ...[
+          const SizedBox(height: 12),
+          TextField(controller: _otp, decoration: _dec('OTP code sent by SMS', Icons.sms), keyboardType: TextInputType.number, maxLength: 6),
+        ],
+        if (_error.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_error, style: const TextStyle(color: Colors.red, fontWeight: FontWeight.w600))),
+        const SizedBox(height: 18),
+        SizedBox(width: double.infinity, child: ElevatedButton(
+          onPressed: _busy ? null : (_otpSent ? _verifyOtp : _sendOtp),
+          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+          child: Text(_busy ? 'Please wait...' : (_otpSent ? 'Verify OTP and Continue to Booking' : 'Send OTP'), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+        )),
+        if (_otpSent) TextButton(onPressed: _busy ? null : _sendOtp, child: const Text('Resend OTP')),
+        TextButton(onPressed: () => Navigator.pushNamed(context, '/client-login'), child: const Text('Already have an account? Login')),
+      ])),
+    );
+  }
+}
+
 class _LoveCareDrawer extends StatelessWidget {
   const _LoveCareDrawer();
   void _go(BuildContext context, String route) {
@@ -918,7 +1015,7 @@ class _LoveCareDrawer extends StatelessWidget {
               children: const [
                 Icon(Icons.favorite, color: Colors.white, size: 40),
                 SizedBox(height: 6),
-                Text('LOVE CARE GLOBAL HOME NURSING', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                Text('JOPPA HOMECARE', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                 SizedBox(height: 4),
                 Text('Trusted Care, With Love\nAccra, Ghana', style: TextStyle(color: Colors.white70, fontSize: 12)),
               ],
@@ -946,7 +1043,7 @@ class _LoveCareDrawer extends StatelessWidget {
           ),
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: Text('(c) 2026 Love Care Global\nlovecareglobal@gmail.com', style: TextStyle(color: Colors.grey, fontSize: 11)),
+            child: Text('(c) 2026 Joppa Homecare\nlovecareglobal@gmail.com', style: TextStyle(color: Colors.grey, fontSize: 11)),
           ),
         ],
       ),
