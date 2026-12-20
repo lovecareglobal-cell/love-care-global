@@ -714,6 +714,7 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
   Map<String, Map<String, dynamic>> _online = {};
   int _durationHours = 1;
   String _payment = 'Cash';
+  bool _useAutoLocation = true; // true = booking for himself (auto GPS), false = someone else (search)
   int _secretTaps = 0;
   DateTime _lastTap = DateTime.now();
   @override void initState() {
@@ -721,6 +722,16 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
     _listen('nurse_locations', (m) => _locations = m);
     _listen('onlineNurses', (m) => _online = m);
     _myLocation();
+    _loadSavedDestination();
+  }
+  Future<void> _loadSavedDestination() async {
+    final prefs = await SharedPreferences.getInstance();
+    final dest = (prefs.getString('pending_destination') ?? '').trim();
+    final lat = prefs.getDouble('pending_dest_lat');
+    final lng = prefs.getDouble('pending_dest_lng');
+    if (dest.isNotEmpty && _destCtrl.text.trim().isEmpty) _destCtrl.text = dest;
+    if (lat != null && lng != null) _destination = LatLng(lat, lng);
+    if (mounted) setState(() {});
   }
   void _listen(String node, void Function(Map<String, Map<String, dynamic>>) set) {
     FirebaseDatabase.instance.ref(node).onValue.listen((e) {
@@ -740,10 +751,51 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
       if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
       final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
       _center = LatLng(pos.latitude, pos.longitude);
-      _destination ??= _center;
+      if (_useAutoLocation) await _applyAutoLocation(pos.latitude, pos.longitude);
       _map?.animateCamera(CameraUpdate.newLatLngZoom(_center, 14));
       if (mounted) setState(() {});
     } catch (_) {}
+  }
+
+  Future<void> _applyAutoLocation(double lat, double lng) async {
+    _destination = LatLng(lat, lng);
+    String label = 'My live location';
+    try {
+      final marks = await placemarkFromCoordinates(lat, lng);
+      if (marks.isNotEmpty) {
+        final m = marks.first;
+        final parts = [m.name, m.subLocality, m.locality, m.administrativeArea].where((e) => (e ?? '').trim().isNotEmpty).toSet().toList();
+        if (parts.isNotEmpty) label = parts.join(', ');
+      }
+    } catch (_) {}
+    _destCtrl.text = label;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('pending_destination', label);
+    await prefs.setString('clientLoc', label);
+    await prefs.setDouble('pending_dest_lat', lat);
+    await prefs.setDouble('pending_dest_lng', lng);
+    await prefs.setString('pending_location_mode', 'auto');
+    if (mounted) setState(() {});
+  }
+  Future<void> _catchMyLocation() async {
+    setState(() => _useAutoLocation = true);
+    try {
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Allow location permission so we can catch your location')));
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
+      _center = LatLng(pos.latitude, pos.longitude);
+      await _applyAutoLocation(pos.latitude, pos.longitude);
+      _map?.animateCamera(CameraUpdate.newLatLngZoom(_center, 15));
+    } catch (_) {}
+  }
+  Future<void> _useSearchMode() async {
+    setState(() { _useAutoLocation = false; _destCtrl.clear(); });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('pending_location_mode', 'search');
   }
   Future<void> _searchDestination() async {
     final q = _destCtrl.text.trim();
@@ -758,6 +810,11 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
       // GhanaPostGPS / unknown area: keep text as destination, ETA uses map centre.
       _destination ??= _center;
     }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('pending_destination', q);
+    await prefs.setString('clientLoc', q);
+    await prefs.setString('pending_location_mode', 'search');
+    if (_destination != null) { await prefs.setDouble('pending_dest_lat', _destination!.latitude); await prefs.setDouble('pending_dest_lng', _destination!.longitude); }
     if (mounted) setState(() {});
   }
   double _d(dynamic v) => double.tryParse('${v ?? 0}') ?? 0;
@@ -818,6 +875,11 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
     await prefs.setString('pending_payment', _payment);
     await prefs.setInt('pending_eta_min', _etaMin);
     await prefs.setString('pending_nearest_nurse_id', '${_nearest?['id'] ?? ''}');
+    if ((_nearest?['id'] ?? '').toString().isNotEmpty) {
+      await prefs.setString('dashboardSelectedNurseId', '${_nearest!['id']}');
+      await prefs.setString('dashboardSelectedNurseName', '${_nearest!['name'] ?? ''}');
+    }
+    if (_destCtrl.text.trim().isNotEmpty) await prefs.setString('clientLoc', _destCtrl.text.trim());
     if (!mounted) return;
     if (FirebaseAuth.instance.currentUser != null) {
       Navigator.pushNamed(context, '/client-dashboard');
@@ -842,13 +904,19 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
         GoogleMap(initialCameraPosition: CameraPosition(target: _center, zoom: 13), onMapCreated: (c) => _map = c, markers: _markers, myLocationEnabled: true, myLocationButtonEnabled: true, zoomControlsEnabled: false),
         Positioned(left: 16, right: 16, top: 16, child: Material(elevation: 6, borderRadius: BorderRadius.circular(16), child: TextField(
           controller: _destCtrl,
+          style: const TextStyle(color: Colors.black, fontSize: 17, fontWeight: FontWeight.w600),
+          cursorColor: const Color(0xFF880E4F),
           textInputAction: TextInputAction.search,
+          onChanged: (_) => setState(() => _useAutoLocation = false),
           onSubmitted: (_) => _searchDestination(),
           decoration: InputDecoration(
-            hintText: 'Where do you need care?',
+            hintText: _useAutoLocation ? 'Your live location (auto)' : 'Where does the patient need care?',
+            hintStyle: const TextStyle(color: Colors.black54, fontSize: 16, fontWeight: FontWeight.w500),
             prefixIcon: const Icon(Icons.search, color: Color(0xFF880E4F)),
             suffixIcon: IconButton(icon: const Icon(Icons.arrow_forward, color: Color(0xFF880E4F)), onPressed: _searchDestination),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Color(0xFF880E4F), width: 1.5)),
+            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Color(0xFF880E4F), width: 1.5)),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Color(0xFF880E4F), width: 2.5)),
             filled: true, fillColor: Colors.white,
           ),
         ))),
@@ -863,9 +931,17 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
           child: SingleChildScrollView(controller: scrollController, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Center(child: Container(width: 44, height: 5, margin: const EdgeInsets.only(bottom: 12), decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(3)))),
             Text(nearest != null ? '${nearest['name']} is $_etaMin min away' : 'Live nurses will appear on the map', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
-            Text('${nurses.length} nurse${nurses.length == 1 ? '' : 's'} live${_destCtrl.text.trim().isEmpty ? '' : ' - to ${_destCtrl.text.trim()}'}', style: const TextStyle(color: Colors.black54, fontSize: 13)),
+            Text('${nurses.length} nurse${nurses.length == 1 ? '' : 's'} live', style: const TextStyle(color: Colors.black54, fontSize: 13)),
             const SizedBox(height: 10),
-            const Text('Duration', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+            Row(children: [
+              Expanded(child: ChoiceChip(label: const Text('📍 For me - auto location'), selected: _useAutoLocation, selectedColor: const Color(0xFFF8BBD0), labelStyle: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12), onSelected: (_) => _catchMyLocation())),
+              const SizedBox(width: 8),
+              Expanded(child: ChoiceChip(label: const Text('🔎 For someone else - search'), selected: !_useAutoLocation, selectedColor: const Color(0xFFF8BBD0), labelStyle: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12), onSelected: (_) => _useSearchMode())),
+            ]),
+            const SizedBox(height: 8),
+            Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFFFCE4EC), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFF880E4F))), child: Row(children: [const Icon(Icons.location_on, color: Color(0xFF880E4F)), const SizedBox(width: 8), Expanded(child: Text(_destCtrl.text.trim().isEmpty ? 'Destination: search above where you need care' : '${_useAutoLocation ? 'My location' : 'Patient destination'}: ${_destCtrl.text.trim()}', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 15)))])),
+            const SizedBox(height: 10),
+            const Text('Duration', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black)),
             const SizedBox(height: 6),
             Wrap(spacing: 8, children: [
               for (final h in const [1, 2, 4, 8, 12, 24])
@@ -884,7 +960,7 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
                     if (rate <= 0) rate = _d(v['cedisPerHour'] ?? v['cedis'] ?? v['ghs']);
                   }
                 } catch (_) {}
-                return Text(rate > 0 ? '${_money(rate)}/hour x $_durationHours h = ${_money(rate * _durationHours)}' : 'Price set by CEO, shown when you book', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold));
+                return Text(rate > 0 ? '${_money(rate)}/hour x $_durationHours h = ${_money(rate * _durationHours)}\nPay 20% now via Paystack: ${_money(rate * _durationHours * 0.2)}  |  80% cash to nurse: ${_money(rate * _durationHours * 0.8)}' : 'Price set by CEO, shown when you book', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black));
               },
             ),
             const SizedBox(height: 10),
@@ -1402,8 +1478,9 @@ class _CeoAnnouncementBannerState extends State<_CeoAnnouncementBanner> {
     final text = (b['text'] ?? b['message'] ?? b['title'] ?? b['announcement'] ?? '').toString();
     final displayType = (b['displayType'] ?? 'marquee_slow').toString();
     final speed = (b['speed'] ?? 'slow').toString();
-    final textColor = _parseColor(b['textColor'], Colors.white);
+    var textColor = _parseColor(b['textColor'], Colors.white);
     final bgColor = _parseColor(b['bgColor'], const Color(0xFF191531));
+    if (bgColor.computeLuminance() > 0.6 && textColor.computeLuminance() > 0.6) textColor = const Color(0xFF880E4F);
     final imageUrls = _allMediaUrls(b, 'images');
     final videoUrls = _allMediaUrls(b, 'videos');
     final createdAt = int.tryParse('${b['createdAt'] ?? 0}') ?? 0;
