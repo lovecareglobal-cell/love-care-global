@@ -853,7 +853,7 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
           ),
         ))),
         // CEO ANNOUNCEMENTS: listens live to ceo_control_chat announcement nodes
-        const Positioned(left: 0, right: 0, top: 82, child: ConstrainedBox(constraints: BoxConstraints(maxHeight: 190), child: SingleChildScrollView(child: _CeoAnnouncementBanner()))),
+        Positioned(left: 0, right: 0, top: 82, child: ConstrainedBox(constraints: const BoxConstraints(maxHeight: 190), child: const SingleChildScrollView(child: _CeoAnnouncementBanner()))),
         DraggableScrollableSheet(
           initialChildSize: 0.44, minChildSize: 0.10, maxChildSize: 0.70, snap: true, snapSizes: const [0.10, 0.44, 0.70],
           builder: (context, scrollController) => Container(
