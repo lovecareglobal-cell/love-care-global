@@ -1,4 +1,3 @@
-
 // ===== LOVE CARE GLOBAL - functions/index.js =====
 // FCM ONLY. No Arkesel, No Twilio, No Voice Call, No SMS.
 // In-app = SILENT. Closed-app / Phone sleep = WAKE-UP + love_care_bell
@@ -13,8 +12,6 @@
 const { onValueWritten } = require('firebase-functions/v2/database');
 const { onCall } = require('firebase-functions/v2/https');
 const crypto = require('crypto');
-const { defineSecret } = require('firebase-functions/params');
-const ARKESEL_API_KEY = defineSecret('ARKESEL_API_KEY');
 const admin = require('firebase-admin');
 
 if (admin.apps.length === 0) {
@@ -121,7 +118,7 @@ exports.fcmForBookings = onValueWritten({ ref: 'bookings/{bookingId}' }, async (
 
 // ===== OTP ADDED: sendOtp / verifyOtp (Arkesel SMS) =====
 // Existing fcmForBookings above is untouched.
-// ARKESEL_API_KEY is a Firebase secret (Secret Manager), NOT in GitHub.
+// Set in functions/.env : ARKESEL_API_KEY=xxxx  ARKESEL_SENDER_ID=JOPPA
 function _normPhoneOtp(p) {
   let s = String(p || '').replace(/[^0-9+]/g, '');
   if (!s) return '';
@@ -134,7 +131,7 @@ function _normPhoneOtp(p) {
 function _otpHash(phone, code) {
   return crypto.createHash('sha256').update(phone + ':' + code).digest('hex');
 }
-exports.sendOtp = onCall({ secrets: [ARKESEL_API_KEY] }, async (request) => {
+exports.sendOtp = onCall(async (request) => {
   const phone = _normPhoneOtp(request.data && request.data.phone);
   if (!phone) return { ok: false, message: 'Enter a valid phone number.' };
   const digits = phone.replace(/[^0-9]/g, '');
@@ -148,8 +145,8 @@ exports.sendOtp = onCall({ secrets: [ARKESEL_API_KEY] }, async (request) => {
       return { ok: false, reason: 'wait', retryIn: Math.ceil(waitMs / 1000) };
     }
   }
-  const apiKey = ARKESEL_API_KEY.value() || '';
-  if (!apiKey) return { ok: false, message: 'SMS not configured: ARKESEL_API_KEY secret missing in Firebase' };
+  const apiKey = process.env.ARKESEL_API_KEY || '';
+  if (!apiKey) return { ok: false, message: 'SMS not configured: ARKESEL_API_KEY missing in functions/.env' };
   const code = String(crypto.randomInt(100000, 1000000));
   const sender = process.env.ARKESEL_SENDER_ID || 'JOPPA';
   try {
