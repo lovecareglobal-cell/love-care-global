@@ -714,7 +714,10 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
   Map<String, Map<String, dynamic>> _online = {};
   int _durationHours = 1;
   String _payment = 'Cash';
-  bool _useAutoLocation = true; // true = booking for himself (auto GPS), false = someone else (search)
+  bool _useAutoLocation = true;
+  bool _showFullBooking = false; // full book_nurse inside draggable sheet
+  final _sheetCtrl = DraggableScrollableController();
+  double _ceoRate = 0; // true = booking for himself (auto GPS), false = someone else (search)
   int _secretTaps = 0;
   DateTime _lastTap = DateTime.now();
   @override void initState() {
@@ -723,6 +726,21 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
     _listen('onlineNurses', (m) => _online = m);
     _myLocation();
     _loadSavedDestination();
+    _listenCeoPrice();
+  }
+
+  void _listenCeoPrice() {
+    void apply(dynamic v) {
+      if (v is! Map) return;
+      double r = 0;
+      final g = v['GHS'] ?? v['ghs'];
+      if (g is Map) r = _d(g['hourly'] ?? g['rate'] ?? g['perHour'] ?? g['price']);
+      if (r <= 0) r = _d(v['cedisPerHour'] ?? v['cedis'] ?? v['ghs'] ?? v['GHS']);
+      if (r > 0 && mounted) setState(() => _ceoRate = r);
+    }
+    for (final node in ['config/rates', 'ceoPricing', 'pricing']) {
+      FirebaseDatabase.instance.ref(node).onValue.listen((e) => apply(e.snapshot.value), onError: (_) {});
+    }
   }
   Future<void> _loadSavedDestination() async {
     final prefs = await SharedPreferences.getInstance();
@@ -881,10 +899,15 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
     }
     if (_destCtrl.text.trim().isNotEmpty) await prefs.setString('clientLoc', _destCtrl.text.trim());
     if (!mounted) return;
+    if (FirebaseAuth.instance.currentUser == null) {
+      // First comer: register once. Firebase keeps him logged in after
+      // successful registration, so login is bypassed from then on.
+      await Navigator.pushNamed(context, '/client-registration');
+      if (!mounted) return;
+    }
     if (FirebaseAuth.instance.currentUser != null) {
-      Navigator.pushNamed(context, '/client-dashboard');
-    } else {
-      Navigator.pushNamed(context, '/client-login');
+      setState(() => _showFullBooking = true);
+      _sheetCtrl.animateTo(0.92, duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
     }
   }
   void _secret() {
@@ -923,12 +946,12 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
         // CEO ANNOUNCEMENTS: listens live to ceo_control_chat announcement nodes
         Positioned(left: 0, right: 0, top: 82, child: ConstrainedBox(constraints: const BoxConstraints(maxHeight: 190), child: const SingleChildScrollView(child: _CeoAnnouncementBanner()))),
         DraggableScrollableSheet(
-          initialChildSize: 0.44, minChildSize: 0.10, maxChildSize: 0.70, snap: true, snapSizes: const [0.10, 0.44, 0.70],
+          controller: _sheetCtrl, initialChildSize: 0.44, minChildSize: 0.10, maxChildSize: 0.92, snap: true, snapSizes: const [0.10, 0.44, 0.92],
           builder: (context, scrollController) => Container(
           margin: const EdgeInsets.symmetric(horizontal: 16),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
           decoration: BoxDecoration(color: Colors.white, borderRadius: const BorderRadius.vertical(top: Radius.circular(20)), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 12)]),
-          child: SingleChildScrollView(controller: scrollController, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          child: _showFullBooking ? Column(children: [Row(children: [IconButton(icon: const Icon(Icons.arrow_back, color: Color(0xFF880E4F)), onPressed: () { setState(() => _showFullBooking = false); _sheetCtrl.animateTo(0.44, duration: const Duration(milliseconds: 300), curve: Curves.easeOut); }), const Text('Book a Nurse', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 17))]), Expanded(child: BookNurseScreen(embedded: true))]) : SingleChildScrollView(controller: scrollController, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Center(child: Container(width: 44, height: 5, margin: const EdgeInsets.only(bottom: 12), decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(3)))),
             Text(nearest != null ? '${nearest['name']} is $_etaMin min away' : 'Live nurses will appear on the map', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
             Text('${nurses.length} nurse${nurses.length == 1 ? '' : 's'} live', style: const TextStyle(color: Colors.black54, fontSize: 13)),
@@ -948,21 +971,8 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
                 ChoiceChip(label: Text('${h}h'), selected: _durationHours == h, selectedColor: const Color(0xFFF8BBD0), onSelected: (_) => setState(() => _durationHours = h)),
             ]),
             const SizedBox(height: 10),
-            StreamBuilder<DatabaseEvent>(
-              stream: FirebaseDatabase.instance.ref('config/rates').onValue,
-              builder: (context, snap) {
-                double rate = 0;
-                try {
-                  final v = snap.data?.snapshot.value;
-                  if (v is Map) {
-                    final g = v['GHS'] ?? v['ghs'];
-                    if (g is Map) rate = _d(g['hourly'] ?? g['rate']);
-                    if (rate <= 0) rate = _d(v['cedisPerHour'] ?? v['cedis'] ?? v['ghs']);
-                  }
-                } catch (_) {}
-                return Text(rate > 0 ? '${_money(rate)}/hour x $_durationHours h = ${_money(rate * _durationHours)}\nPay 20% now via Paystack: ${_money(rate * _durationHours * 0.2)}  |  80% cash to nurse: ${_money(rate * _durationHours * 0.8)}' : 'Price set by CEO, shown when you book', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black));
-              },
-            ),
+            Text(_ceoRate > 0 ? '${_money(_ceoRate)}/hour x $_durationHours h = ${_money(_ceoRate * _durationHours)}
+Pay 20% now via Paystack: ${_money(_ceoRate * _durationHours * 0.2)}  |  80% cash to nurse: ${_money(_ceoRate * _durationHours * 0.8)}' : 'Price set by CEO, shown when you book', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black)),
             const SizedBox(height: 10),
             Row(children: [
               for (final pay in const ['Cash', 'MoMo', 'Card'])
@@ -1010,10 +1020,15 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('pending_service', service);
     if (!mounted) return;
+    if (FirebaseAuth.instance.currentUser == null) {
+      // First comer: register once. Firebase keeps him logged in after
+      // successful registration, so login is bypassed from then on.
+      await Navigator.pushNamed(context, '/client-registration');
+      if (!mounted) return;
+    }
     if (FirebaseAuth.instance.currentUser != null) {
-      Navigator.pushNamed(context, '/client-dashboard');
-    } else {
-      Navigator.pushNamed(context, '/client-login');
+      setState(() => _showFullBooking = true);
+      _sheetCtrl.animateTo(0.92, duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
     }
   }
   void _showAboutPopup() {
