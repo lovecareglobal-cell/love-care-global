@@ -971,8 +971,7 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
                 ChoiceChip(label: Text('${h}h'), selected: _durationHours == h, selectedColor: const Color(0xFFF8BBD0), onSelected: (_) => setState(() => _durationHours = h)),
             ]),
             const SizedBox(height: 10),
-            Text(_ceoRate > 0 ? '${_money(_ceoRate)}/hour x $_durationHours h = ${_money(_ceoRate * _durationHours)}
-Pay 20% now via Paystack: ${_money(_ceoRate * _durationHours * 0.2)}  |  80% cash to nurse: ${_money(_ceoRate * _durationHours * 0.8)}' : 'Price set by CEO, shown when you book', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black)),
+            Text(_ceoRate > 0 ? '${_money(_ceoRate)}/hour x $_durationHours h = ${_money(_ceoRate * _durationHours)}\nPay 20% now via Paystack: ${_money(_ceoRate * _durationHours * 0.2)}  |  80% cash to nurse: ${_money(_ceoRate * _durationHours * 0.8)}' : 'Price set by CEO, shown when you book', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black)),
             const SizedBox(height: 10),
             Row(children: [
               for (final pay in const ['Cash', 'MoMo', 'Card'])
@@ -1027,8 +1026,7 @@ class _LoveCareHomePageState extends State<LoveCareHomePage> {
       if (!mounted) return;
     }
     if (FirebaseAuth.instance.currentUser != null) {
-      setState(() => _showFullBooking = true);
-      _sheetCtrl.animateTo(0.92, duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
+      Navigator.pushNamed(context, '/book-nurse');
     }
   }
   void _showAboutPopup() {
