@@ -751,8 +751,21 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
     final lng = prefs.getDouble('pending_dest_lng');
     if (dest.isNotEmpty && _destCtrl.text.trim().isEmpty) _destCtrl.text = dest;
     if (lat != null && lng != null) _destination = LatLng(lat, lng);
+    _calcStart = prefs.getString('calc_start_time') ?? _calcStart;
+    _calcEnd = prefs.getString('calc_end_time') ?? _calcEnd;
+    _calcMode = prefs.getString('calc_care_mode') ?? _calcMode;
+    _calcQty = prefs.getInt('calc_quantity') ?? _calcQty;
+    _calcTransport = prefs.getDouble('calc_transport') ?? _calcTransport;
+    _calcCurrency = prefs.getString('calc_currency') ?? _calcCurrency;
     if (mounted) setState(() {});
   }
+  double get _calcHours {
+    double p(String t) { final a = t.split(':'); return a.length == 2 ? (double.tryParse(a[0]) ?? 0) + (double.tryParse(a[1]) ?? 0) / 60 : 0; }
+    var h = p(_calcEnd) - p(_calcStart);
+    if (h <= 0) h += 24;
+    return h;
+  }
+  double get _calcTotalHours => _calcHours * (_calcMode == 'Weekly' ? 7 : _calcMode == 'Monthly' ? 30 : 1) * _calcQty;
   void _listen(String node, void Function(Map<String, Map<String, dynamic>>) set) {
     FirebaseDatabase.instance.ref(node).onValue.listen((e) {
       final out = <String, Map<String, dynamic>>{};
