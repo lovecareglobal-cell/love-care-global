@@ -12,6 +12,9 @@
 const { onValueWritten } = require('firebase-functions/v2/database');
 const { onCall } = require('firebase-functions/v2/https');
 const crypto = require('crypto');
+const { defineSecret } = require('firebase-functions/params');
+const ARKESEL_API_KEY = defineSecret('ARKESEL_API_KEY');
+const ARKESEL_SENDER_ID = defineSecret('ARKESEL_SENDER_ID');
 const admin = require('firebase-admin');
 
 if (admin.apps.length === 0) {
@@ -118,7 +121,7 @@ exports.fcmForBookings = onValueWritten({ ref: 'bookings/{bookingId}' }, async (
 
 // ===== OTP ADDED: sendOtp / verifyOtp (Arkesel SMS) =====
 // Existing fcmForBookings above is untouched.
-// Set in functions/.env : ARKESEL_API_KEY=xxxx  ARKESEL_SENDER_ID=JOPPA
+// ARKESEL_API_KEY is a Firebase secret (Secret Manager), NOT in GitHub.
 function _normPhoneOtp(p) {
   let s = String(p || '').replace(/[^0-9+]/g, '');
   if (!s) return '';
@@ -131,7 +134,7 @@ function _normPhoneOtp(p) {
 function _otpHash(phone, code) {
   return crypto.createHash('sha256').update(phone + ':' + code).digest('hex');
 }
-exports.sendOtp = onCall(async (request) => {
+exports.sendOtp = onCall({ secrets: [ARKESEL_API_KEY, ARKESEL_SENDER_ID] }, async (request) => {
   const phone = _normPhoneOtp(request.data && request.data.phone);
   if (!phone) return { ok: false, message: 'Enter a valid phone number.' };
   const digits = phone.replace(/[^0-9]/g, '');
@@ -145,10 +148,10 @@ exports.sendOtp = onCall(async (request) => {
       return { ok: false, reason: 'wait', retryIn: Math.ceil(waitMs / 1000) };
     }
   }
-  const apiKey = process.env.ARKESEL_API_KEY || '';
-  if (!apiKey) return { ok: false, message: 'SMS not configured: ARKESEL_API_KEY missing in functions/.env' };
+  const apiKey = (ARKESEL_API_KEY.value() || '').trim().replace(/^["']|["']$/g, '');
+  if (!apiKey) return { ok: false, message: 'SMS not configured: ARKESEL_API_KEY secret missing in Firebase' };
   const code = String(crypto.randomInt(100000, 1000000));
-  const sender = process.env.ARKESEL_SENDER_ID || 'JOPPA';
+  const sender = ((ARKESEL_SENDER_ID.value() || 'JOPPA').trim().replace(/^["']|["']$/g, '') || 'JOPPA');
   try {
     const res = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
       method: 'POST',
@@ -161,7 +164,7 @@ exports.sendOtp = onCall(async (request) => {
     });
     const body = await res.text();
     console.log('ARKESEL OTP', phone, res.status, body.slice(0, 300));
-    if (!res.ok) return { ok: false, message: 'SMS failed. Check Arkesel balance/sender ID, then Resend.' };
+    if (!res.ok) return { ok: false, message: 'Arkesel ' + res.status + ': ' + body.slice(0, 220) };
   } catch (e) {
     console.log('ARKESEL OTP FAILED', e.message);
     return { ok: false, message: 'SMS failed: ' + e.message };
