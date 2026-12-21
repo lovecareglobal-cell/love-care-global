@@ -80,7 +80,8 @@ class BookNurseScreen extends StatefulWidget {
   final String? extendNurseName;
   final String? extendFromBookingId;
   final Map<String, dynamic>? extendPrefill;
-  const BookNurseScreen({super.key, this.extendNurseId, this.extendNurseName, this.extendFromBookingId, this.extendPrefill});
+  const BookNurseScreen({super.key, this.extendNurseId, this.extendNurseName, this.extendFromBookingId, this.extendPrefill, this.embedded = false});
+  final bool embedded;
   @override
   State<BookNurseScreen> createState() => _BookNurseScreenState();
 }
@@ -108,6 +109,8 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
   String endTime = '17:00';
   bool _use24Hour = false;
   String careMode = 'Daily';
+  String homePaymentChoice = '';
+  bool _homeDestLocked = false; // destination chosen on home card must not be overwritten by GPS // Cash/MoMo/Card chosen on home card; 20% still via Paystack
   int quantity = 1;
 
   static const List<Map<String, String>> paystackCurrencies = [
@@ -482,6 +485,25 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         if (pre['patientLat'] is num) patientLat = (pre['patientLat'] as num).toDouble();
         if (pre['patientLng'] is num) patientLng = (pre['patientLng'] as num).toDouble();
       }
+      // HOME CARD AUTOFILL: destination/duration/payment chosen on main.dart map
+      final homeDest = (prefs.getString('pending_destination') ?? '').trim();
+      if (homeDest.isNotEmpty) {
+        _homeDestLocked = true; _clientLocationMode = 'home';
+        _clientLocCtrl.text = homeDest;
+        if (sameLocation) _patientLocCtrl.text = homeDest;
+        final hLat = prefs.getDouble('pending_dest_lat');
+        final hLng = prefs.getDouble('pending_dest_lng');
+        if (hLat != null && hLng != null) { clientLat = hLat; clientLng = hLng; if (sameLocation) { patientLat = hLat; patientLng = hLng; } }
+      }
+      final homeHours = prefs.getInt('pending_duration_hours') ?? 0;
+      if (homeHours > 0) {
+        careMode = 'Daily'; quantity = 1;
+        final nowT = DateTime.now();
+        final endT = nowT.add(Duration(hours: homeHours));
+        String fmt(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+        startTime = fmt(nowT); endTime = fmt(endT);
+      }
+      homePaymentChoice = prefs.getString('pending_payment') ?? '';
       if (mounted) setState(() {});
       // Apply saved choice AFTER everything else loaded, so registration choice is not overwritten by GPS.
       if (_clientLocationMode == 'registration') _applyClientLocationMode('registration', save: false);
@@ -578,7 +600,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       }
       final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high).timeout(const Duration(seconds: 10));
       if (_disposed || !mounted) return;
-      if (_clientLocationMode == 'registration') return; // client chose registration location - GPS must not overwrite it
+      if (_clientLocationMode == 'registration' || _homeDestLocked) return; // home/registration location must not be overwritten by GPS
       setState(() {
         clientLat = pos.latitude;
         clientLng = pos.longitude;
@@ -1216,6 +1238,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
       'paymentCurrency': currency,
       'paystackCurrency': currency,
       'paymentMethod': 'paystack_20_inline',
+      'homePaymentChoice': homePaymentChoice,
       'paymentType': '20_percent_ceo_fee',
       'paystackRef': paystackRef,
       'status': 'pending',
@@ -1412,7 +1435,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     final bool rateMissing = (calc['rate'] as double) <= 0;
     return Scaffold(
       backgroundColor: const Color(0xFF2B0718),
-      appBar: AppBar(title: const Text('Book a Nurse', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white), titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+      appBar: widget.embedded ? null : AppBar(title: const Text('Book a Nurse', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)), backgroundColor: const Color(0xFF880E4F), iconTheme: const IconThemeData(color: Colors.white), titleTextStyle: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1555,7 +1578,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           const SizedBox(height: 8),
           TextField(controller: _patientPhoneCtrl, decoration: const InputDecoration(labelText: 'Patient Phone', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white)),
           const SizedBox(height: 8),
-          TextField(controller: _patientLocCtrl, decoration: InputDecoration(labelText: sameLocation ? 'PATIENT LOCATION (Same as Client)' : 'PATIENT LOCATION TEXT - e.g. Madina, Accra', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), onChanged: (_) { if (!sameLocation) { /* geocoded on Pay */ } }),
+          TextField(controller: _patientLocCtrl, decoration: InputDecoration(labelText: sameLocation ? 'PATIENT LOCATION (Same as Client)' : 'PATIENT LOCATION TEXT - e.g. Madina, Accra', border: const OutlineInputBorder(), labelStyle: const TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), onChanged: (v) async { final prefs = await SharedPreferences.getInstance(); await prefs.setString('pending_destination', v.trim()); await prefs.setString('clientLoc', v.trim()); }),
           const SizedBox(height: 8),
           SwitchListTile(title: const Text('Same location as Client', style: TextStyle(color: Colors.white)), subtitle: Text(sameLocation ? 'Patient = Client (auto GPS)' : 'Booking for someone else - Type patient address above, map go use patient location', style: const TextStyle(color: Colors.white70)), value: sameLocation, onChanged: _onSameLocationChanged),
           if (!sameLocation)
