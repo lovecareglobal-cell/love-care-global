@@ -717,7 +717,9 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
   bool _useAutoLocation = true;
   bool _showFullBooking = false; // full book_nurse inside draggable sheet
   final _sheetCtrl = DraggableScrollableController();
-  double _ceoRate = 0; // true = booking for himself (auto GPS), false = someone else (search)
+  double _ceoRate = 0;
+  String _calcStart='08:00', _calcEnd='17:00', _calcMode='Daily', _calcCurrency='GHS';
+  int _calcQty=1; double _calcTransport=0; // true = booking for himself (auto GPS), false = someone else (search)
   int _secretTaps = 0;
   DateTime _lastTap = DateTime.now();
   @override void initState() {
@@ -951,7 +953,7 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
           margin: const EdgeInsets.symmetric(horizontal: 16),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
           decoration: BoxDecoration(color: Colors.white, borderRadius: const BorderRadius.vertical(top: Radius.circular(20)), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 12)]),
-          child: _showFullBooking ? Column(children: [Row(children: [IconButton(icon: const Icon(Icons.arrow_back, color: Color(0xFF880E4F)), onPressed: () { setState(() => _showFullBooking = false); _sheetCtrl.animateTo(0.44, duration: const Duration(milliseconds: 300), curve: Curves.easeOut); }), const Text('Book a Nurse', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 17))]), Expanded(child: BookNurseScreen(embedded: true))]) : SingleChildScrollView(controller: scrollController, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          child: _showFullBooking ? Column(children: [Row(children: [IconButton(icon: const Icon(Icons.arrow_back, color: Color(0xFF880E4F)), onPressed: () { setState(() => _showFullBooking = false); _loadSavedDestination(); _sheetCtrl.animateTo(0.44, duration: const Duration(milliseconds: 300), curve: Curves.easeOut); }), const Text('Book a Nurse', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 17))]), Expanded(child: BookNurseScreen(embedded: true))]) : SingleChildScrollView(controller: scrollController, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Center(child: Container(width: 44, height: 5, margin: const EdgeInsets.only(bottom: 12), decoration: BoxDecoration(color: Colors.grey.shade400, borderRadius: BorderRadius.circular(3)))),
             Text(nearest != null ? '${nearest['name']} is $_etaMin min away' : 'Live nurses will appear on the map', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Color(0xFF880E4F))),
             Text('${nurses.length} nurse${nurses.length == 1 ? '' : 's'} live', style: const TextStyle(color: Colors.black54, fontSize: 13)),
@@ -964,19 +966,9 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
             const SizedBox(height: 8),
             Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFFFCE4EC), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFF880E4F))), child: Row(children: [const Icon(Icons.location_on, color: Color(0xFF880E4F)), const SizedBox(width: 8), Expanded(child: Text(_destCtrl.text.trim().isEmpty ? 'Destination: search above where you need care' : '${_useAutoLocation ? 'My location' : 'Patient destination'}: ${_destCtrl.text.trim()}', style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 15)))])),
             const SizedBox(height: 10),
-            const Text('Duration', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black)),
-            const SizedBox(height: 6),
-            Wrap(spacing: 8, children: [
-              for (final h in const [1, 2, 4, 8, 12, 24])
-                ChoiceChip(label: Text('${h}h'), selected: _durationHours == h, selectedColor: const Color(0xFFF8BBD0), onSelected: (_) => setState(() => _durationHours = h)),
-            ]),
             const SizedBox(height: 10),
-            Text(_ceoRate > 0 ? '${_money(_ceoRate)}/hour x $_durationHours h = ${_money(_ceoRate * _durationHours)}\nPay 20% now via Paystack: ${_money(_ceoRate * _durationHours * 0.2)}  |  80% cash to nurse: ${_money(_ceoRate * _durationHours * 0.8)}' : 'Price set by CEO, shown when you book', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black)),
+            Text(_ceoRate > 0 ? '${_money(_ceoRate)}/hour x ${_calcTotalHours.toStringAsFixed(_calcTotalHours % 1 == 0 ? 0 : 1)}h ($_calcStart-$_calcEnd, $_calcMode x$_calcQty)${_calcTransport>0 ? ' + transport ${_money(_calcTransport)}' : ''} = ${_money(_ceoRate*_calcTotalHours+_calcTransport)}\nPay 20% now via Paystack: ${_money((_ceoRate*_calcTotalHours+_calcTransport)*0.2)}  |  80% cash to nurse: ${_money((_ceoRate*_calcTotalHours+_calcTransport)*0.8)}' : 'Price set by CEO, shown when you book', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black)),
             const SizedBox(height: 10),
-            Row(children: [
-              for (final pay in const ['Cash', 'MoMo', 'Card'])
-                Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3), child: ChoiceChip(label: Text(pay), selected: _payment == pay, selectedColor: const Color(0xFFF8BBD0), onSelected: (_) => setState(() => _payment = pay)))),
-            ]),
             const SizedBox(height: 12),
             ElevatedButton(onPressed: _bookNurse, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, padding: const EdgeInsets.all(16), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), child: const Text('Book a Nurse', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17))),
           ])),
