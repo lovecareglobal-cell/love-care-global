@@ -495,15 +495,13 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
         final hLng = prefs.getDouble('pending_dest_lng');
         if (hLat != null && hLng != null) { clientLat = hLat; clientLng = hLng; if (sameLocation) { patientLat = hLat; patientLng = hLng; } }
       }
-      final homeHours = prefs.getInt('pending_duration_hours') ?? 0;
-      if (homeHours > 0) {
-        careMode = 'Daily'; quantity = 1;
-        final nowT = DateTime.now();
-        final endT = nowT.add(Duration(hours: homeHours));
-        String fmt(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
-        startTime = fmt(nowT); endTime = fmt(endT);
-      }
       homePaymentChoice = prefs.getString('pending_payment') ?? '';
+      startTime = prefs.getString('calc_start_time') ?? startTime;
+      endTime = prefs.getString('calc_end_time') ?? endTime;
+      careMode = prefs.getString('calc_care_mode') ?? careMode;
+      quantity = prefs.getInt('calc_quantity') ?? quantity;
+      transport = prefs.getDouble('calc_transport') ?? transport;
+      currency = prefs.getString('calc_currency') ?? currency;
       if (mounted) setState(() {});
       // Apply saved choice AFTER everything else loaded, so registration choice is not overwritten by GPS.
       if (_clientLocationMode == 'registration') _applyClientLocationMode('registration', save: false);
@@ -1028,6 +1026,15 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     return '${mins ~/ 60}h ${mins % 60}m per day';
   }
 
+  Future<void> _saveCalcPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('calc_start_time', startTime);
+    await prefs.setString('calc_end_time', endTime);
+    await prefs.setString('calc_care_mode', careMode);
+    await prefs.setInt('calc_quantity', quantity);
+    await prefs.setDouble('calc_transport', transport);
+    await prefs.setString('calc_currency', currency);
+  }
   Future<void> _pickClockTime(bool isStart) async {
     final picked = await showTimePicker(
       context: context,
@@ -1036,7 +1043,7 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
     );
     if (picked == null) return;
     final v = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
-    setState(() { if (isStart) startTime = v; else endTime = v; });
+    setState(() { if (isStart) startTime = v; else endTime = v; }); _saveCalcPrefs();
   }
 
   Future<void> _setTimeFormat(bool use24) async {
@@ -1585,9 +1592,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
             SizedBox(width: double.infinity, child: OutlinedButton.icon(onPressed: () async { await _geocodePatientLocation(); if (mounted) setState(() {}); ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(patientLat != null ? 'Patient location found: ${patientLat!.toStringAsFixed(5)}, ${patientLng!.toStringAsFixed(5)}' : 'Could not find that address - try e.g. Madina, Accra or type lat,lng'))); }, icon: const Icon(Icons.search), label: const Text('Find Patient Location on Map'), style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white38)))),
           const SizedBox(height: 12),
           Row(children: [
-            Expanded(child: DropdownButtonFormField<String>(value: currency, decoration: const InputDecoration(labelText: 'Country / Currency - Paystack', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), dropdownColor: const Color(0xFF4A0E2E), style: const TextStyle(color: Colors.white), items: paystackCurrencies.map((c) => DropdownMenuItem(value: c['code']!, child: Text(c['label']!))).toList(), onChanged: (v) => setState(() => currency = v ?? 'GHS'))),
+            Expanded(child: DropdownButtonFormField<String>(value: currency, decoration: const InputDecoration(labelText: 'Country / Currency - Paystack', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), dropdownColor: const Color(0xFF4A0E2E), style: const TextStyle(color: Colors.white), items: paystackCurrencies.map((c) => DropdownMenuItem(value: c['code']!, child: Text(c['label']!))).toList(), onChanged: (v) { setState(() => currency = v ?? 'GHS'); _saveCalcPrefs(); })),
             const SizedBox(width: 8),
-            Expanded(child: TextField(decoration: const InputDecoration(labelText: 'Transport', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), keyboardType: TextInputType.number, controller: TextEditingController(text: transport.toString()), onChanged: (v) => transport = double.tryParse(v) ?? 0)),
+            Expanded(child: TextField(decoration: const InputDecoration(labelText: 'Transport', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), keyboardType: TextInputType.number, controller: TextEditingController(text: transport.toString()), onChanged: (v) { transport = double.tryParse(v) ?? 0; _saveCalcPrefs(); })),
           ]),
           const SizedBox(height: 12),
           Container(padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: const Color(0xFF4A0E2E), borderRadius: BorderRadius.circular(14)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1599,9 +1606,9 @@ class _BookNurseScreenState extends State<BookNurseScreen> {
           ])),
           const SizedBox(height: 12),
           Row(children: [
-            Expanded(child: DropdownButtonFormField<String>(value: careMode, decoration: const InputDecoration(labelText: 'Care Mode', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), dropdownColor: const Color(0xFF4A0E2E), style: const TextStyle(color: Colors.white), items: const [DropdownMenuItem(value: 'Daily', child: Text('Daily x1')), DropdownMenuItem(value: 'Weekly', child: Text('Weekly x7')), DropdownMenuItem(value: 'Monthly', child: Text('Monthly x30'))], onChanged: (v) => setState(() => careMode = v ?? 'Daily'))),
+            Expanded(child: DropdownButtonFormField<String>(value: careMode, decoration: const InputDecoration(labelText: 'Care Mode', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), dropdownColor: const Color(0xFF4A0E2E), style: const TextStyle(color: Colors.white), items: const [DropdownMenuItem(value: 'Daily', child: Text('Daily x1')), DropdownMenuItem(value: 'Weekly', child: Text('Weekly x7')), DropdownMenuItem(value: 'Monthly', child: Text('Monthly x30'))], onChanged: (v) { setState(() => careMode = v ?? 'Daily'); _saveCalcPrefs(); })),
             const SizedBox(width: 8),
-            Expanded(child: TextField(decoration: const InputDecoration(labelText: 'Quantity / Days', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), keyboardType: TextInputType.number, controller: TextEditingController(text: quantity.toString()), onChanged: (v) => setState(() => quantity = int.tryParse(v) ?? 1))),
+            Expanded(child: TextField(decoration: const InputDecoration(labelText: 'Quantity / Days', border: OutlineInputBorder(), labelStyle: TextStyle(color: Colors.white70)), style: const TextStyle(color: Colors.white), keyboardType: TextInputType.number, controller: TextEditingController(text: quantity.toString()), onChanged: (v) { setState(() => quantity = int.tryParse(v) ?? 1); _saveCalcPrefs(); })),
           ]),
           const SizedBox(height: 12),
           if (_paid20)
