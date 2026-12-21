@@ -10,6 +10,8 @@
 //   and will NOT play love_care_bell.
 
 const { onValueWritten } = require('firebase-functions/v2/database');
+const { onCall } = require('firebase-functions/v2/https');
+const crypto = require('crypto');
 const admin = require('firebase-admin');
 
 if (admin.apps.length === 0) {
@@ -111,4 +113,77 @@ exports.fcmForBookings = onValueWritten({ ref: 'bookings/{bookingId}' }, async (
   }
 
   console.log('FCM SKIP', bookingId, 'status', status, 'before', beforeStatus);
+});
+
+
+// ===== OTP ADDED: sendOtp / verifyOtp (Arkesel SMS) =====
+// Existing fcmForBookings above is untouched.
+// Set in functions/.env : ARKESEL_API_KEY=xxxx  ARKESEL_SENDER_ID=JOPPA
+function _normPhoneOtp(p) {
+  let s = String(p || '').replace(/[^0-9+]/g, '');
+  if (!s) return '';
+  if (s.startsWith('+')) return s;
+  if (s.startsWith('233')) return '+' + s;
+  if (s.startsWith('0')) return '+233' + s.slice(1);
+  if (s.length === 9) return '+233' + s;
+  return '+' + s;
+}
+function _otpHash(phone, code) {
+  return crypto.createHash('sha256').update(phone + ':' + code).digest('hex');
+}
+exports.sendOtp = onCall(async (request) => {
+  const phone = _normPhoneOtp(request.data && request.data.phone);
+  if (!phone) return { ok: false, message: 'Enter a valid phone number.' };
+  const digits = phone.replace(/[^0-9]/g, '');
+  const ref = admin.database().ref('otpCodes/' + digits);
+  const now = Date.now();
+  const snap = await ref.get();
+  if (snap.exists()) {
+    const prev = snap.val() || {};
+    const waitMs = 60000 - (now - (prev.sentAt || 0));
+    if (waitMs > 0 && (prev.expiresAt || 0) > now) {
+      return { ok: false, reason: 'wait', retryIn: Math.ceil(waitMs / 1000) };
+    }
+  }
+  const apiKey = process.env.ARKESEL_API_KEY || '';
+  if (!apiKey) return { ok: false, message: 'SMS not configured: ARKESEL_API_KEY missing in functions/.env' };
+  const code = String(crypto.randomInt(100000, 1000000));
+  const sender = process.env.ARKESEL_SENDER_ID || 'JOPPA';
+  try {
+    const res = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
+      method: 'POST',
+      headers: { 'api-key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sender: sender,
+        message: 'Your Joppa Homecare code is ' + code + '. It expires in 10 minutes.',
+        recipients: [digits],
+      }),
+    });
+    const body = await res.text();
+    console.log('ARKESEL OTP', phone, res.status, body.slice(0, 300));
+    if (!res.ok) return { ok: false, message: 'SMS failed. Check Arkesel balance/sender ID, then Resend.' };
+  } catch (e) {
+    console.log('ARKESEL OTP FAILED', e.message);
+    return { ok: false, message: 'SMS failed: ' + e.message };
+  }
+  await ref.set({ hash: _otpHash(phone, code), sentAt: now, expiresAt: now + 10 * 60 * 1000, attempts: 0 });
+  return { ok: true };
+});
+exports.verifyOtp = onCall(async (request) => {
+  const phone = _normPhoneOtp(request.data && request.data.phone);
+  const code = String((request.data && request.data.code) || '').trim();
+  if (!phone || code.length !== 6) return { ok: false, message: 'Enter complete 6-digit SMS code.' };
+  const digits = phone.replace(/[^0-9]/g, '');
+  const ref = admin.database().ref('otpCodes/' + digits);
+  const snap = await ref.get();
+  if (!snap.exists()) return { ok: false, message: 'No code found. Tap Resend SMS OTP.' };
+  const data = snap.val() || {};
+  if ((data.expiresAt || 0) < Date.now()) { await ref.remove(); return { ok: false, message: 'Code expired. Tap Resend SMS OTP.' }; }
+  if ((data.attempts || 0) >= 5) { await ref.remove(); return { ok: false, message: 'Too many wrong tries. Tap Resend SMS OTP.' }; }
+  if (data.hash !== _otpHash(phone, code)) {
+    await ref.update({ attempts: (data.attempts || 0) + 1 });
+    return { ok: false, message: 'Wrong code. Try again.' };
+  }
+  await ref.remove();
+  return { ok: true };
 });
