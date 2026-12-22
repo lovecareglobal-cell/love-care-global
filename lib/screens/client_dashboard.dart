@@ -441,7 +441,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           '/nurse-group-chat': (context) => NurseGroupChatScreen(),
           '/alert-settings': (context) => AlertSettingsScreen(),
           '/book-nurse': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : BookNurseScreen(),
-          '/client-dashboard': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : ClientDashboardScreen(),
+          '/client-dashboard': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : const GuestMapHomePage(), // client dashboard = same features as main home
           '/client-settings': (context) => ClientSettingsScreen(),
           '/my-bookings': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : MyBookingsScreen(),
           '/my-job-offer': (context) => MyJobOffersScreen(),
@@ -586,7 +586,7 @@ class StartupGate extends StatelessWidget {
       case 'my_bookings': return isNurse ? null : MyBookingsScreen();
       case 'book_nurse': return isNurse ? null : BookNurseScreen();
       case 'client_settings': return isNurse ? null : ClientSettingsScreen();
-      case 'client_dashboard': return isNurse ? null : ClientDashboardScreen();
+      case 'client_dashboard': return isNurse ? null : const GuestMapHomePage();
       case 'my_job_offer':
       case 'my_job_offers': return isNurse ? MyJobOffersScreen() : null;
       case 'nurse_settings': return isNurse ? NurseSettingsScreen() : null;
@@ -1362,6 +1362,7 @@ class _LoveCareDrawer extends StatelessWidget {
               Navigator.pushNamed(context, '/client-login');
             }
           }),
+          _tile(context, Icons.book_online, 'My Bookings', () => _go(context, '/my-bookings')),
           _tile(context, Icons.person_add, 'Join as Nurse', () => _go(context, '/nurse-registration')),
           _tile(context, Icons.login, 'Nurse Login', () => _go(context, '/nurse-login')),
           _tile(context, Icons.person_add_alt, 'Client Registration', () => _go(context, '/client-registration')),
