@@ -1,0 +1,84 @@
+name: Generate iOS Folder
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  generate-ios:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Generate iOS scaffold in temp project (lib untouched)
+        run: |
+          flutter create --platforms=ios --org com.ecareglobal --project-name love_care_global /tmp/joppa_ios_gen
+          rm -rf ios/runner
+          if [ ! -f ios/Runner/Info.plist ]; then
+            mkdir -p ios
+            cp -r /tmp/joppa_ios_gen/ios/* ios/
+          else
+            cp -rn /tmp/joppa_ios_gen/ios/* ios/ || true
+          fi
+          ls -la ios ios/Runner
+
+      - name: Add permissions to Info.plist
+        run: |
+          python3 - << 'PY'
+          import plistlib
+          p='ios/Runner/Info.plist'
+          with open(p,'rb') as f: d=plistlib.load(f)
+          d['NSLocationWhenInUseUsageDescription']='We need your location to find nearest nurse'
+          d['NSLocationAlwaysAndWhenInUseUsageDescription']='We need your location to find nearest nurse'
+          d['NSCameraUsageDescription']='We need photo so nurse can see client before visit'
+          d['NSPhotoLibraryUsageDescription']='We need photo so nurse can see client before visit'
+          d['NSMicrophoneUsageDescription']='We need microphone for voice notes and video'
+          d['UIBackgroundModes']=['remote-notification','fetch','audio']
+          d['FirebaseAppDelegateProxyEnabled']=False
+          d['CFBundleDisplayName']='Joppa Homecare'
+          with open(p,'wb') as f: plistlib.dump(d,f)
+          print('Info.plist patched')
+          PY
+
+      - name: Google Maps in AppDelegate + entitlements + Podfile
+        run: |
+          cat > ios/Runner/AppDelegate.swift << 'SWIFT'
+          import UIKit
+          import Flutter
+          import GoogleMaps
+
+          @main
+          @objc class AppDelegate: FlutterAppDelegate {
+            override func application(
+              _ application: UIApplication,
+              didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+            ) -> Bool {
+              GMSServices.provideAPIKey("PUT_IOS_GOOGLE_MAPS_API_KEY_HERE")
+              GeneratedPluginRegistrant.register(with: self)
+              return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+            }
+          }
+          SWIFT
+          cat > ios/Runner/Runner.entitlements << 'ENT'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>com.apple.developer.applesignin</key><array><string>Default</string></array>
+          <key>aps-environment</key><string>production</string>
+          </dict></plist>
+          ENT
+          sed -i "s/# platform :ios.*/platform :ios, '13.0'/" ios/Podfile || true
+          grep -q "platform :ios" ios/Podfile || sed -i "1i platform :ios, '13.0'" ios/Podfile
+
+      - name: Commit iOS folder back to repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add ios
+          git diff --cached --quiet && echo "No changes" || git commit -m "Add iOS folder (same Flutter code)"
+          git push
