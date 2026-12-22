@@ -441,7 +441,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           '/nurse-group-chat': (context) => NurseGroupChatScreen(),
           '/alert-settings': (context) => AlertSettingsScreen(),
           '/book-nurse': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : BookNurseScreen(),
-          '/client-dashboard': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : ClientDashboardScreen(),
+          '/client-dashboard': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : const GuestMapHomePage(), // client dashboard = same features as main home
           '/client-settings': (context) => ClientSettingsScreen(),
           '/my-bookings': (context) => FirebaseAuth.instance.currentUser == null ? ClientLoginPage() : MyBookingsScreen(),
           '/my-job-offer': (context) => MyJobOffersScreen(),
@@ -586,7 +586,7 @@ class StartupGate extends StatelessWidget {
       case 'my_bookings': return isNurse ? null : MyBookingsScreen();
       case 'book_nurse': return isNurse ? null : BookNurseScreen();
       case 'client_settings': return isNurse ? null : ClientSettingsScreen();
-      case 'client_dashboard': return isNurse ? null : ClientDashboardScreen();
+      case 'client_dashboard': return isNurse ? null : const GuestMapHomePage();
       case 'my_job_offer':
       case 'my_job_offers': return isNurse ? MyJobOffersScreen() : null;
       case 'nurse_settings': return isNurse ? NurseSettingsScreen() : null;
@@ -724,7 +724,8 @@ const String _darkMapStyle = '[{"elementType": "geometry", "stylers": [{"color":
 // Opens straight to map + live nurses. No login to browse.
 // Book a Nurse: guest -> client registration/login, logged in -> client_dashboard.
 class GuestMapHomePage extends StatefulWidget {
-  const GuestMapHomePage({super.key});
+  final bool openBooking;
+  const GuestMapHomePage({super.key, this.openBooking = false});
   @override State<GuestMapHomePage> createState() => _GuestMapHomePageState();
 }
 class _GuestMapHomePageState extends State<GuestMapHomePage> {
@@ -752,6 +753,12 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
     _loadSavedDestination();
     _listenCeoPrice();
     appThemeMode.addListener(_applyMapStyle);
+    if (widget.openBooking && FirebaseAuth.instance.currentUser != null) {
+      _showFullBooking = true; // same as main Book a Nurse button
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_sheetCtrl.isAttached) _sheetCtrl.animateTo(0.92, duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
+      });
+    }
   }
   void _applyMapStyle() {
     // ignore: deprecated_member_use
@@ -1285,7 +1292,7 @@ class _GuestBookingGatePageState extends State<GuestBookingGatePage> {
       try { await FirebaseFirestore.instance.collection('clients').doc(uid).set({...data, 'updatedAt': FieldValue.serverTimestamp()}, SetOptions(merge: true)); } catch (_) {}
       try { await FirebaseDatabase.instance.ref('clients/$uid').update({...data, 'updatedAt': ServerValue.timestamp}); } catch (_) {}
       if (!mounted) return;
-      Navigator.pushReplacementNamed(context, '/client-dashboard');
+      Navigator.pushReplacementNamed(context, '/home');
     } catch (e) {
       if (mounted) setState(() { _busy = false; _error = 'Login failed: $e'; });
     }
@@ -1328,9 +1335,10 @@ class _GuestBookingGatePageState extends State<GuestBookingGatePage> {
 class _LoveCareDrawer extends StatelessWidget {
   const _LoveCareDrawer();
   void _go(BuildContext context, String route) {
-    Navigator.pop(context);
+    final nav = Navigator.of(context); // capture before drawer closes
+    nav.pop();
     Future.delayed(const Duration(milliseconds: 150), () {
-      if (context.mounted) Navigator.pushNamed(context, route);
+      nav.pushNamed(route);
     });
   }
   @override
@@ -1355,13 +1363,18 @@ class _LoveCareDrawer extends StatelessWidget {
           ),
           _tile(context, Icons.map, 'Home - Live Map', () => _go(context, '/home')),
           _tile(context, Icons.medical_services, 'Book a Nurse', () {
-            Navigator.pop(context);
-            if (FirebaseAuth.instance.currentUser != null) {
-              Navigator.pushNamed(context, '/client-dashboard');
-            } else {
-              Navigator.pushNamed(context, '/client-login');
-            }
+            final nav = Navigator.of(context);
+            nav.pop();
+            Future.delayed(const Duration(milliseconds: 150), () {
+              if (FirebaseAuth.instance.currentUser != null) {
+                // SAME as main button: embedded book_nurse in draggable card, NOT /book-nurse route
+                nav.push(MaterialPageRoute(builder: (_) => const GuestMapHomePage(openBooking: true)));
+              } else {
+                nav.pushNamed('/client-login');
+              }
+            });
           }),
+          _tile(context, Icons.book_online, 'My Bookings', () => _go(context, '/my-bookings')),
           _tile(context, Icons.person_add, 'Join as Nurse', () => _go(context, '/nurse-registration')),
           _tile(context, Icons.login, 'Nurse Login', () => _go(context, '/nurse-login')),
           _tile(context, Icons.person_add_alt, 'Client Registration', () => _go(context, '/client-registration')),
