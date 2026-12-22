@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'client_registration.dart';
+import '../widgets/apple_sign_in_button.dart';
 
 class ClientLoginPage extends StatefulWidget {
   const ClientLoginPage({super.key});
@@ -316,6 +317,7 @@ class _ClientLoginPageState extends State<ClientLoginPage> {
                   child: const Text('LOGIN', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
                 ),
           const SizedBox(height: 16),
+          const AppleSignInButton(), // iPhone only, hidden on Android
           TextButton(
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ClientRegistrationPage())),
             child: const Text('No account? Register with Phone'),
