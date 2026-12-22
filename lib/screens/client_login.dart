@@ -236,7 +236,7 @@ class _ClientLoginPageState extends State<ClientLoginPage> {
       if (!mounted) return;
       setState(() { _loading = false; _status = ''; });
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Welcome! Logged in with phone $_fullPhone')));
-      Navigator.of(context).pushReplacementNamed('/client-dashboard');
+      Navigator.pushNamedAndRemoveUntil(context, '/home', (r) => false); // main.dart home
     } catch (e) {
       if (mounted) setState(() { _loading = false; _status = ''; });
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Login failed: $e'), backgroundColor: Colors.red));
