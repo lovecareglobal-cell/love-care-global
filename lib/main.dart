@@ -310,6 +310,12 @@ void main() async {
   await ApkAlerts.init();
   runApp(const LoveCareApp());
 }
+final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(ThemeMode.dark);
+Future<void> setAppThemeMode(ThemeMode m) async {
+  appThemeMode.value = m;
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setString('theme_mode', m == ThemeMode.light ? 'light' : 'dark');
+}
 class LoveCareApp extends StatefulWidget {
   const LoveCareApp({super.key});
   @override
@@ -320,6 +326,9 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    SharedPreferences.getInstance().then((p) {
+      appThemeMode.value = p.getString('theme_mode') == 'light' ? ThemeMode.light : ThemeMode.dark;
+    });
   }
   @override
   void dispose() {
@@ -334,11 +343,23 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
   }
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    return ValueListenableBuilder<ThemeMode>(valueListenable: appThemeMode, builder: (context, mode, _) => MaterialApp(
         title: 'Joppa Homecare',
         debugShowCheckedModeBanner: false,
         locale: const Locale('en'),
+        themeMode: mode,
         theme: ThemeData(
+          useMaterial3: true,
+          brightness: Brightness.light,
+          primaryColor: const Color(0xFF880E4F),
+          scaffoldBackgroundColor: const Color(0xFFFFF5F8),
+          colorScheme: const ColorScheme.light(primary: Color(0xFF880E4F), secondary: Color(0xFFAD1457), surface: Colors.white, onPrimary: Colors.white, onSecondary: Colors.white, onSurface: Color(0xFF4A0A26)),
+          appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF880E4F), foregroundColor: Colors.white, elevation: 0),
+          elevatedButtonTheme: ElevatedButtonThemeData(style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, minimumSize: const Size(0, 48), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)))),
+          cardTheme: const CardThemeData(color: Colors.white),
+          iconTheme: const IconThemeData(color: Color(0xFF880E4F)),
+        ),
+        darkTheme: ThemeData(
           useMaterial3: true,
           brightness: Brightness.dark,
           primaryColor: const Color(0xFF880E4F),
@@ -472,7 +493,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           }
         },
         onUnknownRoute: (settings) => MaterialPageRoute(builder: (context) => const GuestMapHomePage()),
-    );
+    ));
   }
 }
 // ================= HOMEPAGE-FIRST - FIX =================
@@ -654,7 +675,7 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFCE4EC),
+      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF4A0A26) : const Color(0xFFFCE4EC),
       appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: const Text('CEO Access'), leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => Navigator.pop(context))),
       body: Center(
         child: SingleChildScrollView(
@@ -1336,6 +1357,13 @@ class _LoveCareDrawer extends StatelessWidget {
           _tile(context, Icons.person_add_alt, 'Client Registration', () => _go(context, '/client-registration')),
           _tile(context, Icons.person, 'Client Login', () => _go(context, '/client-login')),
           _tile(context, Icons.sos, 'SOS / Emergency', () => _go(context, '/sos')),
+          ValueListenableBuilder<ThemeMode>(valueListenable: appThemeMode, builder: (context, mode, _) => SwitchListTile(
+            secondary: Icon(mode == ThemeMode.dark ? Icons.dark_mode : Icons.light_mode, color: const Color(0xFF880E4F)),
+            title: Text(mode == ThemeMode.dark ? 'Dark Mode' : 'Light Mode', style: TextStyle(color: Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF4A0A26), fontWeight: FontWeight.w600, fontSize: 14)),
+            value: mode == ThemeMode.dark,
+            activeColor: const Color(0xFF880E4F),
+            onChanged: (v) => setAppThemeMode(v ? ThemeMode.dark : ThemeMode.light),
+          )),
           const Divider(),
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
