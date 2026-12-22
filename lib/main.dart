@@ -719,6 +719,7 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
   }
 }
 
+const String _darkMapStyle = '[{"elementType": "geometry", "stylers": [{"color": "#242f3e"}]}, {"elementType": "labels.text.stroke", "stylers": [{"color": "#242f3e"}]}, {"elementType": "labels.text.fill", "stylers": [{"color": "#746855"}]}, {"featureType": "administrative.locality", "elementType": "labels.text.fill", "stylers": [{"color": "#d59563"}]}, {"featureType": "poi", "elementType": "labels.text.fill", "stylers": [{"color": "#d59563"}]}, {"featureType": "poi.park", "elementType": "geometry", "stylers": [{"color": "#263c3f"}]}, {"featureType": "road", "elementType": "geometry", "stylers": [{"color": "#38414e"}]}, {"featureType": "road", "elementType": "geometry.stroke", "stylers": [{"color": "#212a37"}]}, {"featureType": "road", "elementType": "labels.text.fill", "stylers": [{"color": "#9ca5b3"}]}, {"featureType": "road.highway", "elementType": "geometry", "stylers": [{"color": "#746855"}]}, {"featureType": "road.highway", "elementType": "geometry.stroke", "stylers": [{"color": "#1f2835"}]}, {"featureType": "road.highway", "elementType": "labels.text.fill", "stylers": [{"color": "#f3d19c"}]}, {"featureType": "transit", "elementType": "geometry", "stylers": [{"color": "#2f3948"}]}, {"featureType": "water", "elementType": "geometry", "stylers": [{"color": "#17263c"}]}, {"featureType": "water", "elementType": "labels.text.fill", "stylers": [{"color": "#515c6d"}]}]';
 // ================= GUEST MAP HOME (Uber style) =================
 // Opens straight to map + live nurses. No login to browse.
 // Book a Nurse: guest -> client registration/login, logged in -> client_dashboard.
@@ -750,6 +751,15 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
     _myLocation();
     _loadSavedDestination();
     _listenCeoPrice();
+    appThemeMode.addListener(_applyMapStyle);
+  }
+  void _applyMapStyle() {
+    // ignore: deprecated_member_use
+    _map?.setMapStyle(appThemeMode.value == ThemeMode.dark ? _darkMapStyle : null);
+  }
+  @override void dispose() {
+    appThemeMode.removeListener(_applyMapStyle);
+    super.dispose();
   }
 
   void _listenCeoPrice() {
@@ -960,7 +970,7 @@ class _GuestMapHomePageState extends State<GuestMapHomePage> {
       appBar: AppBar(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, title: GestureDetector(onTap: _secret, child: const Text('JOPPA HOMECARE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18))), actions: [IconButton(icon: const Icon(Icons.favorite, color: Colors.white), onPressed: _secret)]),
       drawer: const _LoveCareDrawer(),
       body: Stack(children: [
-        GoogleMap(initialCameraPosition: CameraPosition(target: _center, zoom: 13), onMapCreated: (c) => _map = c, markers: _markers, myLocationEnabled: true, myLocationButtonEnabled: true, zoomControlsEnabled: false),
+        GoogleMap(initialCameraPosition: CameraPosition(target: _center, zoom: 13), onMapCreated: (c) { _map = c; _applyMapStyle(); }, markers: _markers, myLocationEnabled: true, myLocationButtonEnabled: true, zoomControlsEnabled: false),
         Positioned(left: 16, right: 16, top: 16, child: Material(elevation: 6, borderRadius: BorderRadius.circular(16), child: TextField(
           controller: _destCtrl,
           style: const TextStyle(color: Colors.black, fontSize: 17, fontWeight: FontWeight.w600),
