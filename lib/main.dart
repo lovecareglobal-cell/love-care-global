@@ -429,8 +429,8 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           '/hr-page': (context) => HRPageScreen(),
           '/staff-login': (context) => StaffLoginPage(),
           '/ceo-login': (context) => StaffLoginPage(),
-          '/create-access': (context) => CEOCreateAccessPage(),
-          '/ceo-create-access': (context) => CEOCreateAccessPage(),
+          '/create-access': (context) => const CEOPasswordGate(),
+          '/ceo-create-access': (context) => const CEOPasswordGate(),
           '/staff-visits': (context) => StaffVisitsMonitorPage(),
           '/staff-visits-monitor': (context) => StaffVisitsMonitorPage(),
           '/ceo-notifications': (context) => StaffVisitsMonitorPage(),
@@ -460,7 +460,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
               return MaterialPageRoute(builder: (_) => StaffLoginPage(), settings: settings);
             case '/create-access':
             case '/ceo-create-access':
-              return MaterialPageRoute(builder: (_) => CEOCreateAccessPage(), settings: settings);
+              return MaterialPageRoute(builder: (_) => const CEOPasswordGate(), settings: settings);
             case '/staff-visits':
             case '/staff-visits-monitor':
             case '/ceo-notifications':
@@ -628,7 +628,7 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
   final TextEditingController _emailController = TextEditingController();
     bool _obscure = true;
   String _error = '';
-  Future<void> _login() async {
+  Future<void> _login({bool openCreateAccess=false}) async {
     final email = _emailController.text.trim();
     final pass = _passController.text.trim();
     if (email.isEmpty || pass.isEmpty) {
@@ -659,7 +659,7 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
       }
       print('CEO LOGGED IN UID: $uid');
       if (!mounted) return;
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => CEODashboardScreen()));
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => openCreateAccess ? CEOCreateAccessPage() : CEODashboardScreen()));
     } on FirebaseAuthException catch (e) {
       String msg = e.message ?? 'Login failed';
       if (e.code == 'user-not-found' || e.code == 'wrong-password' || e.code == 'invalid-credential') {
@@ -708,6 +708,10 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
                 if (_error.isNotEmpty) ...[const SizedBox(height: 10), Text(_error, style: const TextStyle(color: Colors.red))],
                 const SizedBox(height: 16),
                 SizedBox(width: double.infinity, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), onPressed: _login, child: const Text('Enter Dashboard'))),
+                const SizedBox(height: 12),
+                SizedBox(width: double.infinity, child: OutlinedButton(style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFF880E4F), side: const BorderSide(color: Color(0xFF880E4F)), padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), onPressed: () => _login(openCreateAccess: true), child: const Text('CEO: Create Staff Password'))),
+                const SizedBox(height: 8),
+                const Text('Enter CEO email + password above first, then tap Create Staff Password.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 11)),
                 const SizedBox(height: 12),
                 const Text('Forgot password? Reset am for Firebase Console > Authentication.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 11)),
               ],
