@@ -5,12 +5,31 @@ on:
 
 jobs:
   build-ios:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '16.4'
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.35.4'
+          cache: true
+
+      - run: flutter --version
+      - run: xcodebuild -version
+
       - run: flutter pub get
+
+      - name: Install Pods
+        run: |
+          cd ios
+          pod install --repo-update
+          cd ..
+
       - run: flutter build ios --release --no-codesign
