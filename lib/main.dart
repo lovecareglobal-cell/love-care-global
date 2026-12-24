@@ -659,7 +659,7 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
       }
       print('CEO LOGGED IN UID: $uid');
       if (!mounted) return;
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => openCreateAccess ? const CreateStaffPasswordPage() : CEODashboardScreen()));
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => openCreateAccess ? const CEOPasswordGate() : CEODashboardScreen()));
     } on FirebaseAuthException catch (e) {
       String msg = e.message ?? 'Login failed';
       if (e.code == 'user-not-found' || e.code == 'wrong-password' || e.code == 'invalid-credential') {
@@ -709,9 +709,9 @@ class _CEOPasswordGateState extends State<CEOPasswordGate> {
                 const SizedBox(height: 16),
                 SizedBox(width: double.infinity, child: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF880E4F), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), onPressed: _login, child: const Text('Enter Dashboard'))),
                 const SizedBox(height: 12),
-                SizedBox(width: double.infinity, child: OutlinedButton(style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFF880E4F), side: const BorderSide(color: Color(0xFF880E4F)), padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), onPressed: () => _login(openCreateAccess: true), child: const Text('CEO: Create Staff Password'))),
+                SizedBox(width: double.infinity, child: OutlinedButton(style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFF880E4F), side: const BorderSide(color: Color(0xFF880E4F)), padding: const EdgeInsets.symmetric(vertical: 14), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))), onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CreateStaffPasswordPage())), child: const Text('CEO: Create Staff Password v2'))),
                 const SizedBox(height: 8),
-                const Text('Enter CEO email + password above first, then tap Create Staff Password.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 11)),
+                const Text('Tap Create Staff Password v2, it opens create_staff_password.dart directly.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 11)),
                 const SizedBox(height: 12),
                 const Text('Forgot password? Reset am for Firebase Console > Authentication.', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 11)),
               ],
