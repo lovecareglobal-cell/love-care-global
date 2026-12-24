@@ -13,10 +13,8 @@ class _CreateStaffPasswordPageState extends State<CreateStaffPasswordPage> {
   final _password = TextEditingController();
   final _phone = TextEditingController();
   final _email = TextEditingController();
-
   final _db = FirebaseDatabase.instance;
   String? _editingKey;
-  bool _busy = false;
   String _msg = '';
 
   String _clean(String u) => u.trim().toLowerCase().replaceAll(' ', '');
@@ -26,34 +24,25 @@ class _CreateStaffPasswordPageState extends State<CreateStaffPasswordPage> {
     final name = _name.text.trim();
     final username = _clean(_username.text);
     final password = _password.text.trim();
-
     if (name.isEmpty || username.isEmpty || password.isEmpty) {
       setState(() => _msg = 'Enter Name, Username and Password');
       return;
     }
-
-    setState(() { _busy = true; _msg = 'Saving...'; });
-
     try {
       final ref = _db.ref('ceoAllowedUsers');
-
-      // Check username not taken by another staff
       final snap = await ref.get();
-      if (snap.exists && snap.value is Map) {
-        for (final entry in (snap.value as Map).entries) {
-          if (entry.value is! Map) continue;
-          final m = Map<String, dynamic>.from(entry.value);
+      if (snap.value is Map) {
+        for (final e in (snap.value as Map).entries) {
+          if (e.value is! Map) continue;
+          final m = Map<String, dynamic>.from(e.value);
           if ((m['username'] ?? '').toString().toLowerCase() == username &&
-              entry.key.toString() != _editingKey) {
-            setState(() { _busy = false; _msg = 'Username already taken'; });
+              e.key.toString() != _editingKey) {
+            setState(() => _msg = 'Username already taken');
             return;
           }
         }
       }
-
-      final key = _editingKey ?? _key(username);
-
-      await ref.child(key).set({
+      await ref.child(_editingKey ?? _key(username)).set({
         'name': name,
         'username': username,
         'password': password,
@@ -65,16 +54,10 @@ class _CreateStaffPasswordPageState extends State<CreateStaffPasswordPage> {
         'canEnterCeoDashboard': true,
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       });
-
-      setState(() {
-        _busy = false;
-        _msg = _editingKey == null
-            ? '✅ Staff created\nUsername: $username\nPassword: $password'
-            : '✅ Staff updated\nUsername: $username\nPassword: $password';
-      });
+      setState(() => _msg = '✅ Saved\nUsername: $username\nPassword: $password');
       _cancel();
     } catch (e) {
-      setState(() { _busy = false; _msg = 'Failed: $e'; });
+      setState(() => _msg = 'Failed: $e');
     }
   }
 
@@ -83,10 +66,9 @@ class _CreateStaffPasswordPageState extends State<CreateStaffPasswordPage> {
       _editingKey = key;
       _name.text = (s['name'] ?? '').toString();
       _username.text = (s['username'] ?? '').toString();
-      _password.text = (s['password'] ?? s['staffPassword'] ?? '').toString();
+      _password.text = (s['password'] ?? '').toString();
       _phone.text = (s['phone'] ?? '').toString();
       _email.text = (s['email'] ?? '').toString();
-      _msg = 'Editing ${s['username']}';
     });
   }
 
@@ -95,16 +77,18 @@ class _CreateStaffPasswordPageState extends State<CreateStaffPasswordPage> {
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Delete Staff?'),
-        content: Text('Delete $username? They cannot login again.'),
+        content: Text('Delete $username?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete', style: TextStyle(color: Colors.red))),
+          TextButton(onPressed: () => Navigator.pop(context, true),
+              child: const Text('Delete', style: TextStyle(color: Colors.red))),
         ],
       ),
     );
-    if (yes != true) return;
-    await _db.ref('ceoAllowedUsers/$key').remove();
-    if (mounted) setState(() => _msg = '🗑 Deleted $username');
+    if (yes == true) {
+      await _db.ref('ceoAllowedUsers/$key').remove();
+      setState(() => _msg = '🗑 Deleted $username');
+    }
   }
 
   void _cancel() {
@@ -113,17 +97,17 @@ class _CreateStaffPasswordPageState extends State<CreateStaffPasswordPage> {
     _phone.clear(); _email.clear();
   }
 
-  Widget _field(String label, TextEditingController c, String hint) {
+  Widget _field(String label, TextEditingController c) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: TextField(
         controller: c,
         style: const TextStyle(color: Colors.white),
         decoration: InputDecoration(
-          labelText: label, hintText: hint,
+          labelText: label,
           labelStyle: const TextStyle(color: Colors.white70),
-          hintStyle: const TextStyle(color: Colors.white38),
-          filled: true, fillColor: const Color(0xFF0C0A1E),
+          filled: true,
+          fillColor: const Color(0xFF0C0A1E),
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
         ),
       ),
@@ -149,60 +133,53 @@ class _CreateStaffPasswordPageState extends State<CreateStaffPasswordPage> {
               children: [
                 const Text('Create Staff', textAlign: TextAlign.center,
                     style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                const Text('Staff will login with this Username + Password to enter CEO Dashboard',
-                    textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF9A95B8))),
-                const SizedBox(height: 20),
-                _field('Staff Full Name', _name, 'e.g. Kwaku Osei'),
-                _field('Username', _username, 'e.g. kwaku.osei'),
-                _field('Staff Password', _password, 'Password CEO gives staff'),
-                _field('Phone (optional)', _phone, 'e.g. 024...'),
-                _field('Email (optional)', _email, 'e.g. kwaku@gmail.com'),
+                const SizedBox(height: 16),
+                _field('Staff Full Name', _name),
+                _field('Username e.g. kwaku.osei', _username),
+                _field('Staff Password', _password),
+                _field('Phone (optional)', _phone),
+                _field('Email (optional)', _email),
                 ElevatedButton(
-                  onPressed: _busy ? null : _save,
+                  onPressed: _save,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFFFACC15),
                     padding: const EdgeInsets.all(15),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
                   ),
                   child: Text(_editingKey == null ? 'Create Staff' : 'Update Staff',
                       style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w800)),
                 ),
                 if (_editingKey != null)
-                  TextButton(
-                    onPressed: () => setState(() { _cancel(); _msg = ''; }),
-                    child: const Text('Cancel Edit'),
-                  ),
+                  TextButton(onPressed: () => setState(_cancel), child: const Text('Cancel Edit')),
                 if (_msg.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 14),
                     child: Text(_msg, textAlign: TextAlign.center,
                         style: const TextStyle(color: Color(0xFF86EFAC), fontWeight: FontWeight.bold)),
                   ),
-                const SizedBox(height: 30),
-                const Text('Your Staffs', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 10),
+                const SizedBox(height: 28),
+                const Text('Your Staffs',
+                    style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
                 StreamBuilder<DatabaseEvent>(
                   stream: _db.ref('ceoAllowedUsers').onValue,
                   builder: (context, snap) {
-                    if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-                    final value = snap.data!.snapshot.value;
-                    if (value == null || value is! Map) {
-                      return const Text('No staff yet', style: TextStyle(color: Colors.white70));
+                    final value = snap.data?.snapshot.value;
+                    if (value is! Map) {
+                      return const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Text('No staff yet', style: TextStyle(color: Colors.white70)),
+                      );
                     }
-                    final items = value.entries.where((e) => e.value is Map).toList();
-                    if (items.isEmpty) return const Text('No staff yet', style: TextStyle(color: Colors.white70));
-
                     return Column(
-                      children: items.map((e) {
+                      children: value.entries.where((e) => e.value is Map).map((e) {
                         final key = e.key.toString();
                         final s = Map<String, dynamic>.from(e.value);
                         return Card(
                           color: const Color(0xFF1A1633),
                           child: ListTile(
-                            title: Text((s['name'] ?? '').toString(), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                            title: Text((s['name'] ?? '').toString(),
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                             subtitle: Text(
-                              'Username: ${s['username'] ?? ''}\nPassword: ${s['password'] ?? s['staffPassword'] ?? ''}',
+                              'Username: ${s['username'] ?? ''}\nPassword: ${s['password'] ?? ''}',
                               style: const TextStyle(color: Color(0xFF9A95B8)),
                             ),
                             isThreeLine: true,
