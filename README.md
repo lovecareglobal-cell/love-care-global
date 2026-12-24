@@ -30,6 +30,8 @@ https://lovecareglobal-cell.github.io/love-care-global/
 | **👥 Community Guidelines** | https://lovecareglobal-cell.github.io/love-care-global/#/community |
 
 https://lovecareglobal-cell.github.io/love-care-global/#/staff-login
+
+https://lovecareglobal-cell.github.io/love-care-global/#/create-staff-password
 ---
 
 
