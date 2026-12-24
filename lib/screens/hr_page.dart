@@ -1,600 +1,200 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:firebase_database/firebase_database.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:image_picker/image_picker.dart';
 
-/// HR Page - Nurse Withdrawals - CEO Control
-/// Converted from hr-page-GHS-USD_3.html
-/// - Reads: ceoWithdrawals (live) + fallback: nurseWithdrawals, hrWithdrawals,
-///   withdrawalRequests, ceoHRPage/withdrawals (merges by id, so old withdrawals
-///   saved to a different path still show up - same recall fix as Registration Center)
-/// - Amounts: GHS is primary. If a record also has dollars / amountUSD / USD,
-///   both GHS + USD are shown. Totals are in GHS.
-/// - Approve / Reject: writes to ALL 5 paths (like the HTML did), + nurse notification
-/// - NEVER BLANK: always shows Loading, then List / Empty / Error banner.
-///   Firebase errors are shown on screen instead of a white page.
-
+/// AUDITORS PAGE - replaces HR withdrawals page, same class name so
+/// existing navigation/imports keep working unchanged.
+/// Live ledger: auditorLedger in Realtime Database.
+/// Income - Confirmed Expenses = Profit
+/// Split: Asabere Peter 50%, Earnest Ofusuhene 25%, Mawunya Patricia 25%
+/// Receipts uploaded to Firebase Storage: auditorReceipts/
 class HRPageScreen extends StatefulWidget {
   const HRPageScreen({super.key});
-  @override
-  State<HRPageScreen> createState() => _HRPageScreenState();
+  @override State<HRPageScreen> createState()=>_HRPageScreenState();
 }
-
-class _HRPageScreenState extends State<HRPageScreen> {
-  // FIX for "Database initialized multiple times":
-  // Use ONE cached FirebaseDatabase instance, created ONCE.
-  // Do NOT call instanceFor() on every read - each call with a
-  // slightly different URL format (trailing slash or not) makes
-  // Firebase think you are initializing a second database.
-  // Now that lib/firebase_options.dart HAS databaseURL, .instance works.
-  static FirebaseDatabase? _cachedDb;
-  FirebaseDatabase get _database {
-    _cachedDb ??= FirebaseDatabase.instance;
-    return _cachedDb!;
-  }
-  DatabaseReference _db(String path) => _database.ref(path);
-
-  List<Map<String, dynamic>> _all = [];
-  String _filter = 'all';
-  bool _loading = true;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadAll();
-  }
-
-  // ---------- Load ----------
-  Future<void> _loadAll() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      // 1. Live listener on the main path (like the HTML)
-      _db('ceoWithdrawals').onValue.listen(
-        (event) {
-          if (!mounted) return;
-          final val = event.snapshot.value;
-          final list = <Map<String, dynamic>>[];
-          if (val is Map) {
-            val.forEach((k, v) {
-              if (v is Map) list.add({'id': k.toString(), ...Map<String, dynamic>.from(v)});
-            });
-          }
-          _mergeAndSet(list, fromLive: true);
-        },
-        onError: (e) {
-          if (mounted) setState(() => _error = 'Live updates failed: $e');
-        },
-      );
-      // 2. One-time fallback: other paths where old withdrawals may live
-      await _loadFallback();
-      if (mounted) setState(() => _loading = false);
-    } catch (e) {
-      if (mounted) setState(() {
-        _loading = false;
-        _error = 'Could not load withdrawals: $e\nCheck FirebaseOptions databaseURL in main.dart / firebase_options.dart.';
-      });
-    }
-  }
-
-  Future<void> _loadFallback() async {
-    final byId = <String, Map<String, dynamic>>{for (final w in _all) w['id'].toString(): w};
-    for (final path in ['nurseWithdrawals', 'hrWithdrawals', 'withdrawalRequests', 'ceoHRPage/withdrawals']) {
-      try {
-        final snap = await _db(path).get();
-        if (!snap.exists) continue;
-        final val = snap.value;
-        if (val is! Map) continue;
-        val.forEach((k, v) {
-          if (v is! Map) return;
-          final id = k.toString();
-          if (!byId.containsKey(id)) {
-            byId[id] = {'id': id, ...Map<String, dynamic>.from(v)};
-          }
-        });
-      } catch (_) {}
-    }
-    if (mounted) setState(() => _all = byId.values.toList());
-  }
-
-  void _mergeAndSet(List<Map<String, dynamic>> live, {required bool fromLive}) {
-    // Live list wins for records it has; fallback records already in _all are kept
-    // if the live list is empty (e.g. ceoWithdrawals was never written, old ones live elsewhere)
-    if (live.isEmpty && _all.isNotEmpty) return;
-    setState(() {
-      _all = live;
-      _loading = false;
-    });
-  }
-
-  // ---------- Helpers ----------
-  double _amt(Map w) {
-    final v = w['amount'] ?? w['amountGHS'] ?? w['ghs'] ?? w['GHS'] ?? 0;
-    if (v is num) return v.toDouble();
-    return double.tryParse(v.toString()) ?? 0;
-  }
-
-  double? _usd(Map w) {
-    final v = w['amountUSD'] ?? w['dollars'] ?? w['USD'] ?? w['usd'];
-    if (v == null) return null;
-    if (v is num) return v.toDouble();
-    return double.tryParse(v.toString());
-  }
-
-  String _status(Map w) => ((w['status'] ?? 'pending') as String).toLowerCase();
-  String _method(Map w) => ((w['method'] ?? '') as String).toLowerCase();
-
-  List<Map<String, dynamic>> get _filtered {
-    var list = List<Map<String, dynamic>>.from(_all);
-    if (_filter == 'momo' || _filter == 'bank' || _filter == 'card') {
-      list = list.where((w) => _method(w) == _filter).toList();
-    } else if (_filter != 'all') {
-      list = list.where((w) => _status(w) == _filter).toList();
-    }
-    list.sort((a, b) {
-      final at = (a['createdAt'] is num ? (a['createdAt'] as num).toInt() : 0);
-      final bt = (b['createdAt'] is num ? (b['createdAt'] as num).toInt() : 0);
-      return bt.compareTo(at);
-    });
-    return list;
-  }
-
-  Map<String, dynamic> get _counts {
-    int pending = 0, approved = 0, rejected = 0, momo = 0, bank = 0, card = 0;
-    double total = 0, pendingAmt = 0, approvedAmt = 0, rejectedAmt = 0;
-    for (final w in _all) {
-      final s = _status(w);
-      final amt = _amt(w);
-      total += amt;
-      if (s == 'pending') { pending++; pendingAmt += amt; }
-      else if (s == 'approved' || s == 'completed') { approved++; approvedAmt += amt; }
-      else if (s == 'rejected') { rejected++; rejectedAmt += amt; }
-      if (_method(w) == 'momo') momo++;
-      if (_method(w) == 'bank') bank++;
-      if (_method(w) == 'card') card++;
-    }
-    return {
-      'all': _all.length, 'pending': pending, 'approved': approved, 'rejected': rejected,
-      'momo': momo, 'bank': bank, 'card': card,
-      'total': total, 'pendingAmt': pendingAmt, 'approvedAmt': approvedAmt, 'rejectedAmt': rejectedAmt,
-    };
-  }
-
-  void _toast(String m) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
-  }
-
-  // ---------- Approve / Reject ----------
-  Future<String?> _askText(String title, String initial) async {
-    final ctrl = TextEditingController(text: initial);
-    return showDialog<String>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: Text(title),
-        content: TextField(controller: ctrl, decoration: const InputDecoration(hintText: 'Type here')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(context, ctrl.text), child: const Text('Confirm')),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _approve(Map w) async {
-    final id = w['id'].toString();
-    final note = await _askText('Approve this withdrawal? Enter note for nurse:', 'Approved - Sent via ${_method(w)}');
-    if (note == null) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Approve?'),
-        content: Text('Approve GHS ${_amt(w).toStringAsFixed(2)}?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')),
-          ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Approve')),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    try {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      final upd = <String, Object?>{
-        'status': 'approved', 'approved': true, 'approvedAt': now,
-        'approvedAtStr': DateTime.now().toString(), 'ceoNote': note, 'approvedBy': 'CEO Asabere Peter',
-      };
-      // Write to ALL 5 paths, like the HTML did - so nurse + HR + CEO all see it
-      for (final path in ['nurseWithdrawals/$id', 'ceoWithdrawals/$id', 'hrWithdrawals/$id', 'withdrawalRequests/$id', 'ceoHRPage/withdrawals/$id']) {
-        await _db(path).update(upd);
-      }
-      final nurseId = (w['nurseId'] ?? w['nurseUid'] ?? '').toString();
-      if (nurseId.isNotEmpty) {
-        await _db('nurseNotifications/$nurseId/$id').set({
-          'type': 'withdrawal_approved',
-          'title': 'Withdrawal Approved - GHS ${_amt(w).toStringAsFixed(2)}',
-          'message': 'Your withdrawal of GHS ${_amt(w).toStringAsFixed(2)} via ${_method(w)} approved. $note',
-          'amount': _amt(w), 'method': _method(w), 'createdAt': now, 'read': false,
-        });
-      }
-      _toast('Approved');
-      await _loadAll();
-    } catch (e) {
-      _toast('Approve failed: $e');
-    }
-  }
-
-  Future<void> _reject(Map w) async {
-    final id = w['id'].toString();
-    final reason = await _askText('Reject? Enter reason:', 'Insufficient details');
-    if (reason == null) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Reject?'),
-        content: const Text('Reject this withdrawal?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')),
-          ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, Reject')),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    try {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      final upd = <String, Object?>{
-        'status': 'rejected', 'approved': false, 'rejectedAt': now,
-        'rejectedAtStr': DateTime.now().toString(), 'ceoNote': reason, 'rejectedBy': 'CEO',
-      };
-      for (final path in ['nurseWithdrawals/$id', 'ceoWithdrawals/$id', 'hrWithdrawals/$id']) {
-        await _db(path).update(upd);
-      }
-      _toast('Rejected');
-      await _loadAll();
-    } catch (e) {
-      _toast('Reject failed: $e');
-    }
-  }
-
-  void _viewDetails(Map w) {
-    final m = _method(w);
-    String details = '';
-    if (m == 'momo') details = 'Network: ${w['momoNetwork'] ?? ''}\nNumber: ${w['momoNumber'] ?? ''}\nName: ${w['momoName'] ?? ''}';
-    else if (m == 'bank') details = 'Bank: ${w['bankName'] ?? ''}\nAccount: ${w['bankAccount'] ?? ''}\nName: ${w['bankAccountName'] ?? ''}';
-    else details = 'Type: ${w['cardType'] ?? ''}\nLast 4: ****${w['cardNumber'] ?? ''}\nName: ${w['cardName'] ?? ''}';
-    final time = (w['createdAt'] is num) ? DateTime.fromMillisecondsSinceEpoch((w['createdAt'] as num).toInt()).toString() : '';
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Withdrawal Details'),
-        content: SingleChildScrollView(child: Text('ID: ${w['withdrawalId'] ?? w['id']}\nNurse: ${w['nurseName'] ?? 'Unknown'}\nAmount: GHS ${_amt(w).toStringAsFixed(2)}\nMethod: $m\nStatus: ${_status(w)}\nTime: $time\n\nDetails:\n$details')),
-        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
-      ),
-    );
-  }
-
-  void _copyDetails(Map w) {
-    final m = _method(w);
-    String methodLine = '';
-    if (m == 'momo') methodLine = 'MoMo: ${w['momoNetwork'] ?? ''} ${w['momoNumber'] ?? ''} Name: ${w['momoName'] ?? ''}';
-    else if (m == 'bank') methodLine = 'Bank: ${w['bankName'] ?? ''} Acc: ${w['bankAccount'] ?? ''} Name: ${w['bankAccountName'] ?? ''}';
-    else methodLine = 'Card: ${w['cardType'] ?? ''} ****${w['cardNumber'] ?? ''} Name: ${w['cardName'] ?? ''}';
-    final text = 'Withdrawal ID: ${w['withdrawalId'] ?? w['id']}\nNurse: ${w['nurseName'] ?? ''} (${w['nurseId'] ?? ''})\nAmount: GHS ${_amt(w).toStringAsFixed(2)}\nMethod: $m\n$methodLine';
-    Clipboard.setData(ClipboardData(text: text));
-    _toast('Copied');
-  }
-
-  // ---------- EXPORT + DELETE ----------
-  String _csvCell(String v) {
-    // Escape commas / quotes / newlines so Excel / Google Sheets opens it correctly
-    final s = v.replaceAll('"', '""');
-    if (s.contains(',') || s.contains('"') || s.contains('\n')) return '"$s"';
-    return s;
-  }
-
-  String _buildCsv(List<Map<String, dynamic>> list) {
-    final rows = <List<String>>[
-      ['ID', 'Nurse Name', 'Nurse ID', 'Nurse Email', 'Amount GHS', 'Amount USD', 'Method', 'Status', 'Requested', 'MoMo Network', 'MoMo Number', 'MoMo Name', 'Bank Name', 'Bank Account', 'Bank Account Name', 'Bank Branch', 'Card Type', 'Card Name', 'Booking ID', 'CEO Note'],
-    ];
-    for (final w in list) {
-      final usd = _usd(w);
-      final time = (w['createdAt'] is num) ? DateTime.fromMillisecondsSinceEpoch((w['createdAt'] as num).toInt()).toString() : '';
-      rows.add([
-        '${w['withdrawalId'] ?? w['id'] ?? ''}',
-        '${w['nurseName'] ?? ''}',
-        '${w['nurseId'] ?? ''}',
-        '${w['nurseEmail'] ?? ''}',
-        _amt(w).toStringAsFixed(2),
-        usd != null ? usd.toStringAsFixed(2) : '',
-        _method(w),
-        _status(w),
-        time,
-        '${w['momoNetwork'] ?? ''}',
-        '${w['momoNumber'] ?? ''}',
-        '${w['momoName'] ?? ''}',
-        '${w['bankName'] ?? ''}',
-        '${w['bankAccount'] ?? ''}',
-        '${w['bankAccountName'] ?? ''}',
-        '${w['bankBranch'] ?? ''}',
-        '${w['cardType'] ?? ''}',
-        '${w['cardName'] ?? ''}',
-        '${w['bookingId'] ?? ''}',
-        '${w['ceoNote'] ?? ''}',
-      ]);
-    }
-    return rows.map((r) => r.map(_csvCell).join(',')).join('\n');
-  }
-
-  Future<void> _export() async {
-    final list = _filtered;
-    if (list.isEmpty) { _toast('Nothing to export - list is empty'); return; }
-    final csv = _buildCsv(list);
-    // EXPORT = copy CSV to clipboard + show it.
-    // NO web-only import here - it breaks WASM build (your error in screenshot).
-    // Copy -> paste into Excel / Google Sheets / WhatsApp / Notes = saved.
-    // On phone, long-press the text in the popup to Select All + Copy again.
-    await Clipboard.setData(ClipboardData(text: csv));
-    if (!mounted) return;
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Export - CSV copied'),
-        content: SingleChildScrollView(child: Text('Saved ${list.length} rows to clipboard.\n\nPaste it into Excel / Google Sheets / WhatsApp / Notes.\n\n$csv')),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
-          ElevatedButton(onPressed: () { Clipboard.setData(ClipboardData(text: csv)); Navigator.pop(context); _toast('Copied again'); }, child: const Text('Copy Again')),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _deleteOne(Map w) async {
-    final id = w['id'].toString();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Delete this withdrawal?'),
-        content: Text('Delete GHS ${_amt(w).toStringAsFixed(2)} - ${w['nurseName'] ?? 'Unknown'}?\n\nThis removes it from ALL paths (ceoWithdrawals, nurseWithdrawals, hrWithdrawals, withdrawalRequests, ceoHRPage). It cannot be undone. The nurse will no longer see it.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.red), onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    try {
-      for (final path in ['ceoWithdrawals/$id', 'nurseWithdrawals/$id', 'hrWithdrawals/$id', 'withdrawalRequests/$id', 'ceoHRPage/withdrawals/$id']) {
-        await _db(path).remove();
-      }
-      if (mounted) setState(() => _all.removeWhere((x) => x['id'].toString() == id));
-      _toast('Deleted');
-    } catch (e) {
-      _toast('Delete failed: $e');
-    }
-  }
-
-  Future<void> _deleteAllFiltered() async {
-    final list = _filtered;
-    if (list.isEmpty) { _toast('Nothing to delete'); return; }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: Text('Delete ALL ${list.length} shown withdrawals?'),
-        content: Text('This deletes ALL $list.length withdrawals in the current filter ($_filter).\n\nIt removes them from ALL paths. It cannot be undone.\n\nTip: Export first, so you still have a copy saved.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.red), onPressed: () => Navigator.pop(context, true), child: const Text('Delete All')),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    // Export first automatically? No - user was told to Export first. Just delete.
-    int done = 0;
-    for (final w in list) {
-      final id = w['id'].toString();
-      try {
-        for (final path in ['ceoWithdrawals/$id', 'nurseWithdrawals/$id', 'hrWithdrawals/$id', 'withdrawalRequests/$id', 'ceoHRPage/withdrawals/$id']) {
-          await _db(path).remove();
-        }
-        done++;
-      } catch (_) {}
-    }
-    if (mounted) setState(() => _all.removeWhere((x) => list.any((d) => d['id'].toString() == x['id'].toString())));
-    _toast('Deleted $done withdrawals');
-  }
-
-  // ---------- UI ----------
-  @override
-  Widget build(BuildContext context) {
-    const bg = Color(0xFF0C0A1E);
-    const card = Color(0xFF1A1633);
-    const gold = Color(0xFFFACC15);
-    final c = _counts;
-    final filtered = _filtered;
-
-    Widget tab(String key, String label, int count) {
-      final active = _filter == key;
-      return GestureDetector(
-        onTap: () => setState(() => _filter = key),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          decoration: BoxDecoration(
-            color: active ? gold : Colors.white.withOpacity(0.05),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: Colors.white.withOpacity(0.08)),
-          ),
-          child: Text('$label ($count)', style: TextStyle(color: active ? Colors.black : const Color(0xFF9A95B8), fontSize: 12, fontWeight: FontWeight.w700)),
-        ),
-      );
-    }
-
-    Widget stat(String label, String value, String sub) {
-      return Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(color: card, borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.white.withOpacity(0.08))),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: const TextStyle(color: Color(0xFF9A95B8), fontSize: 11)),
-          const SizedBox(height: 4),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white)),
-          Text(sub, style: const TextStyle(color: Color(0xFF9A95B8), fontSize: 11)),
-        ]),
-      );
-    }
-
-    return Scaffold(
-      backgroundColor: bg,
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0C0A1E),
-        title: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('HR Page - Nurse Withdrawals - CEO Control', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-          Text('Nurses request withdrawal MoMo, Bank, Card - CEO receives details and amount - Approve/Reject', style: TextStyle(fontSize: 10, color: Color(0xFF9A95B8))),
-        ]),
-        actions: [
-          Chip(label: Text('${c['all']} Requests'), backgroundColor: Colors.white.withOpacity(0.06)),
-          TextButton.icon(icon: const Icon(Icons.download, size: 16, color: Color(0xFFFACC15)), label: const Text('Export', style: TextStyle(color: Color(0xFFFACC15), fontSize: 12, fontWeight: FontWeight.bold)), onPressed: _export),
-          TextButton.icon(icon: const Icon(Icons.delete_forever, size: 16, color: Colors.redAccent), label: const Text('Delete All', style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold)), onPressed: _deleteAllFiltered),
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _loadAll, tooltip: 'Refresh'),
-        ],
-      ),
-      body: Column(
-        children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.all(12),
-            child: Row(children: [
-              tab('all', 'All', c['all']), const SizedBox(width: 8),
-              tab('pending', 'Pending', c['pending']), const SizedBox(width: 8),
-              tab('approved', 'Approved', c['approved']), const SizedBox(width: 8),
-              tab('rejected', 'Rejected', c['rejected']), const SizedBox(width: 8),
-              tab('momo', 'MoMo', c['momo']), const SizedBox(width: 8),
-              tab('bank', 'Bank', c['bank']), const SizedBox(width: 8),
-              tab('card', 'Card', c['card']),
-            ]),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Wrap(
-              spacing: 10, runSpacing: 10,
-              children: [
-                SizedBox(width: 160, child: stat('Pending', '${c['pending']}', 'GHS ${(c['pendingAmt'] as double).toStringAsFixed(2)}')),
-                SizedBox(width: 160, child: stat('Approved', '${c['approved']}', 'GHS ${(c['approvedAmt'] as double).toStringAsFixed(2)}')),
-                SizedBox(width: 160, child: stat('Rejected', '${c['rejected']}', 'GHS ${(c['rejectedAmt'] as double).toStringAsFixed(2)}')),
-                SizedBox(width: 160, child: stat('Total Requested', 'GHS ${(c['total'] as double).toStringAsFixed(2)}', 'All time')),
-                SizedBox(width: 160, child: stat('MoMo', '${c['momo']}', 'Requests')),
-                SizedBox(width: 160, child: stat('Bank', '${c['bank']}', 'Requests')),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (_error != null)
-            Container(
-              margin: const EdgeInsets.symmetric(horizontal: 12),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(color: Colors.red.withOpacity(0.15), borderRadius: BorderRadius.circular(12)),
-              child: Text(_error!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
-            ),
-          Expanded(
-            child: _loading
-                ? const Center(child: Column(mainAxisSize: MainAxisSize.min, children: [CircularProgressIndicator(), SizedBox(height: 12), Text('Loading withdrawals...', style: TextStyle(color: Color(0xFF9A95B8)))]))
-                : filtered.isEmpty
-                    ? Center(child: Text('No $_filter withdrawals', style: const TextStyle(color: Color(0xFF9A95B8))))
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 100),
-                        itemCount: filtered.length,
-                        itemBuilder: (_, i) => _withdrawalCard(filtered[i]),
-                      ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _withdrawalCard(Map w) {
-    final s = _status(w);
-    final m = _method(w);
-    final amt = _amt(w);
-    final usd = _usd(w);
-    final statusText = s == 'approved' ? 'APPROVED' : s == 'completed' ? 'COMPLETED' : s == 'rejected' ? 'REJECTED' : 'PENDING';
-    final statusColor = s == 'pending' ? const Color(0xFFFDE68A) : s == 'approved' || s == 'completed' ? const Color(0xFF86EFAC) : const Color(0xFFFCA5A5);
-    final timeStr = (w['createdAt'] is num) ? DateTime.fromMillisecondsSinceEpoch((w['createdAt'] as num).toInt()).toString() : '';
-
-    Widget detailLine(String label, String value) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 2),
-        child: Text('$label: $value', style: const TextStyle(fontSize: 12, color: Colors.white)),
-      );
-    }
-
-    Widget methodDetails() {
-      if (m == 'momo') {
-        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          detailLine('Network', '${w['momoNetwork'] ?? 'MoMo'}'),
-          detailLine('Number', '${w['momoNumber'] ?? ''}'),
-          detailLine('Name', '${w['momoName'] ?? ''}'),
-        ]);
-      } else if (m == 'bank') {
-        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          detailLine('Bank', '${w['bankName'] ?? ''}'),
-          detailLine('Account', '${w['bankAccount'] ?? ''}'),
-          detailLine('Name', '${w['bankAccountName'] ?? ''}'),
-          detailLine('Branch', '${w['bankBranch'] ?? 'N/A'}'),
-        ]);
-      } else if (m == 'card') {
-        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          detailLine('Type', '${w['cardType'] ?? ''}'),
-          detailLine('Last 4', '****${w['cardNumber'] ?? ''}'),
-          detailLine('Name', '${w['cardName'] ?? ''}'),
-        ]);
-      }
-      return const Text('Method details not provided', style: TextStyle(fontSize: 12, color: Colors.white70));
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(color: const Color(0xFF1A1633), borderRadius: BorderRadius.circular(16), border: Border.all(color: Colors.white.withOpacity(0.08))),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Expanded(child: Text('GHS ${amt.toStringAsFixed(2)}${usd != null ? '  •  USD ${usd.toStringAsFixed(2)}' : ''} - ${m.toUpperCase()}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white))),
-          Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4), decoration: BoxDecoration(color: statusColor.withOpacity(0.15), borderRadius: BorderRadius.circular(999)), child: Text(statusText, style: TextStyle(color: statusColor, fontSize: 10, fontWeight: FontWeight.w800))),
-        ]),
-        const SizedBox(height: 8),
-        Text('Nurse: ${w['nurseName'] ?? 'Unknown'} (${w['nurseEmail'] ?? ''})', style: const TextStyle(fontSize: 12, color: Colors.white)),
-        if (w['bookingId'] != null)
-          Container(
-            margin: const EdgeInsets.only(top: 6),
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(color: const Color(0xFFFACC15).withOpacity(0.15), borderRadius: BorderRadius.circular(8)),
-            child: Text('Booking ID: ${w['bookingId']} - Total: GHS ${(double.tryParse('${w['bookingTotal'] ?? amt}') ?? amt).toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, color: Color(0xFFFACC15))),
-          ),
-        Text('ID: ${w['nurseId'] ?? ''}', style: const TextStyle(fontSize: 11, color: Colors.white70)),
-        Text('Requested: $timeStr', style: const TextStyle(fontSize: 11, color: Colors.white70)),
-        Container(
-          margin: const EdgeInsets.only(top: 8),
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(color: const Color(0xFF0C0A1E).withOpacity(0.6), borderRadius: BorderRadius.circular(10)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('WITHDRAWAL DETAILS - CEO RECEIVES:', style: TextStyle(fontSize: 11, color: Color(0xFF9A95B8), fontWeight: FontWeight.bold)),
-            const SizedBox(height: 6),
-            methodDetails(),
-            if (w['notes'] != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Notes: ${w['notes']}', style: const TextStyle(fontSize: 12, color: Colors.white))),
-          ]),
-        ),
-        const SizedBox(height: 14),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          if (s == 'pending') ...[
-            ElevatedButton(onPressed: () => _approve(w), style: ElevatedButton.styleFrom(backgroundColor: Colors.green), child: Text('Approve - Send GHS ${amt.toStringAsFixed(2)}', style: const TextStyle(fontSize: 11))),
-            ElevatedButton(onPressed: () => _reject(w), style: ElevatedButton.styleFrom(backgroundColor: Colors.red), child: const Text('Reject', style: TextStyle(fontSize: 11))),
-          ],
-          OutlinedButton(onPressed: () => _viewDetails(w), child: const Text('Full Details', style: TextStyle(fontSize: 11))),
-          OutlinedButton(onPressed: () => _copyDetails(w), child: const Text('Copy Details', style: TextStyle(fontSize: 11, color: Color(0xFFFACC15)))),
-          OutlinedButton(onPressed: () => _deleteOne(w), style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red)), child: const Text('Delete', style: TextStyle(fontSize: 11, color: Colors.redAccent))),
-        ]),
-      ]),
-    );
-  }
-}
-
-// Alias: both names point to the same screen, so main.dart works either way.
 typedef HRWithdrawalsPage = HRPageScreen;
+typedef AuditorsPage = HRPageScreen;
+
+class _HRPageScreenState extends State<HRPageScreen>{
+  final _db=FirebaseDatabase.instance.ref('auditorLedger');
+  String _filter='all';
+  String _period='all';
+  final Map<String,Map<String,dynamic>> _bookings={};
+  @override void initState(){super.initState();_listenBookings();}
+  String _normId(String v)=>v.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'),'_');
+  double _num(dynamic v)=>v is num?v.toDouble():double.tryParse('${v??0}'.replaceAll(',',''))??0;
+  String _bStatus(Map b){var x='${b['status']??''}'.toLowerCase().trim().replaceAll(' ','_').replaceAll('&','and');
+    if(['cash_paid','cash_confirmed','cash_and_rated','cash_rated'].contains(x))return 'cash_confirmed';
+    if(['cash_received_by_nurse','nurse_received_cash'].contains(x))return 'cash_received_by_nurse';
+    if(['complete','completed','done'].contains(x))return 'completed'; return x;}
+  bool _successful(Map b)=>['cash_confirmed','cash_received_by_nurse','completed'].contains(_bStatus(b))||b['cashConfirmed']==true;
+  void _mergeBooking(String key,Map raw,String source){
+    final m=Map<String,dynamic>.from(raw);
+    final id=_normId('${m['bookingId']??m['key']??m['id']??key}');
+    if(id.isEmpty)return;
+    if(source=='central'&&m['amount']!=null){m['_centralCash']=m['amount'];m.remove('amount');}
+    final old=_bookings[id]??<String,dynamic>{};
+    final merged={...old,...m,'bookingId':id};
+    // keep most advanced status
+    int rank(String x)=>_successful({'status':x})?5:x.contains('work')?4:x=='arrived'?3:x=='accepted'?2:1;
+    if(rank('${old['status']??''}')>rank('${m['status']??''}'))merged['status']=old['status'];
+    if(old['cashConfirmed']==true)merged['cashConfirmed']=true;
+    if(mounted)setState(()=>_bookings[id]=merged);
+  }
+  void _listenBookings(){
+    FirebaseDatabase.instance.ref('bookings').onValue.listen((e){final v=e.snapshot.value;if(v is Map)v.forEach((k,val){if(val is Map)_mergeBooking('$k',val,'central');});});
+    FirebaseDatabase.instance.ref('ceoBookings').onValue.listen((e){final v=e.snapshot.value;if(v is Map)v.forEach((k,val){if(val is Map)_mergeBooking('$k',val,'ceo');});});
+    FirebaseFirestore.instance.collection('ceoBookings').snapshots().listen((snap){for(final d in snap.docs)_mergeBooking(d.id,d.data(),'fsceo');});
+    FirebaseFirestore.instance.collectionGroup('bookings').snapshots().listen((snap){for(final d in snap.docs)_mergeBooking(d.id,d.data(),'full');});
+    FirebaseFirestore.instance.collectionGroup('offers').snapshots().listen((snap){for(final d in snap.docs)_mergeBooking(d.id,d.data(),'full');});
+  }
+  double _bTotal(Map b){final t=_num(b['totalAmount']??b['total']??b['grandTotal']);if(t>0)return t;
+    final cash=_num(b['_centralCash']??b['nurseCash']??b['payLater']);return cash>0?cash/0.8:0;}
+  double _bNurse(Map b){final c=_num(b['nurseCash']??b['nurseCashAmount']??b['payLater']??b['_centralCash']);return c>0?c:_bTotal(b)*0.8;}
+  double _bCeo(Map b){final f=_num(b['ceoFee']);if(f>0)return f;final t=_bTotal(b);return t>0?t-_bNurse(b):0;}
+  int _bTime(Map b){for(final k in ['completedAt','cashConfirmedAt','ratedAt','updatedAt','createdAt','startAt','date']){final v=b[k];
+    if(v is num)return v>100000000000?v.toInt():v.toInt()*1000;
+    if(v is Timestamp)return v.millisecondsSinceEpoch;
+    final d=DateTime.tryParse('${v??''}');if(d!=null)return d.millisecondsSinceEpoch;}return 0;}
+  double _amt(Map m)=> (m['amount'] is num)?(m['amount'] as num).toDouble():double.tryParse('${m['amount']??0}')??0;
+  bool _inPeriod(Map m){
+    if(_period=='all') return true;
+    final t=m['createdAt'] is num?(m['createdAt'] as num).toInt():0;
+    final d=DateTime.fromMillisecondsSinceEpoch(t), n=DateTime.now();
+    return _period=='month' ? (d.year==n.year&&d.month==n.month) : d.year==n.year;
+  }
+  void _toast(String s)=>ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(s)));
+
+  Future<void> _add(String type)async{
+    final title=TextEditingController(), amount=TextEditingController(), note=TextEditingController(), category=TextEditingController(text:type=='income'?'Booking income':'Operations');
+    XFile? receipt; String receiptName='';
+    await showDialog(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,setS)=>AlertDialog(
+      title:Text(type=='income'?'Add Income':'Add Expense'),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        TextField(controller:title,decoration:const InputDecoration(labelText:'Title *')),
+        TextField(controller:category,decoration:const InputDecoration(labelText:'Category')),
+        TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Amount GHS *',prefixText:'GHS ')),
+        TextField(controller:note,decoration:const InputDecoration(labelText:'Note / paid by / received from')),
+        const SizedBox(height:12),
+        OutlinedButton.icon(icon:const Icon(Icons.receipt_long),label:Text(receipt==null?'Upload Receipt Photo':'Receipt: $receiptName'),
+          onPressed:()async{final x=await ImagePicker().pickImage(source:ImageSource.gallery,imageQuality:80); if(x!=null)setS((){receipt=x;receiptName=x.name;});}),
+        if(type=='expense')const Padding(padding:EdgeInsets.only(top:8),child:Text('Expense starts PENDING. It only reduces profit after Confirm, receipt checked.',style:TextStyle(fontSize:12))),
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Cancel')),
+      ElevatedButton(onPressed:()async{
+        final a=double.tryParse(amount.text.trim())??0;
+        if(title.text.trim().isEmpty||a<=0){_toast('Enter title and amount');return;}
+        Navigator.pop(ctx); _toast('Saving...');
+        String url='';
+        final ref=_db.push();
+        if(receipt!=null){
+          final bytes=await receipt!.readAsBytes();
+          final sref=FirebaseStorage.instance.ref('auditorReceipts/${ref.key}_${receipt!.name}');
+          await sref.putData(bytes,SettableMetadata(contentType:'image/jpeg'));
+          url=await sref.getDownloadURL();
+        }
+        await ref.set({'type':type,'title':title.text.trim(),'category':category.text.trim(),
+          'amount':a,'currency':'GHS','note':note.text.trim(),'receiptUrl':url,
+          'status':type=='income'?'confirmed':'pending',
+          'createdAt':ServerValue.timestamp});
+        _toast('Saved live');
+      },child:const Text('Save'))],
+    )));
+  }
+
+  Future<void> _setStatus(String id,String s)=>_db.child(id).update({'status':s,'confirmedAt':ServerValue.timestamp});
+  Future<void> _delete(String id)async{
+    final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('Delete record?'),
+      content:const Text('Auditor record will be removed and profit recalculated live.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('Cancel')),
+      ElevatedButton(onPressed:()=>Navigator.pop(c,true),child:const Text('Delete'))]));
+    if(ok==true) await _db.child(id).remove();
+  }
+  void _viewReceipt(String url)=>showDialog(context:context,builder:(c)=>Dialog(child:Column(mainAxisSize:MainAxisSize.min,children:[
+    Image.network(url,fit:BoxFit.contain,errorBuilder:(_,__,___)=>const Padding(padding:EdgeInsets.all(24),child:Text('Receipt could not load'))),
+    TextButton(onPressed:()=>Navigator.pop(c),child:const Text('Close'))])));
+
+  Widget _stat(String l,double v,Color c)=>Expanded(child:Container(margin:const EdgeInsets.all(4),padding:const EdgeInsets.all(12),
+    decoration:BoxDecoration(color:const Color(0xFF1A1633),borderRadius:BorderRadius.circular(14)),
+    child:Column(children:[Text(l,style:const TextStyle(color:Color(0xFF9A95B8),fontSize:11,fontWeight:FontWeight.bold)),
+      Text('GHS ${v.toStringAsFixed(2)}',style:TextStyle(color:c,fontWeight:FontWeight.bold,fontSize:15))])));
+
+  @override Widget build(BuildContext context){
+    return Scaffold(backgroundColor:const Color(0xFF0C0A1E),
+      appBar:AppBar(title:const Text('Auditors Page'),backgroundColor:const Color(0xFF1A1633)),
+      floatingActionButton:Column(mainAxisSize:MainAxisSize.min,children:[
+        FloatingActionButton.extended(heroTag:'inc',onPressed:()=>_add('income'),backgroundColor:Colors.green,icon:const Icon(Icons.add),label:const Text('Income')),
+        const SizedBox(height:10),
+        FloatingActionButton.extended(heroTag:'exp',onPressed:()=>_add('expense'),backgroundColor:Colors.red,icon:const Icon(Icons.remove),label:const Text('Expense')),
+      ]),
+      body:StreamBuilder<DatabaseEvent>(stream:_db.onValue,builder:(context,snap){
+        if(snap.hasError) return Center(child:Text('Error: ${snap.error}',style:const TextStyle(color:Colors.redAccent)));
+        if(!snap.hasData) return const Center(child:CircularProgressIndicator());
+        final val=snap.data!.snapshot.value;
+        final all=<Map<String,dynamic>>[];
+        if(val is Map) val.forEach((k,v){if(v is Map) all.add({'id':k.toString(),...Map<String,dynamic>.from(v)});});
+        all.sort((a,b)=>((b['createdAt']??0) as num).compareTo((a['createdAt']??0) as num));
+        final period=all.where(_inPeriod).toList();
+        double income=0,expenses=0,pendingExp=0;
+        for(final m in period){
+          if(m['type']=='income'&&m['status']=='confirmed') income+=_amt(m);
+          if(m['type']=='expense'&&m['status']=='confirmed') expenses+=_amt(m);
+          if(m['type']=='expense'&&m['status']=='pending') pendingExp+=_amt(m);
+        }
+        final success=_bookings.values.where(_successful).where((b)=>_inPeriod({'createdAt':_bTime(b)})).toList();
+        double clientPaid=0,nurseCash=0,ceoIncome=0;
+        for(final b in success){clientPaid+=_bTotal(b);nurseCash+=_bNurse(b);ceoIncome+=_bCeo(b);}
+        final profit=income+ceoIncome-expenses;
+        final auto=(_filter=='all'||_filter=='income'||_filter=='confirmed')?success.map((b)=>{'id':'booking_${b['bookingId']}','type':'income','status':'confirmed','title':'Successful Booking ${b['bookingId']} - ${b['clientName']??''}','category':'Client paid GHS ${_bTotal(b).toStringAsFixed(2)} • Nurse GHS ${_bNurse(b).toStringAsFixed(2)} • Company GHS ${_bCeo(b).toStringAsFixed(2)}','amount':_bCeo(b),'note':'Nurse: ${b['nurseName']??b['selectedNurseName']??''}','createdAt':_bTime(b),'autoBooking':true}).toList():<Map<String,dynamic>>[];
+        final list=[...auto,...period.where((m)=>_filter=='all'||m['type']==_filter||m['status']==_filter)];
+        list.sort((a,b)=>((b['createdAt']??0) as num).compareTo((a['createdAt']??0) as num));
+        return Column(children:[
+          Padding(padding:const EdgeInsets.all(8),child:Row(children:[
+            for(final p in ['all','month','year']) Padding(padding:const EdgeInsets.only(right:6),
+              child:ChoiceChip(label:Text(p=='all'?'All Time':p=='month'?'This Month':'This Year'),
+              selected:_period==p,onSelected:(_)=>setState(()=>_period=p)))])),
+          Row(children:[_stat('CLIENT PAID (SUCCESS)',clientPaid,Colors.cyanAccent),_stat('NURSE CASH',nurseCash,Colors.orangeAccent)]),
+          Row(children:[_stat('COMPANY INCOME CEO FEE + MANUAL',income+ceoIncome,Colors.greenAccent),_stat('CONFIRMED EXPENSES',expenses,Colors.redAccent)]),
+          Row(children:[_stat('PENDING EXPENSES',pendingExp,Colors.amber),_stat(profit>=0?'PROFIT':'LOSS',profit,profit>=0?Colors.greenAccent:Colors.redAccent)]),
+          Container(margin:const EdgeInsets.all(8),padding:const EdgeInsets.all(14),
+            decoration:BoxDecoration(color:const Color(0xFF1A1633),borderRadius:BorderRadius.circular(16),border:Border.all(color:Colors.amber.withOpacity(.4))),
+            child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              const Text('SHAREHOLDER PROFIT SHARE',style:TextStyle(color:Colors.amber,fontWeight:FontWeight.bold)),
+              const SizedBox(height:8),
+              _share('1st Director - Asabere Peter','50%',profit*0.50),
+              _share('2nd Director - Earnest Ofusuhene','25%',profit*0.25),
+              _share('Secretary - Mawunya Patricia','25%',profit*0.25),
+              const Text('Share is calculation only. Paying a shareholder should be recorded as expense only when actually paid, to avoid double counting.',style:TextStyle(color:Color(0xFF9A95B8),fontSize:11)),
+            ])),
+          SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
+            for(final f in ['all','income','expense','pending','confirmed']) Padding(padding:const EdgeInsets.all(4),
+              child:ChoiceChip(label:Text(f.toUpperCase()),selected:_filter==f,onSelected:(_)=>setState(()=>_filter=f)))])),
+          Expanded(child:list.isEmpty?const Center(child:Text('No auditor records yet. Tap Income or Expense.',style:TextStyle(color:Color(0xFF9A95B8))))
+            :ListView.builder(padding:const EdgeInsets.fromLTRB(12,4,12,140),itemCount:list.length,itemBuilder:(_,i){
+              final m=list[i]; final isInc=m['type']=='income';
+              final date=m['createdAt'] is num?DateTime.fromMillisecondsSinceEpoch((m['createdAt'] as num).toInt()).toString().split('.').first:'';
+              return Container(margin:const EdgeInsets.only(bottom:10),padding:const EdgeInsets.all(14),
+                decoration:BoxDecoration(color:const Color(0xFF1A1633),borderRadius:BorderRadius.circular(16)),
+                child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                  Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+                    Expanded(child:Text('${m['title']??''}',style:const TextStyle(color:Colors.white,fontWeight:FontWeight.bold))),
+                    Text('${isInc?'+':'-'} GHS ${_amt(m).toStringAsFixed(2)}',style:TextStyle(color:isInc?Colors.greenAccent:Colors.redAccent,fontWeight:FontWeight.bold))]),
+                  Text('${m['category']??''} • ${m['status']??''} • $date',style:const TextStyle(color:Color(0xFF9A95B8),fontSize:12)),
+                  if('${m['note']??''}'.isNotEmpty) Text('${m['note']}',style:const TextStyle(color:Colors.white70,fontSize:12)),
+                  Wrap(spacing:8,children:[
+                    if('${m['receiptUrl']??''}'.isNotEmpty) OutlinedButton.icon(icon:const Icon(Icons.receipt_long,size:16),label:const Text('View Receipt'),onPressed:()=>_viewReceipt('${m['receiptUrl']}')),
+                    if(m['status']=='pending') ElevatedButton(onPressed:()=>_setStatus('${m['id']}','confirmed'),style:ElevatedButton.styleFrom(backgroundColor:Colors.green),child:const Text('Confirm Expense')),
+                    if(m['status']=='pending') OutlinedButton(onPressed:()=>_setStatus('${m['id']}','rejected'),child:const Text('Reject')),
+                    if(m['autoBooking']!=true) OutlinedButton(onPressed:()=>_delete('${m['id']}'),child:const Text('Delete',style:TextStyle(color:Colors.redAccent))),
+                  ])]));
+            })),
+        ]);
+      }));
+  }
+  Widget _share(String n,String p,double v)=>Padding(padding:const EdgeInsets.only(bottom:6),
+    child:Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+      Expanded(child:Text('$n ($p)',style:const TextStyle(color:Colors.white))),
+      Text('GHS ${v.toStringAsFixed(2)}',style:const TextStyle(color:Colors.greenAccent,fontWeight:FontWeight.bold))]));
+}
