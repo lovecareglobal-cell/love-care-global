@@ -1,0 +1,25 @@
+name: Generate iOS Icon
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  icon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: dart run flutter_launcher_icons
+      - name: Commit iOS icon
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add ios/Runner/Assets.xcassets
+          git diff --cached --quiet || git commit -m "Generate iOS app icon"
+          git push
