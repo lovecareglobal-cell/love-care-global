@@ -37,7 +37,6 @@ import 'screens/hr_page.dart';
 import 'screens/nurse_group_chat.dart';
 // STAFF LOGIN + CREATE ACCESS + VISITS MONITOR + FORCE DELETE
 import 'screens/staff_login.dart';
-import 'screens/ceo_create_access.dart';
 import 'screens/create_staff_password.dart';
 import 'screens/staff_visits_monitor.dart';
 import 'screens/force_delete.dart';
@@ -430,8 +429,8 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
           '/hr-page': (context) => HRPageScreen(),
           '/staff-login': (context) => StaffLoginPage(),
           '/ceo-login': (context) => StaffLoginPage(),
-          '/create-access': (context) => CEOCreateAccessPage(),
-          '/ceo-create-access': (context) => CEOCreateAccessPage(),
+          '/create-access': (context) => const CEOPasswordGate(),
+          '/ceo-create-access': (context) => const CEOPasswordGate(),
           '/staff-visits': (context) => StaffVisitsMonitorPage(),
           '/staff-visits-monitor': (context) => StaffVisitsMonitorPage(),
           '/ceo-notifications': (context) => StaffVisitsMonitorPage(),
@@ -461,7 +460,7 @@ class _LoveCareAppState extends State<LoveCareApp> with WidgetsBindingObserver {
               return MaterialPageRoute(builder: (_) => StaffLoginPage(), settings: settings);
             case '/create-access':
             case '/ceo-create-access':
-              return MaterialPageRoute(builder: (_) => CEOCreateAccessPage(), settings: settings);
+              return MaterialPageRoute(builder: (_) => const CEOPasswordGate(), settings: settings);
             case '/staff-visits':
             case '/staff-visits-monitor':
             case '/ceo-notifications':
