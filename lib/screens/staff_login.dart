@@ -3,7 +3,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'ceo_dashboard.dart';
-import 'ceo_create_access.dart';
 
 /// STAFF LOGIN - renamed from CEO Login.
 /// Staff login with: Username + Staff Password
@@ -18,7 +17,7 @@ import 'ceo_create_access.dart';
 ///     ceoNotifications (push) - CEO alert
 ///     ceoLoginHistory (push) - same as before
 ///   Each entry has: name, username, phone, role, loginTime, timestamp.
-///   CEO sees it in Create Access -> Recent Staff Visits,
+///   CEO sees it in CEO Dashboard -> Create Staff Access -> Recent Staff Visits,
 ///   and in CEO Dashboard -> Staff Visits (if you add the card).
 ///
 /// NEVER BLANK: always shows form + status.
@@ -205,7 +204,7 @@ class _StaffLoginPageState extends State<StaffLoginPage> {
                         if (!_useOldWay) ...[
                           _field('Username', _userCtrl, 'e.g. kwaku.osei', TextInputType.text, false),
                           const SizedBox(height: 6),
-                          const Text('Username is the one CEO gave you in Create Access.', style: TextStyle(fontSize: 10, color: Color(0xFF9A95B8))),
+                          const Text('Username is the one CEO gave you.', style: TextStyle(fontSize: 10, color: Color(0xFF9A95B8))),
                           const SizedBox(height: 14),
                         ] else ...[
                           _field('Phone Number', _phoneCtrl, 'Enter phone number', TextInputType.phone, false),
@@ -248,11 +247,6 @@ class _StaffLoginPageState extends State<StaffLoginPage> {
                           onPressed: () => setState(() => _useOldWay = !_useOldWay),
                           child: Text(_useOldWay ? 'Use Username login instead' : 'No username yet? Use Phone + Name', style: const TextStyle(fontSize: 11, color: Color(0xFFC4B5FD))),
                         ),
-                        OutlinedButton(
-                          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CEOCreateAccessPage())),
-                          child: const Text('CEO: Create Access'),
-                        ),
-                        const SizedBox(height: 12),
                         OutlinedButton(
                           onPressed: () => Navigator.pushNamed(context, '/home'),
                           child: const Text('Home'),
