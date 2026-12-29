@@ -42,8 +42,6 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
-    if (status == 'accepted' || status == 'on_the_way') _publishLocation(bookingId);
-    if (status == 'arrived' || status == 'work_started' || status == 'work_done') { await _gpsSub?.cancel(); _gpsSub = null; }
     _loadOffers();
   }
 
@@ -171,6 +169,8 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
     try {
       await FirebaseFirestore.instance.collection('bookings').doc(bookingId).update(update);
     } catch (_) {}
+    if (status == 'accepted' || status == 'on_the_way') _publishLocation(bookingId);
+    if (status == 'arrived' || status == 'work_started' || status == 'work_done') { await _gpsSub?.cancel(); _gpsSub = null; }
     _loadOffers();
   }
 
