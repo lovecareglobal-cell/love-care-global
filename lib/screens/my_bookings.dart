@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/push_service.dart';
+import 'nurse_coming_tracking.dart';
 
 /// My Bookings - CLIENT - SAME DESIGN AS NURSE DASHBOARD SCREENSHOT
 /// SAVE: Privately at RTDB
@@ -29,6 +30,8 @@ class MyBookingsScreen extends StatefulWidget {
 }
 
 class _MyBookingsScreenState extends State<MyBookingsScreen> {
+  final Set<String> _comingOpened = {};
+  void _maybeOpenComing(Map b){ final id=_key(b); if(id.isEmpty||_comingOpened.contains(id))return; if(!['accepted','on_the_way'].contains(_status(b)))return; _comingOpened.add(id); WidgetsBinding.instance.addPostFrameCallback((_){ if(mounted) Navigator.push(context, MaterialPageRoute(builder:(_)=>NurseComingTrackingPage(bookingId:id))); }); }
   List<Map> bookings = [];
   bool isLoading = true;
   String filter = 'All';
@@ -432,6 +435,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
     for (final b in bookings) {
       final step = _step(b);
       final id = _key(b);
+      _maybeOpenComing(b);
       if (_firstLoadDone && _lastStep.containsKey(id) && _lastStep[id] != step) {
         _playStageSound(step);
         await _queueArkeselSms(b, step);
@@ -725,7 +729,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
       ));
       return;
     }
-    Navigator.push(context, MaterialPageRoute(builder: (_) => _TrackNurseScreen(booking: Map<String, dynamic>.from(b as Map))));
+    Navigator.push(context, MaterialPageRoute(builder: (_) => NurseComingTrackingPage(bookingId: _key(b))));
   }
 
   Future<void> _rateNurse(Map b) async {
