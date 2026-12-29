@@ -24,7 +24,7 @@ class _State extends State<NurseComingTrackingPage>{
     FirebaseDatabase.instance.ref('bookings/${widget.bookingId}').onValue.listen((e){
       final v=e.snapshot.value; if(v is! Map)return;
       setState((){b=Map<String,dynamic>.from(v);
-        clientPos=_pos(b,['clientLat','lat','latitude','destinationLat','patientLat'],['clientLng','lng','longitude','destinationLng','patientLng'])??clientPos;
+        clientPos=_pos(b,['clientLat','lat','latitude','destinationLat','patientLat','patientLatitude'],['clientLng','lng','longitude','destinationLng','patientLng','patientLongitude'])??clientPos;
         nursePos=_pos(b,['nurseLat'],['nurseLng'])??nursePos;});
       _listenNurse(); _fit();
     });
