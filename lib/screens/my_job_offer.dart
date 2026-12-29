@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 
 class MyJobOffersScreen extends StatefulWidget {
   const MyJobOffersScreen({super.key});
@@ -12,6 +13,18 @@ class MyJobOffersScreen extends StatefulWidget {
 }
 
 class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTickerProviderStateMixin {
+  StreamSubscription<Position>? _gpsSub;
+  Future<void> _publishLocation(String bookingId) async {
+    var perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
+    if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
+    await _gpsSub?.cancel();
+    _gpsSub = Geolocator.getPositionStream(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 20)).listen((p) async {
+      final data = {'lat': p.latitude, 'lng': p.longitude, 'latitude': p.latitude, 'longitude': p.longitude, 'updatedAt': DateTime.now().millisecondsSinceEpoch};
+      await FirebaseDatabase.instance.ref('nurse_locations/$bookingId').set(data);
+      await FirebaseDatabase.instance.ref('bookings/$bookingId').update({'nurseLat': p.latitude, 'nurseLng': p.longitude});
+    });
+  }
   late TabController _tabController;
   List<Map<String, dynamic>> _offers = [];
   bool _loading = true;
@@ -29,6 +42,8 @@ class _MyJobOffersScreenState extends State<MyJobOffersScreen> with SingleTicker
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
+    if (status == 'accepted' || status == 'on_the_way') _publishLocation(bookingId);
+    if (status == 'arrived' || status == 'work_started' || status == 'work_done') { await _gpsSub?.cancel(); _gpsSub = null; }
     _loadOffers();
   }
 
