@@ -475,13 +475,28 @@ class _ClientRegistrationPageState extends State<ClientRegistrationPage> {
       child: TextField(
         controller: _otpControllers[i], focusNode: _otpFocus[i],
         keyboardType: TextInputType.number, textAlign: TextAlign.center,
-        maxLength: 1, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+        autofillHints: i == 0 ? const [AutofillHints.oneTimeCode] : null,
+        enableInteractiveSelection: true,
+        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
         inputFormatters: [FilteringTextInputFormatter.digitsOnly],
         decoration: InputDecoration(counterText: '', border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
         onChanged: (v) {
-          if (v.isNotEmpty && i < 5) _otpFocus[i + 1].requestFocus();
-          if (v.isEmpty && i > 0) _otpFocus[i - 1].requestFocus();
+          final digits = v.replaceAll(RegExp(r'[^0-9]'), '');
+          if (digits.length > 1) {
+            // PASTE / SMS AUTOFILL: spread full code across all 6 boxes.
+            final start = digits.length >= 6 ? 0 : i;
+            for (var k = 0; k < 6; k++) {
+              _otpControllers[k].text = (k >= start && k - start < digits.length) ? digits[k - start] : '';
+            }
+            _otpFocus[(start + digits.length).clamp(0, 5)].requestFocus();
+            setState(() {});
+            if (_otpCode.length == 6) _verifyOtp();
+            return;
+          }
+          if (digits.isNotEmpty && i < 5) _otpFocus[i + 1].requestFocus();
+          if (digits.isEmpty && i > 0) _otpFocus[i - 1].requestFocus();
           setState(() {});
+          if (_otpCode.length == 6) _verifyOtp();
         },
       ),
     );
